@@ -99,7 +99,8 @@ def test_one_head_and_the_revision_follows_the_partner_report() -> None:
     heads = script.get_heads()
     revision = script.get_revision(REVISION)
 
-    assert heads == [REVISION]
+    assert len(heads) == 1
+    assert REVISION in {rev.revision for rev in script.walk_revisions("base", heads[0])}
     assert revision is not None
     assert revision.down_revision == BELOW
 

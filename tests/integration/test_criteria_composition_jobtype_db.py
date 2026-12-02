@@ -36,7 +36,7 @@ from course_supporter.storage.orm import Job
 pytestmark = pytest.mark.requires_db
 
 REVISION = "criteria_composition_jobtype"
-BELOW = "v1_author_interface_language"
+BELOW = "b3_partner_report"
 
 
 @pytest.fixture()
@@ -94,7 +94,7 @@ def _version(engine: Engine) -> str | None:
     return version
 
 
-def test_one_head_and_the_revision_follows_the_author_language() -> None:
+def test_one_head_and_the_revision_follows_the_partner_report() -> None:
     script = ScriptDirectory.from_config(Config("alembic.ini"))
     heads = script.get_heads()
     revision = script.get_revision(REVISION)

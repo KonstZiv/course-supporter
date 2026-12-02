@@ -1,7 +1,7 @@
 """DD-SP-DR: admit the job that composes a task's criteria list on the author's request.
 
 Revision ID: criteria_composition_jobtype
-Revises: v1_author_interface_language
+Revises: b3_partner_report
 Create Date: 2026-11-27
 
 Until now the criteria list of a task was composed only inside the review of
@@ -43,7 +43,7 @@ from collections.abc import Sequence
 from alembic import op
 
 revision: str = "criteria_composition_jobtype"
-down_revision: str | Sequence[str] | None = "v1_author_interface_language"
+down_revision: str | Sequence[str] | None = "b3_partner_report"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

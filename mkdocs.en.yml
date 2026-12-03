@@ -19,6 +19,7 @@ nav:
       - Signing in and your first course: authors/first-course.md
       - Course structure: authors/structure.md
       - Materials: authors/materials.md
+      - Materials with code: authors/code-materials.md
       - Assignments: authors/tasks.md
       - Tests: authors/tests.md
       - "Section descriptions: the Methodist": authors/methodist.md

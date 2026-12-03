@@ -10,7 +10,7 @@ keywords:
   - methodological material
   - processing states
   - upload errors
-last_updated: 2026-11-24
+last_updated: 2026-12-03
 ---
 
 # Materials
@@ -40,7 +40,7 @@ Links to videos on other sites, apart from YouTube and Vimeo, the platform proce
 
 The app checks some of the limits before sending and tells you straight away if a file is too large or a video is too long.
 
-You can also create a test without a file, right in the app — see [Tests](tests.md). Materials with code (archives and separate files) have their own rules — the page "Materials with code" is in preparation.
+You can also create a test without a file, right in the app — see [Tests](tests.md). Materials with code (archives and separate files) have their own rules — see [Materials with code](code-materials.md).
 
 ## How to upload {#upload}
 
@@ -123,7 +123,7 @@ Next to each material in the section panel, you can see its state.
 |---|---|---|
 | "Queued (У черзі)" | the material is waiting its turn for processing | wait |
 | "Processing (Обробляється)" | the platform is turning the material into text and working out its structure | wait; below the row you can see the progress of the current step or how long processing has been running |
-| "Awaiting confirmation (Очікує підтвердження)" | happens only with materials with code — both an archive and a separate file: the roles of the files have to be confirmed | press "Confirm roles (Підтвердити ролі)" (the page "Materials with code" is in preparation) |
+| "Awaiting confirmation (Очікує підтвердження)" | happens only with materials with code — both an archive and a separate file: the roles of the files have to be confirmed | press "Confirm roles (Підтвердити ролі)" — see [Confirm the roles](code-materials.md#confirm) |
 | "Done (Готово)" | the material is processed; an educational one is already visible to students | nothing |
 | "Error (Помилка)" | processing failed | read the message and act according to the table below |
 

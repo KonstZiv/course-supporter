@@ -1781,6 +1781,8 @@ def _render_partner_text(report: partner_report.PartnerReport) -> str:
         lines.append(
             f"service students: {report.excluded_test_reviews} review(s) left out"
         )
+    if partner_report.has_tariff_fee(report):
+        lines.append(f"note: {partner_report.TARIFF_FX_NOTE}")
     return "\n".join(lines)
 
 
@@ -1879,6 +1881,8 @@ def _render_partner_csv(report: partner_report.PartnerReport) -> str:
         }
         for r in report.refunds
     ]
+    if partner_report.has_tariff_fee(report):
+        rows.append({"level": "note", "notes": partner_report.TARIFF_FX_NOTE})
     out = io.StringIO()
     writer = csv.DictWriter(out, fieldnames=_PARTNER_CSV_FIELDS, lineterminator="\n")
     writer.writeheader()
@@ -1898,6 +1902,8 @@ def _render_partner_json(report: partner_report.PartnerReport) -> str:
     found = dataclasses.asdict(report)
     found["share_rate"] = None if report.share_bps is None else _rate(report.share_bps)
     found["internal"] = True
+    if partner_report.has_tariff_fee(report):
+        found["notes"] = [partner_report.TARIFF_FX_NOTE]
     return json.dumps(found, ensure_ascii=False, indent=2, default=_json_value)
 
 

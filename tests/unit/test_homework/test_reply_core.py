@@ -23,7 +23,7 @@ from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests._helpers.path_config import (
     shipped_with_replies_for,
-    shipped_with_todays_mentor_for,
+    shipped_without_replies,
 )
 from tests._helpers.remark_comments import FakeRemarkComments, a_reply
 
@@ -201,7 +201,7 @@ class TestAccessComesFirst:
         refusal = await _refused(
             _submission(),
             store,
-            config=shipped_with_todays_mentor_for(),
+            config=shipped_without_replies(),
         )
 
         assert refusal.status_code == 404
@@ -627,7 +627,7 @@ class TestAcceptingReplies:
         switch_on: bool,
         accepting: bool,
     ) -> None:
-        config = _REPLIES_ON if switch_on else shipped_with_todays_mentor_for()
+        config = _REPLIES_ON if switch_on else shipped_without_replies()
 
         sign = await _read(
             _submission(**submission_kwargs),
@@ -651,7 +651,7 @@ class TestAcceptingReplies:
     ) -> None:
         """Where the read says yes a reply is taken; where no — the 404 or
         ``not_latest_review``, the two refusals the sign stands for."""
-        config = _REPLIES_ON if switch_on else shipped_with_todays_mentor_for()
+        config = _REPLIES_ON if switch_on else shipped_without_replies()
         submission = _submission(**submission_kwargs)
         facts = _facts(**facts_kwargs)
 
@@ -676,7 +676,7 @@ class TestAcceptingReplies:
             _submission(),
             store,
             facts=_facts(),
-            config=shipped_with_todays_mentor_for(),
+            config=shipped_without_replies(),
             session=session,
         )
 
@@ -767,7 +767,7 @@ class TestTheThreads:
                 submission=submission,
                 student_id=_STUDENT_ID,
                 comments=store,
-                config=shipped_with_todays_mentor_for(),
+                config=shipped_without_replies(),
             )
 
         assert read.threads == ()

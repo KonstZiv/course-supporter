@@ -2721,14 +2721,16 @@ Read-only, prints to the standard output and writes no file. Per row:
   platform_usd      the part of cost_usd the platform took on (retries,
                     infrastructure failures, the reply screen).
   unknown_calls     calls whose price is not known; in no sum.
-  paid_units        units debited in the month from packages with money.
-  gift_units        units debited from packages without money (an admin
-                    credit, a purchase marked as a test one).
+  paid_units        units debited in the month from packages with money, and
+                    units of such packages that repaid the author's debt.
+  gift_units        units debited (or repaying a debt) from packages without
+                    money (an admin credit, a purchase marked as a test one).
   burned_units      paid units that burned in the month (a school, a student;
                     "-" for a course: burning is an account's).
   <CUR>_received_minor
                     the money got for the units used, tax included: units *
-                    amount_paid_minor / package units, per currency.
+                    amount_paid_minor / package units, per currency; a debt
+                    repaid counts in the month of the repayment.
   <CUR>_author_minor
                     of it, what the school author's account paid.
   <CUR>_tax_minor   Creem's tax for the units used: each package's in
@@ -2749,7 +2751,8 @@ Read-only, prints to the standard output and writes no file. Per row:
 
 A course row holds everything linked to the course (reviews of its tasks,
 task preparation, material processing), the same link as `costs --by task`;
-"without a course" holds actions that lead to none. A student row holds the
+"without a course" holds actions that lead to none. A debt repaid is linked by
+the action the debt arose from. A student row holds the
 student's reviews, whoever paid (their account, or the author's under a rule),
 and the burned units of their own account. The dollars are dated by the call,
 the money by the movement of the units: an action on a month's edge may show

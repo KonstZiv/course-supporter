@@ -25,7 +25,11 @@ What a row holds:
     * the money got for the units used — the ``debit`` movements of the month
       from batches with money (:func:`.review_money.paid_batch`) on ANY account
       of the school, its students' and its author's, each worth
-      :func:`.review_money.batch_share` of its batch, per currency. A course
+      :func:`.review_money.batch_share` of its batch, per currency; and the
+      ``difference_repaid`` ones: the units of a batch that repaid a debt
+      (the author's, for an action already done) are money of the month of
+      the repayment, linked by the action the debt arose from (the journal's
+      ``difference_id``) and its beneficiary — as a debit of that action. A course
       gets an action's money by :func:`.links.link_actions` — the link the cost
       report by task uses (a review → its task's course, a processing → its
       document's course; an action that leads to no course — "without a
@@ -33,7 +37,7 @@ What a row holds:
       own account, or the author's under a rule — the movement's beneficiary,
       as the cost report's student units). "Of which the author's account"
       shows apart what the author's account paid. ``gift_units`` — the units
-      debited from batches without money.
+      debited (or repaying a debt) from batches without money.
     * Creem's tax and fee — :func:`.partner_report.provider_batches` and
       :class:`.partner_report.ProviderMoney`, the very functions of the
       partner's report: each batch's tax and fee in proportion to the units
@@ -82,7 +86,7 @@ from decimal import Decimal
 from fractions import Fraction
 from typing import TYPE_CHECKING, Final
 
-from sqlalchemy import ColumnElement, func, select
+from sqlalchemy import ColumnElement, ScalarSelect, func, select
 from sqlalchemy.orm import InstrumentedAttribute, aliased
 
 from course_supporter.billing.costs import (
@@ -110,6 +114,7 @@ from course_supporter.billing.review_money import batch_share, paid_batch, round
 from course_supporter.storage.orm import (
     BillingAccount,
     BillingBatch,
+    BillingDifference,
     BillingMovement,
     BillingTestBatch,
     CourseNode,
@@ -207,9 +212,9 @@ class EarningsFigures:
     """Calls whose price is not known: in no sum."""
     money: tuple[CurrencyLine, ...]
     paid_units: int
-    """Units debited from batches with money."""
+    """Units debited, or repaying a debt, from batches with money."""
     gift_units: int
-    """Units debited from batches without money."""
+    """Units debited, or repaying a debt, from batches without money."""
     burned_units: int | None
     """Paid units burned in the month; None on a course's row."""
     earnings_minor: int | None
@@ -330,7 +335,9 @@ class EarningsReport:
 
 @dataclass(frozen=True, slots=True)
 class _Debit:
-    """Units of one action debited from one batch on one account."""
+    """Units of one action debited from one batch on one account — or
+    repaying, from the batch, the debt the action left (``difference_repaid``):
+    the same money, the same link."""
 
     tenant_id: uuid.UUID | None
     payer_kind: AccountKind
@@ -365,9 +372,12 @@ class _Person:
     deleted: bool
 
 
+_Id = InstrumentedAttribute[uuid.UUID] | InstrumentedAttribute[uuid.UUID | None]
+_Text = InstrumentedAttribute[str] | InstrumentedAttribute[str | None]
+
+
 def _of_tenant(
-    column: InstrumentedAttribute[uuid.UUID] | InstrumentedAttribute[uuid.UUID | None],
-    tenant_id: uuid.UUID | None,
+    column: _Id, tenant_id: uuid.UUID | None
 ) -> tuple[ColumnElement[bool], ...]:
     """The tenant's condition on a query (none when every school is asked)."""
     return () if tenant_id is None else (column == tenant_id,)
@@ -376,18 +386,57 @@ def _of_tenant(
 async def _debits(
     session: AsyncSession, start: datetime, end: datetime, tenant_id: uuid.UUID | None
 ) -> list[_Debit]:
-    """The month's debits on the schools' accounts, by account, action, batch."""
+    """The month's units spent from batches on the schools' accounts, by
+    account, action, batch: the debits, and the repayments of debts."""
+    return [
+        *await _spent(session, MovementKind.DEBIT, start, end, tenant_id),
+        *await _spent(session, MovementKind.DIFFERENCE_REPAID, start, end, tenant_id),
+    ]
+
+
+async def _spent(
+    session: AsyncSession,
+    kind: MovementKind,
+    start: datetime,
+    end: datetime,
+    tenant_id: uuid.UUID | None,
+) -> list[_Debit]:
+    """One kind's units of the month: a ``debit`` — of its own action, for its
+    beneficiary; a ``difference_repaid`` — of the action the debt arose from
+    (:class:`BillingDifference`), for the beneficiary of that action's
+    ``difference_arisen`` (the repayment's own action is only the one whose
+    freed units repaid)."""
     beneficiary = aliased(BillingAccount)
     marked = BillingTestBatch.batch_id.is_not(None)
-    rows = await session.execute(
+    kind_column: _Text
+    key_column: _Text
+    beneficiary_id: ScalarSelect[uuid.UUID | None] | _Id
+    if kind is MovementKind.DIFFERENCE_REPAID:
+        arisen = aliased(BillingMovement)
+        kind_column = BillingDifference.action_kind
+        key_column = BillingDifference.action_key
+        beneficiary_id = (
+            select(arisen.beneficiary_account_id)
+            .where(
+                arisen.difference_id == BillingMovement.difference_id,
+                arisen.kind == MovementKind.DIFFERENCE_ARISEN.value,
+            )
+            .limit(1)
+            .scalar_subquery()
+        )
+    else:
+        kind_column = BillingMovement.action_kind
+        key_column = BillingMovement.action_key
+        beneficiary_id = BillingMovement.beneficiary_account_id
+    query = (
         select(
             BillingAccount.tenant_id,
             BillingAccount.kind,
             BillingAccount.student_id,
             beneficiary.kind,
             beneficiary.student_id,
-            BillingMovement.action_kind,
-            BillingMovement.action_key,
+            kind_column,
+            key_column,
             BillingBatch.id,
             BillingBatch.source,
             BillingBatch.units,
@@ -400,12 +449,16 @@ async def _debits(
         .join(BillingAccount, BillingAccount.id == BillingMovement.account_id)
         .join(BillingBatch, BillingBatch.id == BillingMovement.batch_id)
         .outerjoin(BillingTestBatch, BillingTestBatch.batch_id == BillingBatch.id)
-        .outerjoin(
-            beneficiary, beneficiary.id == BillingMovement.beneficiary_account_id
+    )
+    if kind is MovementKind.DIFFERENCE_REPAID:
+        query = query.join(
+            BillingDifference, BillingDifference.id == BillingMovement.difference_id
         )
+    rows = await session.execute(
+        query.outerjoin(beneficiary, beneficiary.id == beneficiary_id)
         .where(
-            BillingMovement.kind == MovementKind.DEBIT.value,
-            BillingMovement.action_key.is_not(None),
+            BillingMovement.kind == kind.value,
+            key_column.is_not(None),
             BillingMovement.created_at >= start,
             BillingMovement.created_at < end,
             *_of_tenant(BillingAccount.tenant_id, tenant_id),
@@ -416,8 +469,8 @@ async def _debits(
             BillingAccount.student_id,
             beneficiary.kind,
             beneficiary.student_id,
-            BillingMovement.action_kind,
-            BillingMovement.action_key,
+            kind_column,
+            key_column,
             BillingBatch.id,
             BillingBatch.source,
             BillingBatch.units,

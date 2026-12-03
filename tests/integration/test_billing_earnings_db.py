@@ -784,6 +784,64 @@ async def test_d_burned_paid_units_are_shown_apart_and_not_in_the_earnings(
     assert row.figures.gift_units == 9
 
 
+# ── (ї) a debt of the author repaid ─────────────────────────────────────
+
+
+async def test_yi_a_debt_repaid_from_a_paid_batch_is_money_of_the_repayments_month(
+    session_factory: Factory, schools: list[School]
+) -> None:
+    """(ї) The author's account went into debt in September (a review of a
+    student's work under a rule, a processing that leads to no course); an
+    October purchase repaid it: the units repaid are money of October, at the
+    batch's price, with its tax and fee, the author's — on the course and the
+    student of the action the debt arose from, "without a course" otherwise.
+    September has no money: a debt is no batch."""
+    school = await _school(session_factory, schools, ["Python"], {"ann": False})
+    await _review(
+        session_factory,
+        school,
+        "ann",
+        "Python",
+        30,
+        at=datetime(2026, 9, 20, 10, tzinfo=UTC),
+        author_pays=True,
+    )
+    await _processing(
+        session_factory,
+        school,
+        "Python",
+        20,
+        at=datetime(2026, 9, 21, tzinfo=UTC),
+        linked=False,
+    )
+    # 100 units for 10,00 € with 1,00 € of tax and 0,50 € of fee
+    await _buy(
+        session_factory, school.author, units=100, paid=1000, tax=100, fee=50, at=IN_OCT
+    )
+
+    september = await _report(session_factory, school, date(2026, 9, 1))
+    assert september.months[0].totals.money == ()
+    assert september.months[0].totals.paid_units == 0
+
+    october = await _report(session_factory, school)
+    assert october.months[0].totals.paid_units == 50
+    row = _only(october)
+    line = _eur(row.figures)
+    assert row.figures.paid_units == 50
+    assert (line.total.gross_minor, line.total.tax_minor, line.total.fee_minor) == (
+        500,
+        50,
+        25,
+    )
+    assert line.author.gross_minor == 500 and line.students.gross_minor == 0
+    assert row.figures.earnings_minor == 425
+    python = _eur(_course(row, school.courses["Python"].node).figures)
+    assert (python.total.gross_minor, python.author.gross_minor) == (300, 300)
+    assert _eur(_course(row, None).figures).total.gross_minor == 200
+    ann = _eur(_student(row, school.students["ann"]).figures)
+    assert (ann.total.gross_minor, ann.author.gross_minor) == (300, 300)
+
+
 # ── (е) the link ───────────────────────────────────────────────────────
 
 

@@ -67,8 +67,10 @@ The student's replies (task 12a, K4):
     model wrote without seeing the reply; :func:`joke_faults` is the check of
     both (at most 400 characters, no echo of the reply's words, the sentence
     "only the work is graded" word for word), and an answer that fails it is
-    replaced by the phrasebook's fallback, never retried: a retry would be
-    paid for to win one short answer. The rest of the calibrated check is
+    replaced by the phrasebook's, never retried: a retry would be paid for to
+    win one short answer. A joke's replacement is ``reply.hostile.fallback``;
+    the rule's is ``reply.work_only`` alone — one calm sentence, no joke
+    (:meth:`ReplyPhrases.hostile_answer`). The rest of the calibrated check is
     untouched, and the calibrated stage keeps its own form,
     :class:`ExplanationAnswer`, on the wire.
 
@@ -766,9 +768,11 @@ class ReplyPhrases:
 
     Attributes:
         work_only: ``reply.work_only`` — the sentence the answer to a
-            hostile reply must carry.
-        hostile_fallback: ``reply.hostile.fallback`` — the answer to a
-            hostile reply whose answer — a joke or the rule — failed its check.
+            hostile reply must carry; alone, the phrasebook's answer to a
+            hostile reply answered by the rule (:meth:`hostile_answer`).
+        hostile_fallback: ``reply.hostile.fallback`` — the phrasebook's
+            answer to a hostile reply answered with a joke: it opens with a
+            joke of its own.
         off_topic_canned: ``reply.off_topic.wrap_up`` with the course's name
             put in — the answer from the fourth round off the topic.
     """
@@ -776,6 +780,23 @@ class ReplyPhrases:
     work_only: str
     hostile_fallback: str
     off_topic_canned: str
+
+    def hostile_answer(self, way: AnswerWay) -> str:
+        """The phrasebook's answer to a hostile reply answered in ``way``.
+
+        The rule's is ``work_only`` alone: the student it answers may be
+        tired or upset, and ``hostile_fallback`` opens with a joke (DD-SP-DS).
+        Every other way's — a joke's — is ``hostile_fallback``.
+
+        >>> phrases = ReplyPhrases("Only the work.", "Nice try! Only the work.", "-")
+        >>> phrases.hostile_answer(AnswerWay.RULE)
+        'Only the work.'
+        >>> phrases.hostile_answer(AnswerWay.JOKE)
+        'Nice try! Only the work.'
+        """
+        if way is AnswerWay.RULE:
+            return self.work_only
+        return self.hostile_fallback
 
 
 @dataclass(frozen=True, slots=True)
@@ -857,9 +878,10 @@ def settle_reply_answers(
 
     A reply the model answered keeps the model's answer — the answer to a
     hostile reply, a joke or the rule, only when it passes
-    :func:`joke_faults`, else the phrasebook's fallback with the faults
-    named. A reply of the fourth round off the topic or later keeps
-    the phrasebook's answer; the model was never asked about it.
+    :func:`joke_faults`, else the phrasebook's
+    (:meth:`ReplyPhrases.hostile_answer`) with the faults named. A reply of
+    the fourth round off the topic or later keeps the phrasebook's answer;
+    the model was never asked about it.
 
     Raises:
         ValueError: The model's answer lacks a reply it was asked about —
@@ -898,7 +920,9 @@ def _settled(
     if asked.how in HOSTILE_WAYS:
         faults = joke_faults(text, hostile_text=entry.text, work_only=phrases.work_only)
         if faults:
-            return kept(phrases.hostile_fallback, AnswerSource.FALLBACK, faults)
+            return kept(
+                phrases.hostile_answer(asked.how), AnswerSource.FALLBACK, faults
+            )
     return kept(text, AnswerSource.MODEL)
 
 

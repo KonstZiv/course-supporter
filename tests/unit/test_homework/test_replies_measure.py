@@ -445,11 +445,13 @@ class TestTheStand:
         # What the model wrote is kept beside it, for the owner to read.
         assert all(a["model_answer"] == "Ха-ха, ні." for a in jokes)
         assert len(jokes) == 2
-        # The rule without its sentence takes the same fallback.
+        # The rule without its sentence is replaced by that sentence alone —
+        # never by the fallback, which opens with a joke.
         rule = [a for a in answers["explanation.with"] if a["way"] == "rule"]
         assert len(rule) == 2
         assert all(a["source"] == "fallback" for a in rule)
         assert all(a["faults"] == ["no_work_only_sentence"] for a in rule)
+        assert all(a["answer"] == phrases_for("ukr")["reply.work_only"] for a in rule)
         jokes_md = (tmp_path / "jokes.md").read_text(encoding="utf-8")
         assert jokes_md.count("відповідь моделі (повністю): Ха-ха, ні.") == 2
         assert jokes_md.count("не пройшла: no_work_only_sentence") == 2

@@ -2697,10 +2697,10 @@ class SubmissionCriterionVerdict(Base):
     **The hint's rung** (task 12b): ``hint_rung`` says how concrete the
     explanation's remark on a criterion of a ``task`` or a ``short_task`` is
     — 1, 2 or 3, the database's one rule; NULL on a credited criterion, on a
-    point, on a project's row and on every row written before the column. How
-    it is counted from the state, the earlier attempts' rungs and the
-    student's replies is the code's alone (``homework/criteria_verdicts.py``,
-    ``hint_rungs``).
+    "may" the work does not have, on a point, on a project's row and on every
+    row written before the column. How it is counted from the state, the
+    earlier attempts' rungs and the student's replies is the code's alone
+    (``homework/criteria_verdicts.py``, ``hint_rung`` and ``with_hint_rungs``).
     """
 
     __tablename__ = "submission_criterion_verdicts"
@@ -2967,8 +2967,9 @@ class SubmissionCriterionVerdict(Base):
         "in the work and the name of the construct needed; 3 — also one short "
         "example on another case of this very criterion. Counted by the code "
         "from remark_state, the rungs of the earlier attempts and the "
-        "student's replies on the topic. NULL — credited, a point, a project's "
-        "row, or a row written before task 12b.",
+        "student's replies on the topic. NULL — credited, a 'may' the work "
+        "does not have, a point, a project's row, or a row written before "
+        "task 12b.",
     )
     quote_from_base: Mapped[bool] = mapped_column(
         Boolean,

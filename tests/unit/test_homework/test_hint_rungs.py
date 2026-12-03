@@ -61,14 +61,18 @@ def _reply(
     return SimpleNamespace(item_id=item_id, topic=topic, kind=kind)
 
 
-def _record(item_id: str, state: RemarkState | None) -> VerdictRecord:
+def _record(
+    item_id: str,
+    state: RemarkState | None,
+    weight: WeightCategory = WeightCategory.MUST,
+) -> VerdictRecord:
     point = "." in item_id
     credited = state in {None, FIXED}
     verdict = VerdictValue.MET if credited else VerdictValue.NOT_MET
     return VerdictRecord(
         item_id,
         VerdictItemKind.POINT if point else VerdictItemKind.CRITERION,
-        None if point else WeightCategory.MUST,
+        None if point else weight,
         verdict,
         verdict,
         remark_state=state,
@@ -236,3 +240,48 @@ class TestTheRecordsToStore:
 
         assert once() == once()
         assert [r.hint_rung for r in once()] == [3, 3]
+
+
+class TestTheMayTheWorkLacks:
+    """A "may" the work does not have is outside the score and gets no remark
+    (``is_optional_unmet``, DD-SP-DQ): no rung, whatever its state — the same
+    rule the explanation and the review read."""
+
+    @pytest.mark.parametrize("state", [NEW, OPEN, BROKEN])
+    def test_an_unmet_may_gets_no_rung(self, state: RemarkState) -> None:
+        stored = with_hint_rungs(
+            [_record("c3", state, WeightCategory.MAY)],
+            earlier=[SimpleNamespace(item_id="c3", hint_rung=2)],
+            highest={"c3": 3},
+            replies=[_reply("c3")],
+        )
+
+        assert [r.hint_rung for r in stored] == [None]
+
+    @pytest.mark.parametrize("weight", [WeightCategory.MUST, WeightCategory.SHOULD])
+    def test_another_weight_unmet_gets_its_rung(self, weight: WeightCategory) -> None:
+        stored = with_hint_rungs(
+            [_record("c3", OPEN, weight)],
+            earlier=[SimpleNamespace(item_id="c3", hint_rung=1)],
+            highest={},
+            replies=[],
+        )
+
+        assert [r.hint_rung for r in stored] == [2]
+
+    def test_an_unconfirmed_may_is_credited_and_has_no_rung(self) -> None:
+        """The model said "met", no line bore it out: "not met" on the row,
+        credited by the score — no remark either way."""
+        unconfirmed = VerdictRecord(
+            "c3",
+            VerdictItemKind.CRITERION,
+            WeightCategory.MAY,
+            VerdictValue.NOT_MET,
+            VerdictValue.MET,
+            quote_not_found=True,
+            remark_state=FIXED,
+        )
+
+        (stored,) = with_hint_rungs([unconfirmed], earlier=None, highest={}, replies=[])
+
+        assert stored.hint_rung is None

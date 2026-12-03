@@ -50,8 +50,9 @@ _COMMENT = (
     "in the work and the name of the construct needed; 3 — also one short "
     "example on another case of this very criterion. Counted by the code "
     "from remark_state, the rungs of the earlier attempts and the "
-    "student's replies on the topic. NULL — credited, a point, a project's "
-    "row, or a row written before task 12b."
+    "student's replies on the topic. NULL — credited, a 'may' the work "
+    "does not have, a point, a project's row, or a row written before "
+    "task 12b."
 )
 
 

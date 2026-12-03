@@ -981,7 +981,8 @@ class TestTheRungOfEachHint:
     rung), the highest rung of the earlier attempts at the same version
     against the same list (a broken one comes back on it), and the student's
     replies under the earlier attempt's review — on the topic only. A point,
-    and a credited criterion, get none.
+    a credited criterion and c3 — a "may" the work lacks, which gets no remark
+    — get none.
     """
 
     @pytest.fixture()
@@ -1041,23 +1042,25 @@ class TestTheRungOfEachHint:
     ) -> None:
         _, rungs = await self._attempt(db_session, people, _C1_CREDITED)
 
-        assert rungs == {"c1": None, "c2": 1, "c2.p1": None, "c2.p2": None, "c3": 1}
+        assert rungs == {"c1": None, "c2": 1, "c2.p1": None, "c2.p2": None, "c3": None}
 
     async def test_open_climbs_one_rung_and_two_with_a_reply_on_the_topic(
         self, db_session: AsyncSession, people: _People
     ) -> None:
         first, _ = await self._attempt(db_session, people, _ALL_OPEN)
         # c1: a hostile reply and one off the topic — no R; c2: a reply on the
-        # topic under its point p2 — R for c2; c3: no reply.
+        # topic under its point p2 — R for c2; c3, a "may" the work lacks: a
+        # reply on the topic, and still no rung — it has no remark.
         await _reply(db_session, first, "c1", CommentTopic.HOSTILE)
         await _reply(db_session, first, "c1", CommentTopic.OFF_TOPIC)
         await _reply(
             db_session, first, "c2.p2", CommentTopic.ON_TOPIC, CommentKind.OBJECTION
         )
+        await _reply(db_session, first, "c3", CommentTopic.ON_TOPIC)
 
         second, rungs = await self._attempt(db_session, people, _ALL_OPEN)
 
-        assert rungs == {"c1": 2, "c2": 3, "c2.p1": None, "c2.p2": None, "c3": 2}
+        assert rungs == {"c1": 2, "c2": 3, "c2.p1": None, "c2.p2": None, "c3": None}
         assert {
             item: row.remark_state
             for item, row in (await _rows(db_session, second)).items()
@@ -1097,11 +1100,11 @@ class TestTheRungOfEachHint:
             .where(SubmissionCriterionVerdict.submission_id == first.id)
             .values(hint_rung=None)
         )
-        await _reply(db_session, first, "c3", CommentTopic.ON_TOPIC)
+        await _reply(db_session, first, "c1", CommentTopic.ON_TOPIC)
 
         _, rungs = await self._attempt(db_session, people, _ALL_OPEN)
 
-        assert (rungs["c1"], rungs["c3"]) == (2, 3)
+        assert (rungs["c1"], rungs["c2"]) == (3, 2)
 
     async def test_a_reply_under_a_copy_of_the_earlier_review_counts(
         self, db_session: AsyncSession, people: _People
@@ -1120,7 +1123,7 @@ class TestTheRungOfEachHint:
 
         _, rungs = await self._attempt(db_session, people, _ALL_OPEN)
 
-        assert (rungs["c1"], rungs["c3"]) == (3, 2)
+        assert (rungs["c1"], rungs["c2"]) == (3, 2)
 
     @pytest.mark.parametrize("open_attempts", [1, 2, 3])
     async def test_broken_comes_back_on_the_highest_rung_it_reached(

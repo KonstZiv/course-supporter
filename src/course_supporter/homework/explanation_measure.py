@@ -27,14 +27,15 @@ The recorded input:
     examples are counted again from the facts' criteria
     (:func:`~course_supporter.homework.verdict_explanation.example_limits`),
     as the stage counts them. A prompt written before task 13 never reads
-    them: :func:`as_prompt_reads` renders it from the input without them, so
-    v3 and v4 are measured side by side on the same record, each from what
-    its stage would send.
+    them: :func:`as_prompt_reads` renders it from the input without them, as
+    its stage sent it.
 
     Since task 12b the record also keeps the rung of each criterion's hint
     (``hint_rungs``, only when there are some), read from the rows as the
     stage reads it. A prompt written before task 12b never reads it: it is
-    rendered from the input without the rungs, as its stage sent it.
+    rendered from the input without the rungs, as its stage sent it. So v4
+    and v5 — the pair measured since (:data:`PROMPT_REFS`) — are measured side
+    by side on the same record, each from what its stage would send.
 
 The request:
     Built by the real router (:class:`~course_supporter.llm.stage_router.StageRouter`)
@@ -110,10 +111,12 @@ STAGE_NAME: Final = "review_explanation"
 """The stage whose prompts are measured."""
 
 PROMPT_REFS: Final = (
-    "prompts/review_explanation/v3.md",
     "prompts/review_explanation/v4.md",
+    "prompts/review_explanation/v5.md",
 )
-"""The calibrated prompt and its successor, in that order."""
+"""The calibrated prompt and its successor, in that order: v4 (task 13) and
+v5, the ladder of hints (task 12b) — measured before it goes out, on the
+operator's word (a measurement is paid). Until task 12b: v3 and v4."""
 
 BEFORE_TASK_13: Final = frozenset(
     {

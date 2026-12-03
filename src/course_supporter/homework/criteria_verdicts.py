@@ -141,7 +141,9 @@ The rules (``PRE-PLAN.md`` decisions 2, 3, 4, 7, 11; ``PRE-FLIGHT.md`` 9.4,
   has none, written before the rung) + 1 + R, at most :data:`MAX_HINT_RUNG`;
   "broken" — the highest rung the criterion reached on the earlier attempts
   at the same version of the task against the same list, at least 1; credited
-  ("fixed", or no state) — none. R is 1 when, after the earlier attempt's
+  ("fixed", or no state) — none; and none for a "may" the work does not have
+  (:func:`is_optional_unmet`), which gets no remark to be concrete about,
+  whatever its state. R is 1 when, after the earlier attempt's
   review, the student wrote at least one reply on the topic under the remark
   of the criterion or of one of its points — whatever its kind, however
   many — and 0 otherwise; a hostile reply or one off the topic gives none.
@@ -1560,9 +1562,12 @@ def with_hint_rungs(
 
     What the evaluation stage of a ``task`` or a ``short_task`` writes, after
     :func:`with_remark_states`: :func:`hint_rung` of each criterion's state,
-    put on its record — a point's record, and a credited criterion's, gets
-    none. The same records against the same earlier rows, rungs and replies
-    give the same rungs, so a stage run again writes them again as they were.
+    put on its record. A point's record gets none, nor does a credited
+    criterion's, nor a "may" the work does not have
+    (:func:`is_optional_unmet`): it is outside the score and gets no remark —
+    the same rule the explanation and the review read. The same records
+    against the same earlier rows, rungs and replies give the same rungs, so
+    a stage run again writes them again as they were.
 
     Args:
         records: The records with their states (:func:`with_remark_states`).
@@ -1578,17 +1583,17 @@ def with_hint_rungs(
     """
     before = {} if earlier is None else {row.item_id: row.hint_rung for row in earlier}
     replied = replied_on_topic(replies)
-    return tuple(
-        replace(
-            record,
-            hint_rung=hint_rung(
-                record.remark_state,
-                earlier=before.get(record.item_id),
-                highest=highest.get(record.item_id),
-                replied=record.item_id in replied,
-            ),
+
+    def rung(record: VerdictRecord) -> int | None:
+        if record.item_kind is not VerdictItemKind.CRITERION:
+            return None
+        if is_optional_unmet(record.weight, record.verdict):
+            return None
+        return hint_rung(
+            record.remark_state,
+            earlier=before.get(record.item_id),
+            highest=highest.get(record.item_id),
+            replied=record.item_id in replied,
         )
-        if record.item_kind is VerdictItemKind.CRITERION
-        else record
-        for record in records
-    )
+
+    return tuple(replace(record, hint_rung=rung(record)) for record in records)

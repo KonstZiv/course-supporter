@@ -8,16 +8,16 @@ format ``scripts/record_explanation_input.py`` writes. Here:
 * the record reads back to the agent's input and writes out to the same JSON;
 * each prompt is rendered by the real router for the stage's first rung,
   pinned and limited as the path runs it, and nothing is sent: the system
-  messages are v3's and v4's own; v3's user message is the one its stage
-  sent, without the fields of task 13, and v4's is the same with the limit of
-  examples (and, from a record that keeps them, the remarks made before);
+  messages are v4's and v5's own; v4's user message is the one its stage
+  sent, without the rungs of task 12b, and v5's is the same with the rung of
+  each criterion not met (from a record that keeps them);
 * one call per prompt over a provider double — no retry even on an answer
   the stage would refuse — priced by the registry and checked by the facts;
 * the summary and the answers land in the output folder;
 * the script's dry run prints the same, with no key and no call.
 
-Since task 13 (2026-11-23) the pair measured is v3 against v4, on the same
-record.
+Since task 13 (2026-11-23) the pair measured was v3 against v4, and since
+task 12b (2026-12-03) it is v4 against v5, on the same record.
 """
 
 from __future__ import annotations
@@ -223,7 +223,8 @@ class TestRenderedWithoutTheNetwork:
     async def test_each_prompt_renders_its_own_system_and_its_stages_user(
         self, record: dict[str, Any], stage: ModelStage, registry: ModelRegistryConfig
     ) -> None:
-        shown = measure.input_of(record)
+        # As a record written since task 12b keeps them: c2 on the second rung.
+        shown = replace(measure.input_of(record), hint_rungs={"c2": 2})
 
         sent = [
             await measure.send_once(
@@ -251,19 +252,27 @@ class TestRenderedWithoutTheNetwork:
             assert item.request.expects_json is True
             assert item.request.response_schema == RESPONSE_SCHEMA
             assert item.request.schema_mode is SchemaMode.STRICT
-        v3, v4 = sent
-        assert v3.request is not None
+        assert measure.PROMPT_REFS == (
+            "prompts/review_explanation/v4.md",
+            "prompts/review_explanation/v5.md",
+        )
+        v4, v5 = sent
         assert v4.request is not None
-        assert v3.request.system_prompt != v4.request.system_prompt
-        assert "**Ukrainian**" in (v4.request.system_prompt or "")
-        assert v3.request_hash != v4.request_hash
-        # v3's user message is its stage's, without the limit; v4's shows it.
+        assert v5.request is not None
+        assert v4.request.system_prompt != v5.request.system_prompt
+        assert "**Ukrainian**" in (v5.request.system_prompt or "")
+        assert v4.request_hash != v5.request_hash
+        # v4's user message is its stage's, without the rung; v5's shows it.
         assert not measure.same_user_message(sent)
-        assert "example_limit" not in v3.request.prompt
+        assert "hint_rung" not in v4.request.prompt
+        assert '"hint_rung": 2, "id": "c2"' in v5.request.prompt
+        assert v5.request.prompt.count('"hint_rung"') == 1
+        # Both show the limit of examples (task 13).
         assert '"example_limit": 2' in v4.request.prompt
+        assert '"example_limit": 2' in v5.request.prompt
         # The work and the course links went in whole.
-        assert shown.submission_text in v4.request.prompt
-        assert "Тестування з pytest" in v4.request.prompt
+        assert shown.submission_text in v5.request.prompt
+        assert "Тестування з pytest" in v5.request.prompt
 
 
 class TestOneCallPerPrompt:
@@ -301,7 +310,7 @@ class TestOneCallPerPrompt:
         assert len(provider.requests) == 1
         assert result.check == "agrees"
         assert (result.label, result.tokens_in, result.tokens_out) == (
-            "v4",
+            "v5",
             10_000,
             1_000,
         )
@@ -384,8 +393,19 @@ class TestTheOutput:
 
 
 class TestTheScriptsDryRun:
+    @pytest.mark.parametrize(
+        ("rungs", "identical"),
+        [({}, True), ({"c4": 3}, False)],
+        ids=["a-record-before-the-rungs", "a-record-with-a-rung"],
+    )
     async def test_it_calls_nothing_and_says_whether_the_user_messages_are_the_same(
-        self, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+        self,
+        capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        record: dict[str, Any],
+        rungs: dict[str, int],
+        identical: bool,
     ) -> None:
         def no_providers(*_args: Any) -> None:
             raise AssertionError("a dry run builds no provider")
@@ -393,14 +413,27 @@ class TestTheScriptsDryRun:
         monkeypatch.setattr(
             measure_explanation_prompt, "create_providers", no_providers
         )
+        recorded = tmp_path / "record.json"
+        recorded.write_text(
+            json.dumps(
+                measure.record_of(
+                    replace(measure.input_of(record), hint_rungs=rungs),
+                    submission_id=record["submission_id"],
+                    provenance=record["provenance"],
+                ),
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
         monkeypatch.chdir(_REPO_ROOT)
-        args = measure_explanation_prompt._arguments([str(_RECORD), "--dry-run"])
+        args = measure_explanation_prompt._arguments([str(recorded), "--dry-run"])
 
         code = await measure_explanation_prompt._main(args)
 
         out = capsys.readouterr().out
         assert code == 0
-        # v4's user message shows the limit of examples, v3's does not.
-        assert "user messages identical: False" in out
+        # v5's user message shows the rung of a criterion not met, v4's does
+        # not; a record without a rung shows the same user message to both.
+        assert f"user messages identical: {identical}" in out
         for ref in measure.PROMPT_REFS:
             assert f"{ref}: dashscope/qwen3.7-max" in out

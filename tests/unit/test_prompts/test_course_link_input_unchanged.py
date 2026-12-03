@@ -67,11 +67,13 @@ from tests.unit.test_prompts.test_text_stage_inputs_unchanged import (
 #
 # The stage's re-taken on purpose by task 12b (2026-12-03): the stage reads
 # prompt v5, whose system message adds the rung of the hint; v4's digest is
-# kept for v4's request on the same input.
+# kept for v4's request on the same input. Re-taken the same day, on purpose:
+# v5's rungs 2 and 3 sharpened after the paid measurement (before:
+# bfe4a3f9…).
 _V2_REQUEST_DIGEST = "4383360f5b17c5b94e40a3e14434e644741374ab7ce506f34ab88043f94a4087"
 _V3_REQUEST_DIGEST = "965399c2d2f5f5f6b2dbfc6474880e3dce02e9f0811a67340d6d3bddb966a608"
 _V4_REQUEST_DIGEST = "4f8ba0a5fb7565ef97d3c749dc8744f7db924ab9e3929629318609bdd5c01961"
-_REQUEST_DIGEST = "bfe4a3f9bbeae94e5606658ca31682765a750e9560276ab6125ec0d46ec8bfa0"
+_REQUEST_DIGEST = "3d3c301b913df0a06439a328e8f86946ea1715736cc282eef2fe5d00448f7e69"
 
 
 def _place(title: str, paragraph: int, confidence: float) -> LinkCandidate:

@@ -407,11 +407,18 @@ class TestShippedFile:
         is ``ev1:ed285d5e6c8d586e`` — neither ``ev1:a79785195f8f5b00`` (the
         rung alone) nor ``ev1:36b5bd063cebd059`` (the rule alone). The verdict
         rules stay 12, and the project's version with them.
+
+        Moved on purpose the same day: the rungs 2 and 3 of both v5 prompts
+        sharpened after the paid measurement of v4 against v5 (the name of the
+        technique alone, never a ready call with the work's own names; rung 3
+        names it together with its example), so ``ev1:ed285d5e6c8d586e`` ->
+        ``ev1:c569339282d42941``. The prompts alone: the project's version
+        stays.
         """
         shipped = load_path_config(_REPO_ROOT / "config" / "submission_paths.yaml")
 
         assert (
             evaluator_version(AssignmentType.TASK, shipped, prompt_base_path=_REPO_ROOT)
-            == "ev1:ed285d5e6c8d586e"
+            == "ev1:c569339282d42941"
         )
         assert criteria_verdicts.VERDICT_RULES_VERSION == 12

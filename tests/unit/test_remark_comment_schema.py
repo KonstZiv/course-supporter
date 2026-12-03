@@ -78,10 +78,15 @@ def test_the_evaluator_is_where_it_was() -> None:
 
     The two of 2026-12-03 in one file (v5_with_replies holds the rung and the
     rule): ``ev1:ed285d5e6c8d586e``; the verdict rules stay 12.
+
+    Moved on purpose the same day: the rungs 2 and 3 of both v5 prompts
+    sharpened after the paid measurement of v4 against v5 —
+    ``ev1:ed285d5e6c8d586e`` -> ``ev1:c569339282d42941``; the verdict rules
+    stay 12.
     """
     shipped = load_path_config(_REPO_ROOT / "config" / "submission_paths.yaml")
 
     for task_type in (AssignmentType.TASK, AssignmentType.SHORT_TASK):
         version = evaluator_version(task_type, shipped, prompt_base_path=_REPO_ROOT)
-        assert version == "ev1:ed285d5e6c8d586e", task_type
+        assert version == "ev1:c569339282d42941", task_type
     assert criteria_verdicts.VERDICT_RULES_VERSION == 12

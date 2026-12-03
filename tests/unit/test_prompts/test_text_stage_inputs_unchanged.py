@@ -124,8 +124,10 @@ _REQUEST_DIGESTS = {
     ),
     # The stage's prompt since task 12b (2026-12-03): v5, rendered from the
     # input the stage builds — with the limit and the rungs of a first attempt.
+    # Re-taken the same day, on purpose: its rungs 2 and 3 sharpened after the
+    # paid measurement, the system message alone (before: 8a56a111…).
     "review_explanation/v5": (
-        "8a56a111364b49e842e56d6b18fbe95e42e72838f30337185305eac3b23c8d48"
+        "eecee5a80b4d84ea3e1bff8c91ef1ba111af2ac28d9e96110e42412c304626d6"
     ),
 }
 # sha256 of the explanation's rendered USER message alone, taken on main from

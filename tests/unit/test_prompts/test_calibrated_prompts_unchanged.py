@@ -29,6 +29,8 @@ on the hint's rung and the example of rung 3 outside the limits
 (``test_explanation_prompt_v5.py``) — and v4 and v4_with_replies stay as the
 history. v5_with_replies also holds the way ``rule`` of DD-SP-DS (2026-12-03),
 merged into the same file (``test_explanation_prompt_v5_with_replies.py``).
+Both re-pinned the same day, on purpose: their rungs 2 and 3 sharpened after
+the paid measurement of v4 against v5 (before: 075d9e87… and ed665618…).
 """
 
 from __future__ import annotations
@@ -66,10 +68,10 @@ _PINNED = {
         "d41ff085df498f72dc69345fef7f7dae5cc963c48595d994e5d37bc2111d06db"
     ),
     "prompts/review_explanation/v5.md": (
-        "075d9e872c46b598c9ef2b26f90c09cfecd65d85333881fa533e10d3a26519f1"
+        "eeacf41f8cbfea35fc66f80f454cf5a6b3f2202b3a7aabbd9c1ce6f997f02c58"
     ),
     "prompts/review_explanation/v5_with_replies.md": (
-        "ed665618c0311e53067b8b8b92baa4e320c7f81a26b721470f8125cedb2dfa9d"
+        "272f60cea00d594dd0291e1dccb641db72f66a3b950538ea46f4b1e285268456"
     ),
 }
 

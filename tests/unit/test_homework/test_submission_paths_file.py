@@ -226,8 +226,8 @@ class TestCheckedInPaths:
         reasoning = _price(registry, "qwen3.7-max", 0, _QWEN_REASONING_TOKENS)
         dearest = qwen + deepseek + reasoning
 
-        assert tokens_in == 78_525
-        assert dearest == pytest.approx(0.236329, abs=1e-6)
+        assert tokens_in == 78_701
+        assert dearest == pytest.approx(0.236646, abs=1e-6)
         assert dearest <= stage.ceilings.money_usd < dearest + 0.01
         # Both rungs stay reachable: the second fits in what the first leaves.
         assert stage.ceilings.money_usd - qwen >= deepseek

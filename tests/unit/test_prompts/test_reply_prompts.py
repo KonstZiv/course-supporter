@@ -74,15 +74,17 @@ _EVALUATION_STAGE = "prompts/criteria_evaluation/v2_with_replies.md"
 # Moved on purpose to v5_with_replies on 2026-12-03 — by DD-SP-DS (the way
 # `rule`, the answer without a joke) and by task 12b (the rung of the hint), in
 # one file; v4_with_replies (d41ff085…) stays pinned as history in
-# test_calibrated_prompts_unchanged.py.
+# test_calibrated_prompts_unchanged.py. Re-taken the same day, on purpose: the
+# rungs 2 and 3 sharpened after the paid measurement (before: ed665618…).
 _NEW = {
     _EVALUATION: "5b90a8c0161c3c5806f75923489a768f818db368c51977a32070d5e2d3fe4865",
-    _EXPLANATION: "ed665618c0311e53067b8b8b92baa4e320c7f81a26b721470f8125cedb2dfa9d",
+    _EXPLANATION: "272f60cea00d594dd0291e1dccb641db72f66a3b950538ea46f4b1e285268456",
 }
 # sha256 of every prompt the other paths read, as on main before 12a K4; the
 # project's prompts as in project chain K8 (2026-11-22); the text types'
 # explanation moved on purpose from v3 to v4 by task 13 (2026-11-23), and
-# from v4 to v5 by task 12b (2026-12-03), and their evaluation from v1 to v2 by
+# from v4 to v5 by task 12b (2026-12-03) — v5 re-taken the same day, its rungs
+# 2 and 3 sharpened (before: 075d9e87…) — and their evaluation from v1 to v2 by
 # task 13, K4 (2026-11-23).
 _CALIBRATED = {
     "prompts/safety_check/v2.md": (
@@ -95,7 +97,7 @@ _CALIBRATED = {
         "0abf6466df31c8d2ac3c6ef356d74bfbb845af72c12010f3935103e9c45e8242"
     ),
     "prompts/review_explanation/v5.md": (
-        "075d9e872c46b598c9ef2b26f90c09cfecd65d85333881fa533e10d3a26519f1"
+        "eeacf41f8cbfea35fc66f80f454cf5a6b3f2202b3a7aabbd9c1ce6f997f02c58"
     ),
     "prompts/criteria_evaluation_project/v1.md": (
         "bcb9cdc0ebb8527d343ce4bd6b4e80427f1f2409f73c1e1ac5748d5032b6b9b7"

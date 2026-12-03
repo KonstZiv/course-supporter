@@ -257,7 +257,11 @@ stages:
     # section, "How concrete a remark is", on `hint_rung` (1 to 3, counted by
     # the code: homework/criteria_verdicts.py, `hint_rung`) and the one
     # example of a remark on rung 3, allowed outside `example_limit`, even at
-    # 0; nothing else moved. v4 stays beside it as history.
+    # 0; nothing else moved. v4 stays beside it as history. Its rungs 2 and 3
+    # sharpened after the paid measurement of 2026-12-03 (v4 against v5):
+    # the name of the technique, the command or the function alone, never a
+    # ready call with the work's own names, paths or values; rung 3 names it
+    # together with its example; a criterion's own words may be quoted.
     prompt_ref: "prompts/review_explanation/v5.md"
     # The answer goes out with its schema (task 09a): strict on qwen3.7-max,
     # JSON mode on deepseek-flash.
@@ -287,17 +291,17 @@ stages:
       #   characters, measured on that worst case                   16 830
       #   prompt v3 over v2: 9 182 - 7 846 = 1 336 characters          382
       #   prompt v4 over v3: 11 139 - 9 182 = 1 957 characters         560
-      #   prompt v5 over v4: 13 117 - 11 139 = 1 978 characters        566
-      #   in all                                                    78 525
+      #   prompt v5 over v4: 13 736 - 11 139 = 2 597 characters        742
+      #   in all                                                    78 701
       # The remarks made before (task 13) are not counted: one per criterion
       # still open, the size of the earlier review's remarks; the live
       # measurement of v4 reads them. Nor are the rungs (task 12b): a
       # `"hint_rung": n` of 14 characters per criterion not met.
       # at the registry rates (config/external_services.yaml, read 2026-11-13):
-      #   qwen3.7-max, 8 192 out:    78 525 x 0.00165/1k + 8 192 x 0.004951/1k = 0.170125
-      #   deepseek-flash, 8 192 out: 78 525 x 0.00015/1k + 8 192 x 0.0006/1k   = 0.016694
+      #   qwen3.7-max, 8 192 out:    78 701 x 0.00165/1k + 8 192 x 0.004951/1k = 0.170415
+      #   deepseek-flash, 8 192 out: 78 701 x 0.00015/1k + 8 192 x 0.0006/1k   = 0.016720
       #   qwen's reasoning, 10 000 tokens:                10 000 x 0.004951/1k = 0.049510
-      #   total 0.236329, rounded up — the same 0.24 as for v2, v3 and v4.
+      #   total 0.236646, rounded up — the same 0.24 as for v2, v3 and v4.
       # Both rungs stay reachable (the router skips a rung by its estimate
       # alone): after the first, 0.069875 is left for the second's 0.016694,
       # and the whole reserve for qwen's reasoning stays in (DD-SP-CM). The
@@ -510,21 +514,21 @@ stages:
       # не калібровано — калібрує живий вимір 12а (2026-11-18). The number is
       # `review_explanation`'s, copied. Its arithmetic at the largest
       # realistic input, at the router's 3.5 characters a token:
-      #   the base stage's input (see `review_explanation`, v5)      78 525
+      #   the base stage's input (see `review_explanation`, v5)      78 701
       #   this prompt over v5 (the rule of DD-SP-DS and the rungs of 12b):
-      #   18 814 - 13 117 = 5 697 characters                          1 628
+      #   19 433 - 13 736 = 5 697 characters                          1 628
       #   the threads at their budget, THREADS_BUDGET_CHARS
       #   (homework/student_replies.py): 24 000 characters            6 857
       #   twelve replies to answer, four of them jokes with their
       #   style and sentence: ~3 000 characters                         857
-      #   in all                                                     87 867
+      #   in all                                                     88 043
       # at the registry rates (config/external_services.yaml, read 2026-11-17):
-      #   qwen3.7-max, 8 192 out:    87 867 x 0.00165/1k + 8 192 x 0.004951/1k = 0.185539
-      #   deepseek-flash, 8 192 out: 87 867 x 0.00015/1k + 8 192 x 0.0006/1k   = 0.018095
+      #   qwen3.7-max, 8 192 out:    88 043 x 0.00165/1k + 8 192 x 0.004951/1k = 0.185830
+      #   deepseek-flash, 8 192 out: 88 043 x 0.00015/1k + 8 192 x 0.0006/1k   = 0.018122
       #   qwen's reasoning, 10 000 tokens:                10 000 x 0.004951/1k = 0.049510
-      #   total 0.253144 — 0.013 above the copied 0.24, inside the reserve for
+      #   total 0.253461 — 0.013 above the copied 0.24, inside the reserve for
       # qwen's reasoning, which the router's estimate does not count: both
-      # rungs stay reachable (0.185539, then 0.018095 of the 0.054461 left).
+      # rungs stay reachable (0.185830, then 0.018122 of the 0.054170 left).
       money_usd: 0.24
     ladder:
       - provider: dashscope

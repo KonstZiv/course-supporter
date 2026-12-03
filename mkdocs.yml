@@ -60,6 +60,7 @@ nav:
       - Вхід і перший курс: uk/authors/first-course.md
       - Структура курсу: uk/authors/structure.md
       - Матеріали: uk/authors/materials.md
+      - Матеріали з кодом: uk/authors/code-materials.md
       - Завдання: uk/authors/tasks.md
       - Тести: uk/authors/tests.md
       - "Описи розділів: Методист": uk/authors/methodist.md
@@ -71,5 +72,8 @@ nav:
   - Для студентів:
       - Огляд: uk/students/index.md
       - Запис на курс і вхід: uk/students/join.md
+      - Курс у порталі: uk/students/course.md
+      - Здача роботи: uk/students/submission.md
+      - Рецензія Ментора: uk/students/review.md
   - Коди помилок: uk/errors/index.md
   - API: uk/api/index.md

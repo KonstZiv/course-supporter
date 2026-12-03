@@ -124,6 +124,8 @@ ignore = [
 # subject matter, not a mistake.
 "src/course_supporter/linguistics.py" = ["RUF001", "RUF002", "RUF003"]
 "src/course_supporter/services/email_text.py" = ["RUF001"]
+# The owner's page is Ukrainian prose the owner reads, not a spoofable identifier.
+"src/course_supporter/billing/owner_page.py" = ["RUF001"]
 # Ukrainian sentences the author reads (task 09b): words like "або" are all
 # confusable letters, and the rule cannot tell a sentence from a spoof.
 "src/course_supporter/homework/criteria_edit_service.py" = ["RUF001"]
@@ -144,6 +146,8 @@ ignore = [
 # O-1: the task's locks are lettered (а)-(ї) in Ukrainian.
 "tests/integration/test_open_courses_*.py" = ["RUF002", "RUF003"]
 "tests/integration/test_billing_students_money_db.py" = ["RUF002", "RUF003"]
+# Б-2 02.12: the locks are lettered (а)-(ж) in Ukrainian; so is the page.
+"tests/integration/test_billing_unspent_db.py" = ["RUF002", "RUF003"]
 "tests/integration/test_login_by_email_db.py" = ["RUF002", "RUF003"]
 # Б-4: the task's locks are lettered (а)-(е) in Ukrainian; the migration test
 # runs alembic on a fresh database in a child process (fixed argv, no input).

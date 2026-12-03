@@ -457,14 +457,26 @@ class TestRepliesEnabled:
 
         assert "task_types.task.replies_enabled" in _load_error(tmp_path, data)
 
-    def test_the_shipped_file_takes_no_replies(self) -> None:
-        """Production: off for every type until K4 and K5 come with it."""
+    def test_the_shipped_file_takes_replies_for_the_text_types_alone(self) -> None:
+        """Production, on since 2026-12-02 (operator): ``task`` and ``short_task``."""
         shipped = load_path_config(
             Path(__file__).parents[3] / "config" / "submission_paths.yaml"
         )
 
-        assert not any(replies_enabled(t, shipped) for t in AssignmentType)
-        assert not any(d.replies_enabled for d in shipped.task_types.values())
+        assert {
+            t: replies_enabled(t, shipped)
+            for t in (
+                AssignmentType.TASK,
+                AssignmentType.SHORT_TASK,
+                AssignmentType.PROJECT,
+                AssignmentType.TEST,
+            )
+        } == {
+            AssignmentType.TASK: True,
+            AssignmentType.SHORT_TASK: True,
+            AssignmentType.PROJECT: False,
+            AssignmentType.TEST: False,
+        }
 
 
 class TestValidation:

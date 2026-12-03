@@ -51,6 +51,21 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
 
+def batch_share(units: int, amount_paid_minor: int, batch_units: int) -> Fraction:
+    """What ``units`` of a paid batch are worth: ``units * amount_paid_minor /
+    batch_units``, exact (a fraction of a minor unit) — never rounded here.
+
+    The one formula of the money under units: the cost report, the students'
+    money and the owner's unspent-units summary (:mod:`.unspent`) all use it.
+    """
+    return Fraction(units * amount_paid_minor, batch_units)
+
+
+def round_minor(value: Fraction) -> int:
+    """Whole minor units, rounded half up — once, on a row's exact sum."""
+    return math.floor(value + Fraction(1, 2))
+
+
 @dataclass(frozen=True, slots=True)
 class ReviewFigures:
     """What students paid for the reviews of a row (module docstring).
@@ -117,7 +132,7 @@ class ReviewTally:
     def money_minor(self) -> tuple[tuple[str, int], ...]:
         """Per currency (sorted by code), rounded once, half up."""
         return tuple(
-            (currency, math.floor(value + Fraction(1, 2)))
+            (currency, round_minor(value))
             for currency, value in sorted(self.money.items())
         )
 
@@ -241,7 +256,7 @@ async def review_debits(
                 money=(
                     Fraction(0)
                     if free or paid is None
-                    else Fraction(int(units) * int(paid), int(batch_units))
+                    else batch_share(int(units), int(paid), int(batch_units))
                 ),
                 batch_id=b_id,
             )

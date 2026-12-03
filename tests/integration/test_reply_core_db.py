@@ -55,7 +55,7 @@ from course_supporter.storage.submission_verdict_repository import (
 )
 from tests._helpers.path_config import (
     shipped_with_replies_for,
-    shipped_with_todays_mentor_for,
+    shipped_without_replies,
 )
 from tests._helpers.remark_comments import a_stored_comment
 from tests.integration.test_attempt_ledger_db import (
@@ -738,7 +738,7 @@ class TestAcceptingRepliesOnTheTable:
         accepting: bool,
     ) -> None:
         review = await self._case(db_session, seed_tenant, seed_root_node, case)
-        config = _REPLIES_ON if switch_on else shipped_with_todays_mentor_for()
+        config = _REPLIES_ON if switch_on else shipped_without_replies()
         store = build_remark_comment_repository(db_session)
 
         read = await read_threads(

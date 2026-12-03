@@ -74,10 +74,13 @@ The student's replies (task 12a, K4):
     (:func:`~course_supporter.homework.student_replies.plan_replies`): a reply
     on the topic is answered, the third round off the topic folds the
     conversation, a hostile reply is shown by its category and answered with
-    a joke in a style the code chose. The answer is checked as above and for
-    one answer per reply; a joke that fails its check is replaced by the
-    phrasebook's, and a reply from the fourth round off the topic is answered
-    by the phrasebook alone
+    a joke in a style the code chose — or, for a grade asked for without the
+    work and for no category, by the rule without a joke (DD-SP-DS,
+    :func:`~course_supporter.homework.student_replies.hostile_way`). The
+    answer is checked as above and for one answer per reply; the answer to a
+    hostile reply that fails its check is replaced by the phrasebook's, and a
+    reply from the fourth round off the topic is answered by the phrasebook
+    alone
     (:func:`~course_supporter.homework.verdict_explanation.settle_reply_answers`).
     The explanation is kept as on every stage; the answers go to
     :class:`~course_supporter.homework.reply_source.ReplySource`, in the same
@@ -359,12 +362,17 @@ def replies_plan(
 
 
 def _log_answers(log: Any, settled: Sequence[SettledReplyAnswer]) -> None:
-    """One event per joke replaced by the phrasebook's, then the summary."""
+    """One event per answer to a hostile reply replaced, then the summary.
+
+    The event keeps its name from the joke, the first way; ``way`` tells a
+    joke from the rule without a joke.
+    """
     for answer in settled:
         if answer.source is AnswerSource.FALLBACK:
             log.info(
                 "review_explanation_joke_replaced",
                 comment_id=answer.comment_id,
+                way=answer.way.value,
                 faults=[fault.value for fault in answer.faults],
             )
     ways = Counter(answer.way.value for answer in settled)

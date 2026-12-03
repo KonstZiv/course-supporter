@@ -102,7 +102,11 @@ verdict.rule.no_author_musts_failed: Автор не затвердив обов
 # Mentor's joke on a hostile reply must carry it word for word (the code checks
 # it, ``verdict_explanation.joke_faults``), so a translation is ONE plain
 # sentence too. ``reply.hostile.fallback`` — the answer to a hostile reply when
-# the joke fails that check; it carries ``reply.work_only`` word for word.
+# the joke fails that check; it carries ``reply.work_only`` word for word. A
+# hostile reply answered by the rule, without a joke (DD-SP-DS: a grade asked
+# for without the work, or no category), takes ``reply.work_only`` alone in
+# its place — when the model's answer fails that check and in the copy's
+# answer without the model: the fallback opens with a joke.
 # ``reply.off_topic.wrap_up`` — the answer from the fourth round off the topic,
 # without a model, and the copy's answer to a reply off the topic; the
 # wording is the product owner's (2026-11-17: "Розмови коштують грошей" — the

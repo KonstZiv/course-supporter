@@ -478,18 +478,23 @@ stages:
   # of `review_explanation` under its own name and with its own prompt — a
   # copy of v4 with marked blocks: the threads under the remarks in the order
   # of time, a hostile reply shown by its category alone, the replies to
-  # answer now — answered, folded on the third round off the topic, or a
-  # joke in a style the code chose — and `replies` in the answer. A reply from
-  # the fourth round off the topic is answered by the phrasebook, without the
-  # model; a joke that fails its check by the phrasebook's fallback
-  # (homework/verdict_explanation.py). Ladder, flags, ratio and ceilings are
-  # `review_explanation`'s, copied. v4_with_replies (task 13, 2026-11-23): v4's
-  # changes, and the limit of examples of one answer to a reply
-  # (`result.reply_example_limit`, 30 % of the criteria rounded down) under
-  # the answer's whole limit; v3_with_replies stays beside it as history.
-  # v5_with_replies (task 12b, 2026-12-03): v4_with_replies with v5's two
-  # changes — the section on `hint_rung` and the example of rung 3 outside
-  # the limits — and nothing else; v4_with_replies stays beside it as history.
+  # answer now — answered, folded on the third round off the topic, a joke in
+  # a style the code chose, or the rule without a joke — and `replies` in the
+  # answer. A reply from the fourth round off the topic is answered by the
+  # phrasebook, without the model; a hostile reply's answer that fails its
+  # check by the phrasebook's fallback (homework/verdict_explanation.py).
+  # Ladder, flags, ratio and ceilings are `review_explanation`'s, copied.
+  # v4_with_replies (task 13, 2026-11-23): v4's changes, and the limit of
+  # examples of one answer to a reply (`result.reply_example_limit`, 30 % of
+  # the criteria rounded down) under the answer's whole limit; v3_with_replies
+  # stays beside it as history. v5_with_replies — v4_with_replies with two
+  # changes, and nothing else: one marked block (DD-SP-DS, the operator's
+  # decision of 2026-11-20 and 2026-12-02) — the way `rule`, the answer without
+  # a joke to a hostile reply that asks for a grade without the work
+  # (`policy_violation`) or has no category
+  # (homework/student_replies.py::hostile_way); and v5's two changes (task 12b,
+  # 2026-12-03) — the section on `hint_rung` and the example of rung 3 outside
+  # the limits. v4_with_replies stays beside it as history.
   review_explanation_with_replies:
     deterministic: false
     prompt_ref: "prompts/review_explanation/v5_with_replies.md"
@@ -506,19 +511,20 @@ stages:
       # `review_explanation`'s, copied. Its arithmetic at the largest
       # realistic input, at the router's 3.5 characters a token:
       #   the base stage's input (see `review_explanation`, v5)      78 525
-      #   this prompt over v5: 17 809 - 13 117 = 4 692 characters     1 341
+      #   this prompt over v5 (the rule of DD-SP-DS and the rungs of 12b):
+      #   18 814 - 13 117 = 5 697 characters                          1 628
       #   the threads at their budget, THREADS_BUDGET_CHARS
       #   (homework/student_replies.py): 24 000 characters            6 857
       #   twelve replies to answer, four of them jokes with their
       #   style and sentence: ~3 000 characters                         857
-      #   in all                                                     87 580
+      #   in all                                                     87 867
       # at the registry rates (config/external_services.yaml, read 2026-11-17):
-      #   qwen3.7-max, 8 192 out:    87 580 x 0.00165/1k + 8 192 x 0.004951/1k = 0.185066
-      #   deepseek-flash, 8 192 out: 87 580 x 0.00015/1k + 8 192 x 0.0006/1k   = 0.018052
+      #   qwen3.7-max, 8 192 out:    87 867 x 0.00165/1k + 8 192 x 0.004951/1k = 0.185539
+      #   deepseek-flash, 8 192 out: 87 867 x 0.00015/1k + 8 192 x 0.0006/1k   = 0.018095
       #   qwen's reasoning, 10 000 tokens:                10 000 x 0.004951/1k = 0.049510
-      #   total 0.252628 — 0.013 above the copied 0.24, inside the reserve for
+      #   total 0.253144 — 0.013 above the copied 0.24, inside the reserve for
       # qwen's reasoning, which the router's estimate does not count: both
-      # rungs stay reachable (0.185066, then 0.018052 of the 0.054934 left).
+      # rungs stay reachable (0.185539, then 0.018095 of the 0.054461 left).
       money_usd: 0.24
     ladder:
       - provider: dashscope

@@ -1,7 +1,9 @@
 """The explanation prompts v5 of a text task: the rung of a hint (task 12b).
 
 v5 is v4, and v5_with_replies is v4_with_replies, with two changes and
-nothing else:
+nothing else — v5_with_replies has also the marked block of the way ``rule``
+(DD-SP-DS, ``test_explanation_prompt_v5_with_replies.py``), merged into the
+same file on 2026-12-03:
 
 * a new section "How concrete a remark is", before "Examples": the three
   rungs the code puts on a criterion not met (``hint_rung``), what each adds,
@@ -12,8 +14,12 @@ nothing else:
 
 The locks:
 
-* taking the section out and putting the old paragraph back gives v4 (and
-  v4_with_replies) byte for byte — no other byte moved;
+* taking the section out and putting the old paragraph back gives v4 (and,
+  with the block of ``rule`` out too, v4_with_replies) byte for byte — no
+  other byte moved;
+* the merge of v5_with_replies: the block of ``rule`` out gives this task's
+  file as it was before the merge, and the ladder out gives DD-SP-DS's — each
+  by its sha256 then;
 * the old rule "Show the way…" stands in "Examples" word for word;
 * the prompts name the field the code fills in — ``hint_rung``;
 * the stage's request for a criterion on rung 3 with ``example_limit`` 0
@@ -22,6 +28,7 @@ The locks:
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 import pytest
@@ -33,6 +40,9 @@ from course_supporter.homework.verdict_explanation import (
     explanation_facts,
 )
 from tests.unit.test_prompts.test_explanation_prompt_v4 import _RULE
+from tests.unit.test_prompts.test_explanation_prompt_v5_with_replies import (
+    _without_block,
+)
 from tests.unit.test_prompts.test_text_stage_inputs_unchanged import (
     _CRITERIA,
     _ROWS,
@@ -70,20 +80,38 @@ def _read(name: str) -> str:
     return (_DIR / name).read_text(encoding="utf-8")
 
 
-def _as_before(text: str) -> str:
+def without_the_ladder(text: str) -> str:
     """``text`` with task 12b's section out and v4's paragraph on 0 back."""
     head, rest = text.split(_LADDER_HEAD, 1)
     tail = _EXAMPLES_HEAD + rest.split(_EXAMPLES_HEAD, 1)[1]
     return (head + tail).replace(_V5_ZERO, _V4_ZERO)
 
 
+def _sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+# sha256 of the two v5_with_replies.md merged into one on 2026-12-03: this
+# task's (#762 at e33eb80) and DD-SP-DS's (#757 at 1c3ba59).
+_LADDERS_FILE = "948f6297715a4526ef198aac63f272e70e86b285620ae4a6599e9b0225dea513"
+_RULES_FILE = "694bae134117ea7bc5dacefc3760d39e1dc273f484ae8667b497d533aa6d0d51"
+
+
 class TestNothingElseMoved:
-    @pytest.mark.parametrize(
-        ("new", "old"),
-        [("v5.md", "v4.md"), ("v5_with_replies.md", "v4_with_replies.md")],
-    )
-    def test_v5_is_v4_but_for_the_ladder(self, new: str, old: str) -> None:
-        assert _as_before(_read(new)) == _read(old)
+    def test_v5_is_v4_but_for_the_ladder(self) -> None:
+        assert without_the_ladder(_read("v5.md")) == _read("v4.md")
+
+    def test_v5_with_replies_is_v4_with_replies_but_for_the_ladder_and_the_rule(
+        self,
+    ) -> None:
+        merged = _read("v5_with_replies.md")
+        assert without_the_ladder(_without_block(merged)) == _read("v4_with_replies.md")
+
+    def test_without_the_rule_it_is_the_ladders_file_before_the_merge(self) -> None:
+        assert _sha256(_without_block(_read("v5_with_replies.md"))) == _LADDERS_FILE
+
+    def test_without_the_ladder_it_is_the_rules_file_before_the_merge(self) -> None:
+        assert _sha256(without_the_ladder(_read("v5_with_replies.md"))) == _RULES_FILE
 
     @pytest.mark.parametrize("name", ["v5.md", "v5_with_replies.md"])
     def test_the_old_rule_stands_word_for_word(self, name: str) -> None:

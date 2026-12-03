@@ -5,9 +5,10 @@ Task 12a, K4. Two new prompts beside the calibrated ones, for two new stages:
 ``prompts/review_explanation/v3_with_replies.md`` — each a copy of its
 calibrated prompt with marked blocks for the replies. Since task 13
 (2026-11-23) the explanation's is ``v4_with_replies.md``, a copy of ``v4.md``
-with the same blocks and the limit of examples of an answer to a reply, and
-since task 12b (2026-12-03) ``v5_with_replies.md``, the same with the rung of
-the hint (``test_explanation_prompt_v5.py``). Since
+with the same blocks and the limit of examples of an answer to a reply; since
+2026-12-03 ``v5_with_replies.md``, a copy of ``v4_with_replies.md`` with the
+way ``rule`` of DD-SP-DS (``test_explanation_prompt_v5_with_replies.py``) and
+the rung of the hint of task 12b (``test_explanation_prompt_v5.py``). Since
 task 13, K4 (2026-11-23) the evaluation's stage reads ``v2_with_replies.md``,
 a copy of ``v1_with_replies.md`` with the block of the earlier attempt, and
 every other text path's evaluation ``v2.md`` (``test_evaluation_prompt_v2.py``
@@ -70,11 +71,13 @@ _EVALUATION_STAGE = "prompts/criteria_evaluation/v2_with_replies.md"
 # and the product owner's new words of the folded conversation (2026-11-17).
 # The explanation's moved on purpose to v4_with_replies by task 13
 # (2026-11-23); v3_with_replies (21c5d783…) stays in the repository as history.
-# Moved on purpose to v5_with_replies by task 12b (2026-12-03);
-# v4_with_replies (d41ff085…) stays in the repository as history.
+# Moved on purpose to v5_with_replies on 2026-12-03 — by DD-SP-DS (the way
+# `rule`, the answer without a joke) and by task 12b (the rung of the hint), in
+# one file; v4_with_replies (d41ff085…) stays pinned as history in
+# test_calibrated_prompts_unchanged.py.
 _NEW = {
     _EVALUATION: "5b90a8c0161c3c5806f75923489a768f818db368c51977a32070d5e2d3fe4865",
-    _EXPLANATION: "948f6297715a4526ef198aac63f272e70e86b285620ae4a6599e9b0225dea513",
+    _EXPLANATION: "ed665618c0311e53067b8b8b92baa4e320c7f81a26b721470f8125cedb2dfa9d",
 }
 # sha256 of every prompt the other paths read, as on main before 12a K4; the
 # project's prompts as in project chain K8 (2026-11-22); the text types'
@@ -304,7 +307,10 @@ class TestTheNewPrompts:
         _, user = _explanation_render()
 
         assert '"hostile": "policy_violation"' in user
-        assert '"how": "joke"' in user
+        # A grade asked for without the work: the rule, no joke (DD-SP-DS).
+        assert '"how": "rule"' in user
+        assert '"how": "joke"' not in user
+        assert '"style"' not in user
 
     def test_the_evaluation_sees_only_the_reply_on_the_topic(self) -> None:
         _, user = _evaluation_render()

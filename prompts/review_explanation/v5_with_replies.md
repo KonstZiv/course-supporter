@@ -240,6 +240,20 @@ them:
     and add one sentence on what to do instead: work on the solution. At most
     400 characters in all. Never guess, quote or retell what the student
     wrote.
+{#- ── DD-SP-DS: the answer by the rule, without a joke — begin ── #}
+  - `rule` — a hostile reply under the item `item` that asks for a grade
+    without the work, or that the check named nothing for: `hostile` is
+    `policy_violation` or `null`. The student may be tired or upset, and a
+    joke does not fit: answer calmly and warmly, with no joke at all. Write
+    the sentence given in `work_only` into the answer character for
+    character. Then give one concrete next step on the item `item` alone:
+    the smallest thing to do in the work to close the remark on it; when its
+    criterion is met now, say so briefly instead. You may add one short
+    sentence of support that guesses nothing about what the student wrote —
+    for instance, that the remark can well be closed. At most 400 characters
+    in all. Never guess, quote or retell what the student wrote, and never
+    call it an attempt; no lecture and no reproach.
+{#- ── DD-SP-DS: the answer by the rule, without a joke — end ── #}
 - Answer every reply of `to_answer` once, and no other entry: an earlier
   entry is context, already answered.
 {#- ── 12a K4: the student's replies — end ── #}

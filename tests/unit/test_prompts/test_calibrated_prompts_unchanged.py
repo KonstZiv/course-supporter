@@ -27,7 +27,8 @@ hints, 2026-12-03) are pinned beside them as written: the text types' two
 explanation stages read them since — v4 and v4_with_replies with the section
 on the hint's rung and the example of rung 3 outside the limits
 (``test_explanation_prompt_v5.py``) — and v4 and v4_with_replies stay as the
-history.
+history. v5_with_replies also holds the way ``rule`` of DD-SP-DS (2026-12-03),
+merged into the same file (``test_explanation_prompt_v5_with_replies.py``).
 """
 
 from __future__ import annotations
@@ -68,7 +69,7 @@ _PINNED = {
         "075d9e872c46b598c9ef2b26f90c09cfecd65d85333881fa533e10d3a26519f1"
     ),
     "prompts/review_explanation/v5_with_replies.md": (
-        "948f6297715a4526ef198aac63f272e70e86b285620ae4a6599e9b0225dea513"
+        "ed665618c0311e53067b8b8b92baa4e320c7f81a26b721470f8125cedb2dfa9d"
     ),
 }
 

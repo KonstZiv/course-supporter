@@ -393,11 +393,25 @@ class TestShippedFile:
         hash alone: the verdict rules stay 12, so the project's version,
         whose review the rung does not touch, stays ``ev1:523bf33c6ff37d36``
         (the lock above).
+
+        Moved on purpose by DD-SP-DS (the operator's decision of 2026-11-20
+        and 2026-12-02): the explanation stage with replies reads prompt
+        v5_with_replies — a hostile reply that asks for a grade without the
+        work or has no category is answered by the rule, without a joke — so
+        the version ``ev1:3c4b6b79794ffb49`` -> ``ev1:36b5bd063cebd059``. The
+        prompt alone moved: the verdict rules, shared with the project, stay
+        12, and the project's version with them.
+
+        Then the two of 2026-12-03 met in one file: v5_with_replies holds both
+        the rung of task 12b and the way ``rule`` of DD-SP-DS, so the version
+        is ``ev1:ed285d5e6c8d586e`` — neither ``ev1:a79785195f8f5b00`` (the
+        rung alone) nor ``ev1:36b5bd063cebd059`` (the rule alone). The verdict
+        rules stay 12, and the project's version with them.
         """
         shipped = load_path_config(_REPO_ROOT / "config" / "submission_paths.yaml")
 
         assert (
             evaluator_version(AssignmentType.TASK, shipped, prompt_base_path=_REPO_ROOT)
-            == "ev1:a79785195f8f5b00"
+            == "ev1:ed285d5e6c8d586e"
         )
         assert criteria_verdicts.VERDICT_RULES_VERSION == 12

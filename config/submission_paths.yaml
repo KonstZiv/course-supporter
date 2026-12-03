@@ -559,9 +559,8 @@ task_types:
   # so a marked payer sees the price, the reserve, the charge and the statement.
   short_task:
     served_by: new_path
-    # Students' replies to the remarks of a review (task 12a): off until the
-    # portal (K5) is switched on with them; the answers are K4's.
-    replies_enabled: false
+    # Students' replies to the remarks of a review (task 12a): on since 2026-12-02 (operator); the portal shows the reply field with them.
+    replies_enabled: true
     paths:
       first:
         [safety, attempt_classifier, criteria_evaluation, course_link_lookup, review_explanation]
@@ -574,7 +573,7 @@ task_types:
   task:
     served_by: new_path
     # As on short_task.
-    replies_enabled: false
+    replies_enabled: true
     paths:
       first:
         [safety, attempt_classifier, criteria_evaluation, course_link_lookup, review_explanation]

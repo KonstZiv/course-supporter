@@ -19,8 +19,9 @@
 # whose student's last review has replies no review has answered yet (task
 # 12a, K3, homework/path_selection.py). `replies_enabled` (absent means false)
 # is the one switch of the replies: the comment routes, the reply screen in
-# the doors, this state and the rule of the same work all read it. It is off
-# for every type until the portal (K5) comes with it. The text types' path of
+# the doors, this state and the rule of the same work all read it. It is on
+# for `task` and `short_task` since 2026-12-02 (operator); `project` and `test`
+# keep it off. The text types' path of
 # that state walks the two stages of task 12a, K4 —
 # `criteria_evaluation_with_replies` and `review_explanation_with_replies` —
 # and every other path is what it was.

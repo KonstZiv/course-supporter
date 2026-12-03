@@ -86,7 +86,10 @@ from course_supporter.storage.orm import (
     Tenant,
 )
 from tests._helpers.course_node_factory import make_root_course_node
-from tests._helpers.path_config import shipped_with_replies_for
+from tests._helpers.path_config import (
+    shipped_with_replies_for,
+    shipped_without_replies,
+)
 from tests._helpers.remark_comments import a_stored_comment
 
 pytestmark = pytest.mark.requires_db
@@ -1467,9 +1470,13 @@ class TestComments:
             assert all(set(c) == COMMENT_KEYS for c in thread["comments"])
 
     async def test_a_type_that_takes_no_replies_has_empty_threads(
-        self, client: Client, world: dict[str, Any]
+        self,
+        client: Client,
+        world: dict[str, Any],
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        # The shipped file takes no replies: the same empty answer as the portal.
+        # A file that takes no replies: the same empty answer as the portal.
+        monkeypatch.setattr(path_config, "_config", shipped_without_replies())
         ac, _ = client
         body = (await ac.get(_comments(world["ada"], world["a2"]))).json()
         assert body == {"accepting_replies": False, "threads": []}

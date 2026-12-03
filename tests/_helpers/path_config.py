@@ -32,6 +32,18 @@ def shipped_with_todays_mentor_for(*task_types: AssignmentType) -> PathConfig:
     return PathConfig.model_validate(raw)
 
 
+def shipped_without_replies() -> PathConfig:
+    """The shipped file with students' replies off for every type.
+
+    Replies are on for ``task`` and ``short_task`` since 2026-12-02; a test of
+    the switch OFF takes them off in the test alone.
+    """
+    raw = load_path_config(_SHIPPED).model_dump(mode="json")
+    for declared in raw["task_types"].values():
+        declared["replies_enabled"] = False
+    return PathConfig.model_validate(raw)
+
+
 def shipped_with_replies_for(*task_types: AssignmentType) -> PathConfig:
     """The shipped file with students' replies switched on for ``task_types``.
 

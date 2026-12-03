@@ -123,6 +123,20 @@ BPS: Final = 10_000
 NO_RATE: Final = "ставку не задано"
 """What the report says instead of a share when the school has no rate."""
 
+TARIFF_FX_NOTE: Final = (
+    "Комісію Creem розраховано за тарифом; для оплат не в доларах США "
+    "фіксовану частину перераховано за курсом, зафіксованим у налаштуваннях. "  # noqa: RUF001 — Ukrainian preposition
+    "Курси валют онлайн не уточнюються — точні суми комісії в розрахункових "
+    "документах Creem."
+)
+"""Note shown when at least one fee in the report is counted by its tariff."""
+
+
+def has_tariff_fee(report: PartnerReport) -> bool:
+    """Whether the report has at least one fee counted by a tariff."""
+    return any(line.fee_by_tariff for line in report.totals.money)
+
+
 _PROVIDER_NAMES: Final = {"creem": "Creem"}
 
 

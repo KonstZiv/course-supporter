@@ -10,7 +10,7 @@ keywords:
   - methodological material
   - section description
   - material processing
-last_updated: 2026-11-23
+last_updated: 2026-12-03
 ---
 
 # How the platform understands your course
@@ -41,7 +41,7 @@ The platform prepares a course in three steps. On the screen they are called lay
 - **Layer 2 — the structure of a material.** The text is divided into meaningful parts; each gets a title, a short summary and concepts. From them, a short summary of the whole material is put together.
 - **Layer 3 — section descriptions by the Methodist.**
 
-The platform goes through layers 1 and 2 by itself, right after a material is uploaded. The exception is materials with code: their processing starts when you confirm the roles of the files (the page "Materials with code" is in preparation). The "Done (Готово)" state next to a material means processing has finished.
+The platform goes through layers 1 and 2 by itself, right after a material is uploaded. The exception is materials with code: their processing starts when you confirm the roles of the files (see [Materials with code](code-materials.md#confirm)). The "Done (Готово)" state next to a material means processing has finished.
 
 Heavy processing — above all videos and large materials — is done when the order of jobs allows it and resources are free. At peak hours this can take up to a day; usually it is much faster.
 

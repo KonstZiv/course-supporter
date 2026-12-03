@@ -9,7 +9,7 @@ keywords:
   - test
   - review
   - replies
-last_updated: 2026-11-27
+last_updated: 2026-12-03
 ---
 
 # For students
@@ -54,6 +54,8 @@ If you read the review in a language other than the course language and there ar
 your language yet, the review shows them in the course language and says so. After the first such
 review, the system orders explanations in your language, so in your next attempts they will usually be
 there already.
+
+About the review of an assignment and a project — [The Mentor's review](review.md).
 
 ## Attempts {#attempts}
 

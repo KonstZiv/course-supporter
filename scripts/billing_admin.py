@@ -215,6 +215,7 @@ school's rate ("ставку не задано" without one), and the month's re
 school's students on a line apart. Read-only (``partner-report --help`` says
 what each field is):
     partner-report --tenant "Python Academy" --month 2026-11 [--format text|csv|json]
+
 The owner's summary (Б-2 02.12, step 1). The units paid for, not spent and not
 burned at a moment, and the money the students and the authors paid for them,
 all -> a school -> an account: what the platform still owes a service for.

@@ -61,6 +61,24 @@ def batch_share(units: int, amount_paid_minor: int, batch_units: int) -> Fractio
     return Fraction(units * amount_paid_minor, batch_units)
 
 
+def paid_batch(
+    *, source: str, marked: bool, amount_paid_minor: int | None, currency: str | None
+) -> bool:
+    """A batch with money: a purchase not marked as a test one
+    (``billing_test_batches``), with a price and a currency. Any other batch
+    (an admin credit, a marked test purchase) is a gift: units, no money.
+
+    The one rule of it: the reviews' money here, the unspent units
+    (:mod:`.unspent`) and the owner's earnings (:mod:`.earnings`).
+    """
+    return (
+        source == BatchSource.PURCHASE.value
+        and not marked
+        and amount_paid_minor is not None
+        and currency is not None
+    )
+
+
 def round_minor(value: Fraction) -> int:
     """Whole minor units, rounded half up — once, on a row's exact sum."""
     return math.floor(value + Fraction(1, 2))
@@ -239,11 +257,11 @@ async def review_debits(
     ) in rows:
         if t_id is None or key is None:
             continue
-        free = (
-            source != BatchSource.PURCHASE.value
-            or is_marked
-            or paid is None
-            or currency is None
+        free = not paid_batch(
+            source=source,
+            marked=bool(is_marked),
+            amount_paid_minor=paid,
+            currency=currency,
         )
         found.append(
             ReviewDebit(

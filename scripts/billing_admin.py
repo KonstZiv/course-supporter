@@ -230,6 +230,23 @@ field is):
     unspent --format csv --include-test-students
     unspent --format html > unspent.html          # on your own computer
 
+The owner's summary, step 2 (Б-2 03.12): by calendar month (UTC), all -> a
+school -> its courses / its students: what the external services cost (the cost
+report's own dollars) and the part the platform took on, the money got for the
+units used (from the students' and the author's accounts), Creem's tax and fee
+(the partner report's functions), what is left after them, and the earnings
+before the fixed costs in EUR (the dollars and other currencies converted at the
+rate of config/exchange_rates.yaml — never online). Paid units that burned are
+shown apart and are NOT in the earnings. Read-only; prints, writes NO file. A
+future month is refused; service students are left out unless
+--include-test-students; ids only unless --names (e-mails never)
+(``earnings --help`` says what each field is). ``owner-summary`` is ONE page of
+both sections — the unspent units at --at (default now) and the months:
+    earnings --from-month 2026-11
+    earnings --from-month 2026-10 --to-month 2026-12 --tenant "Python Academy"
+    earnings --from-month 2026-11 --format csv --include-test-students
+    owner-summary --from-month 2026-10 --to-month 2026-12 > summary.html
+
 Exit status: 0 on success; 1 when the operation is refused (the message says
 why; nothing is written) or a periodic task failed or found its lock held;
 2 on a usage error.
@@ -267,6 +284,7 @@ from course_supporter.billing import (
     testmark,
 )
 from course_supporter.billing import costs as billing_costs
+from course_supporter.billing import earnings as billing_earnings
 from course_supporter.billing import funnel as billing_funnel
 from course_supporter.billing import unspent as billing_unspent
 from course_supporter.billing.errors import (
@@ -2106,6 +2124,20 @@ def _render_unspent_csv(report: billing_unspent.UnspentReport) -> str:
     return buf.getvalue().rstrip("\n")
 
 
+async def _tenant_filter(
+    session: AsyncSession, value: str | None
+) -> tuple[uuid.UUID | None, str | None]:
+    """``--tenant`` of the owner's summary: its id and how the page names it;
+    none — every school."""
+    if value is None:
+        return None, None
+    tenant_id = await resolve_tenant_id(session, value)
+    tenant = await session.get(Tenant, tenant_id)
+    if tenant is None:
+        raise BillingNotFoundError(f"tenant {value!r} not found")
+    return tenant_id, f"{tenant.name} ({tenant.id})"
+
+
 def _render_unspent_html(
     report: billing_unspent.UnspentReport,
     *,
@@ -2127,14 +2159,7 @@ async def unspent_cmd(session: AsyncSession, args: argparse.Namespace) -> str:
     await session.execute(text("SET TRANSACTION READ ONLY"))
     now = datetime.now(UTC)
     at = billing_unspent.resolve_at(args.at, now)
-    tenant_id: uuid.UUID | None = None
-    tenant_label: str | None = None
-    if args.tenant is not None:
-        tenant_id = await resolve_tenant_id(session, args.tenant)
-        tenant = await session.get(Tenant, tenant_id)
-        if tenant is None:
-            raise BillingNotFoundError(f"tenant {args.tenant!r} not found")
-        tenant_label = f"{tenant.name} ({tenant.id})"
+    tenant_id, tenant_label = await _tenant_filter(session, args.tenant)
     report = await billing_unspent.build_unspent(
         session,
         at=at,
@@ -2147,6 +2172,384 @@ async def unspent_cmd(session: AsyncSession, args: argparse.Namespace) -> str:
     if args.fmt == "html":
         return _render_unspent_html(report, generated_at=now, tenant_label=tenant_label)
     return _render_unspent_table(report, tenant_label=tenant_label)
+
+
+# ── Cost, money and earnings by month (Б-2 03.12, step 2) ──────────────
+
+
+def _earn_currencies(report: billing_earnings.EarningsReport) -> list[str]:
+    """Every currency of the months' totals and excluded lines, by code."""
+    found: set[str] = set()
+    for month in report.months:
+        found |= {m.currency for m in month.totals.money}
+        found |= {m.currency for m in month.excluded.figures.money}
+    return sorted(found)
+
+
+def _earn_minor(value: int | None) -> str:
+    return "-" if value is None else str(value)
+
+
+def _earn_marks(figures: billing_earnings.EarningsFigures) -> str:
+    return "; ".join(owner_page.earnings_marks(figures))
+
+
+def _earn_cells(
+    figures: billing_earnings.EarningsFigures, currencies: list[str]
+) -> list[str]:
+    cells = [
+        _format_decimal_usd(figures.cost_usd),
+        _format_decimal_usd(figures.platform_usd),
+        str(figures.unknown_calls),
+        str(figures.paid_units),
+        str(figures.gift_units),
+        _earn_minor(figures.burned_units),
+    ]
+    for currency in currencies:
+        line = figures.line(currency)
+        if line is None:
+            cells += ["0"] * 5 + ["-" if figures.burned_units is None else "0"]
+            continue
+        cells += [
+            str(line.total.gross_minor),
+            str(line.author.gross_minor),
+            str(line.total.tax_minor),
+            _earn_minor(line.total.fee_minor),
+            str(line.total.net_minor),
+            _earn_minor(line.burned_minor),
+        ]
+    cells.append(_earn_minor(figures.earnings_minor))
+    return cells
+
+
+def _earn_headers(currencies: list[str], base: str) -> list[str]:
+    return [
+        "cost_usd",
+        "platform_usd",
+        "unknown_calls",
+        "paid_units",
+        "gift_units",
+        "burned_units",
+        *(
+            f"{c}_{field}"
+            for c in currencies
+            for field in (
+                "received_minor",
+                "author_minor",
+                "tax_minor",
+                "fee_minor",
+                "after_minor",
+                "burned_minor",
+            )
+        ),
+        f"earnings_{base}_minor",
+    ]
+
+
+def _earn_student_label(row: billing_earnings.StudentRow) -> str:
+    if row.student_id is None:
+        return "student (owner anonymized)"
+    label = f"student {row.student_id}"
+    if row.display_name:
+        label += f" {row.display_name!r}"
+    return label + (" [deleted]" if row.deleted else "")
+
+
+def _earn_school_label(row: billing_earnings.SchoolRow) -> str:
+    if row.tenant_id is None:
+        return "school unknown (anonymized, or calls of no school)"
+    return f"school {row.name or '-'} ({row.tenant_id})"
+
+
+def _earn_course_label(row: billing_earnings.CourseRow) -> str:
+    if row.course_node_id is None:
+        return "without a course"
+    return f"course {row.title or '-'} ({row.course_node_id})"
+
+
+def _earn_excluded_line(
+    report: billing_earnings.EarningsReport, month: billing_earnings.MonthReport
+) -> str:
+    if report.include_test_students:
+        return "test students are included (--include-test-students)"
+    out = month.excluded
+    f = out.figures
+    money = "".join(
+        f"; {m.currency} received {m.total.gross_minor} minor, burned "
+        f"{m.burned_minor or 0} minor"
+        for m in f.money
+    )
+    return (
+        f"excluded: {out.students} test students — their own accounts' money is "
+        f"in no row; cost_usd {_format_decimal_usd(f.cost_usd)} (in the school's, "
+        f"as in costs), gift_units {f.gift_units}{money}"
+    )
+
+
+def _render_earnings_table(
+    report: billing_earnings.EarningsReport, *, tenant_label: str | None
+) -> str:
+    currencies = _earn_currencies(report)
+    base = report.rates.base
+    headers = ["name", *_earn_headers(currencies, base), "marks"]
+    rates = ", ".join(
+        f"1 {base} = {rate} {c}" for c, rate in sorted(report.rates.rates.items())
+    )
+    lines = [
+        f"earnings by month (UTC); tenant: {tenant_label or 'all'}; names: "
+        f"{'shown' if report.names else 'not shown'}; rates: {rates} "
+        f"({report.rates.source}, {report.rates.as_of}, from the settings, never "
+        "online)",
+        "money: minor units of the batch's currency; earnings = after the tax and "
+        f"the fee in {base} - cost_usd in {base}; burned units are NOT in the "
+        "earnings; batches without Creem's data: "
+        f"{report.batches_without_provider_data}. See `earnings --help`.",
+        billing_costs.DATING_NOTE,
+    ]
+    for month in report.months:
+        rows: list[list[str]] = []
+        for school in month.schools:
+            figures = school.figures
+            rows.append(
+                [
+                    _earn_school_label(school),
+                    *_earn_cells(figures, currencies),
+                    _earn_marks(figures),
+                ]
+            )
+            rows.extend(
+                [
+                    f"  {_earn_course_label(c)}",
+                    *_earn_cells(c.figures, currencies),
+                    _earn_marks(c.figures),
+                ]
+                for c in school.courses
+            )
+            rows.extend(
+                [
+                    f"  {_earn_student_label(st)}",
+                    *_earn_cells(st.figures, currencies),
+                    _earn_marks(st.figures),
+                ]
+                for st in school.students
+            )
+        total = [
+            "TOTAL",
+            *_earn_cells(month.totals, currencies),
+            _earn_marks(month.totals),
+        ]
+        lines.append("")
+        lines.append(f"{month.month:%Y-%m} ({month.from_date} .. {month.to_date})")
+        if rows:
+            lines += _format_ascii_table(
+                headers, rows, total, right_align=set(range(1, len(headers) - 1))
+            )
+        else:
+            lines.append("no cost and no money in this month")
+        lines.append(_earn_excluded_line(report, month))
+    return "\n".join(lines)
+
+
+_EARN_CSV_IDENTITY = (
+    "month",
+    "row_kind",
+    "tenant_id",
+    "tenant_name",
+    "course_node_id",
+    "course_title",
+    "student_id",
+    "student_name",
+    "currency",
+    "received_minor",
+    "author_minor",
+    "tax_minor",
+    "fee_minor",
+    "after_minor",
+    "burned_minor",
+    "cost_usd",
+    "platform_usd",
+    "unknown_calls",
+    "paid_units",
+    "gift_units",
+    "burned_units",
+)
+
+
+def _render_earnings_csv(report: billing_earnings.EarningsReport) -> str:
+    base = report.rates.base
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(
+        [
+            *_EARN_CSV_IDENTITY,
+            f"earnings_{base}_minor",
+            "tax_unknown",
+            "tax_unknown_batches",
+            "marks",
+        ]
+    )
+
+    def put(
+        month: date,
+        kind: str,
+        ident: list[str],
+        figures: billing_earnings.EarningsFigures,
+    ) -> None:
+        once = [
+            _format_decimal_usd(figures.cost_usd),
+            _format_decimal_usd(figures.platform_usd),
+            str(figures.unknown_calls),
+            str(figures.paid_units),
+            str(figures.gift_units),
+            "" if figures.burned_units is None else str(figures.burned_units),
+        ]
+        tail = [
+            _earn_minor(figures.earnings_minor),
+            "yes" if figures.tax_unknown else "no",
+            str(figures.tax_unknown_batches),
+            _earn_marks(figures),
+        ]
+        lines = figures.money or (None,)
+        for i, line in enumerate(lines):
+            money = (
+                [""] * 7
+                if line is None
+                else [
+                    line.currency,
+                    str(line.total.gross_minor),
+                    str(line.author.gross_minor),
+                    str(line.total.tax_minor),
+                    "" if line.total.fee_minor is None else str(line.total.fee_minor),
+                    str(line.total.net_minor),
+                    "" if line.burned_minor is None else str(line.burned_minor),
+                ]
+            )
+            first = i == 0
+            writer.writerow(
+                [
+                    f"{month:%Y-%m}",
+                    kind,
+                    *ident,
+                    *money,
+                    *(once if first else [""] * len(once)),
+                    *(tail if first else [""] * len(tail)),
+                ]
+            )
+
+    blank = [""] * 6
+    for month in report.months:
+        for school in month.schools:
+            t_id = "" if school.tenant_id is None else str(school.tenant_id)
+            t_name = school.name or ""
+            put(month.month, "school", [t_id, t_name, *blank[2:]], school.figures)
+            for c in school.courses:
+                c_id = "" if c.course_node_id is None else str(c.course_node_id)
+                put(
+                    month.month,
+                    "course",
+                    [t_id, t_name, c_id, c.title or "", "", ""],
+                    c.figures,
+                )
+            for st in school.students:
+                put(
+                    month.month,
+                    "student",
+                    [
+                        t_id,
+                        t_name,
+                        "",
+                        "",
+                        "" if st.student_id is None else str(st.student_id),
+                        st.display_name or "",
+                    ],
+                    st.figures,
+                )
+        put(month.month, "total", blank, month.totals)
+        put(month.month, "excluded", blank, month.excluded.figures)
+    return buf.getvalue().rstrip("\n")
+
+
+def _render_earnings_html(
+    report: billing_earnings.EarningsReport,
+    *,
+    generated_at: datetime,
+    tenant_label: str | None,
+) -> str:
+    return owner_page.render_page(
+        title="Зведення для власника платформи",
+        meta=owner_page.earnings_meta(
+            report, generated_at=generated_at, tenant_label=tenant_label
+        ),
+        sections=[owner_page.earnings_section(report)],
+    )
+
+
+async def _earnings_of(
+    session: AsyncSession,
+    args: argparse.Namespace,
+    now: datetime,
+    tenant_id: uuid.UUID | None,
+) -> billing_earnings.EarningsReport:
+    months = billing_earnings.resolve_months(args.from_month, args.to_month, now)
+    return await billing_earnings.build_earnings(
+        session,
+        months=months,
+        tenant_id=tenant_id,
+        include_test_students=args.include_test_students,
+        names=args.names,
+    )
+
+
+async def earnings_cmd(session: AsyncSession, args: argparse.Namespace) -> str:
+    """Cost, money and earnings by month: all -> school -> course / student.
+    Read-only; prints, writes nothing."""
+    await session.execute(text("SET TRANSACTION READ ONLY"))
+    now = datetime.now(UTC)
+    billing_earnings.resolve_months(args.from_month, args.to_month, now)
+    tenant_id, tenant_label = await _tenant_filter(session, args.tenant)
+    report = await _earnings_of(session, args, now, tenant_id)
+    if args.fmt == "csv":
+        return _render_earnings_csv(report)
+    if args.fmt == "html":
+        return _render_earnings_html(
+            report, generated_at=now, tenant_label=tenant_label
+        )
+    return _render_earnings_table(report, tenant_label=tenant_label)
+
+
+async def owner_summary_cmd(session: AsyncSession, args: argparse.Namespace) -> str:
+    """ONE page: the money under unspent units at --at, and the cost and the
+    earnings of the months. Read-only; prints, writes nothing."""
+    await session.execute(text("SET TRANSACTION READ ONLY"))
+    now = datetime.now(UTC)
+    billing_earnings.resolve_months(args.from_month, args.to_month, now)
+    at = billing_unspent.resolve_at(args.at, now)
+    tenant_id, tenant_label = await _tenant_filter(session, args.tenant)
+    unspent = await billing_unspent.build_unspent(
+        session,
+        at=at,
+        tenant_id=tenant_id,
+        include_test_students=args.include_test_students,
+        names=args.names,
+    )
+    earned = await _earnings_of(session, args, now, tenant_id)
+    meta = owner_page.unspent_meta(unspent, generated_at=now, tenant_label=tenant_label)
+    labels = {label for label, _ in meta}
+    meta += [
+        pair
+        for pair in owner_page.earnings_meta(
+            earned, generated_at=now, tenant_label=tenant_label
+        )
+        if pair[0] not in labels
+    ]
+    return owner_page.render_page(
+        title="Зведення для власника платформи",
+        meta=meta,
+        sections=[
+            owner_page.unspent_section(unspent),
+            owner_page.earnings_section(earned),
+        ],
+    )
 
 
 COMMANDS: dict[str, Handler] = {
@@ -2177,6 +2580,8 @@ COMMANDS: dict[str, Handler] = {
     "creem-sync": creem_sync,
     "partner-report": partner_report_cmd,
     "unspent": unspent_cmd,
+    "earnings": earnings_cmd,
+    "owner-summary": owner_summary_cmd,
 }
 
 # Commands that open their own transactions rather than run in the one of run().
@@ -2300,6 +2705,58 @@ Rows are ordered by the money in the currency with the most money in the total,
 then by units, then by id; an account with nothing is not shown.
 Test students (students.is_test_student) are left out unless
 --include-test-students; the "excluded" line counts them.
+"""
+
+
+_EARNINGS_FIELDS_HELP = """\
+the cost of the external services, the money got for the units used, Creem's
+tax and fee, and the earnings before the fixed costs (the server, the storage
+and the mail are not in them), by calendar month (UTC, both edges inclusive):
+all -> a school -> its courses (and "without a course") / its students.
+Read-only, prints to the standard output and writes no file. Per row:
+
+  cost_usd          known dollars of the month's external calls: the very
+                    numbers of `costs` for the same month and cut.
+  platform_usd      the part of cost_usd the platform took on (retries,
+                    infrastructure failures, the reply screen).
+  unknown_calls     calls whose price is not known; in no sum.
+  paid_units        units debited in the month from packages with money.
+  gift_units        units debited from packages without money (an admin
+                    credit, a purchase marked as a test one).
+  burned_units      paid units that burned in the month (a school, a student;
+                    "-" for a course: burning is an account's).
+  <CUR>_received_minor
+                    the money got for the units used, tax included: units *
+                    amount_paid_minor / package units, per currency.
+  <CUR>_author_minor
+                    of it, what the school author's account paid.
+  <CUR>_tax_minor   Creem's tax for the units used: each package's in
+                    proportion to its units used ("податок невідомий для N
+                    партій" where Creem has not told it).
+  <CUR>_fee_minor   Creem's fee the same way; by its tariff where Creem gives
+                    none; "-" where the tariff has no fixed part.
+  <CUR>_after_minor received - tax - fee.
+  <CUR>_burned_minor
+                    the money under the paid units that burned; NOT in the
+                    earnings.
+  earnings_EUR_minor
+                    the after of every currency in EUR minus cost_usd in EUR,
+                    at the settings' rate, rounded once per row; "-" when a
+                    currency has no rate ("курс для <CUR> не задано").
+  tax_unknown       yes when some package of the row has no tax of Creem's.
+  marks             what the row's numbers miss: a rate, a tax, a tariff.
+
+A course row holds everything linked to the course (reviews of its tasks,
+task preparation, material processing), the same link as `costs --by task`;
+"without a course" holds actions that lead to none. A student row holds the
+student's reviews, whoever paid (their account, or the author's under a rule),
+and the burned units of their own account. The dollars are dated by the call,
+the money by the movement of the units: an action on a month's edge may show
+its dollars in one month and its money in the next. Test students
+(students.is_test_student) are left out unless --include-test-students: the
+money of their own accounts is in no row, their dollars stay in the school's
+(as in `costs`); the "excluded" line counts them. A student shows as an id;
+--names adds the name (never an e-mail).
 """
 
 
@@ -2613,6 +3070,64 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.formatter_class = argparse.RawDescriptionHelpFormatter
     p.description = _UNSPENT_FIELDS_HELP
+
+    for name, help_, html_only in (
+        (
+            "earnings",
+            "cost, money and earnings by month: all -> school -> course / student",
+            False,
+        ),
+        (
+            "owner-summary",
+            "ONE html page: the unspent units and the cost and earnings by month",
+            True,
+        ),
+    ):
+        p = command(name, help_, changes=False)
+        p.add_argument(
+            "--from-month",
+            dest="from_month",
+            required=True,
+            type=_month,
+            help="the first month, YYYY-MM (UTC)",
+        )
+        p.add_argument(
+            "--to-month",
+            dest="to_month",
+            type=_month,
+            help="the last month, YYYY-MM, inclusive (default: --from-month alone); "
+            "a future month is refused",
+        )
+        if html_only:
+            p.add_argument(
+                "--at",
+                help="the moment of the unspent units, UTC: YYYY-MM-DD (the end "
+                "of that day) or YYYY-MM-DDTHH:MM; default now",
+            )
+        p.add_argument("--tenant", help="tenant id or name (default: all)")
+        p.add_argument(
+            "--names",
+            action="store_true",
+            help="show the students' names (default: ids only; e-mails never)",
+        )
+        p.add_argument(
+            "--include-test-students",
+            dest="include_test_students",
+            action="store_true",
+            help="count test students too (default: left out and counted in the "
+            "'excluded' line)",
+        )
+        if not html_only:
+            p.add_argument(
+                "--format",
+                dest="fmt",
+                choices=("table", "csv", "html"),
+                default="table",
+                help="output format (default: table); html is ONE self-contained "
+                "page to save from the output and open from a disk",
+            )
+        p.formatter_class = argparse.RawDescriptionHelpFormatter
+        p.description = _EARNINGS_FIELDS_HELP
 
     p = command("run-periodic", "run a periodic task by hand", changes=False)
     p.add_argument(

@@ -75,7 +75,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
 from fractions import Fraction
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, Protocol
 
 from sqlalchemy import func, select
 
@@ -242,8 +242,22 @@ class PartnerReport:
 # ── Exact sums, kept until rounding ────────────────────────────────────
 
 
+class SpentUnits(Protocol):
+    """Units spent from one paid batch and their money (a :class:`ReviewDebit`;
+    the owner's earnings, :mod:`.earnings`, give their own debits)."""
+
+    @property
+    def units(self) -> int: ...
+    @property
+    def money(self) -> Fraction: ...
+    @property
+    def batch_id(self) -> uuid.UUID: ...
+
+
 @dataclass(frozen=True, slots=True)
-class _Batch:
+class ProviderBatch:
+    """A paid batch as its tax and fee are read: :func:`provider_batches`."""
+
     provider: str
     units: int
     tax_minor: int | None
@@ -253,8 +267,13 @@ class _Batch:
 
 
 @dataclass(slots=True)
-class _Money:
-    """One currency of a row: exact sums, and what is not known."""
+class ProviderMoney:
+    """One currency of a row: exact sums, and what is not known.
+
+    The one place a batch's tax and fee are shared out to the units spent from
+    it — the partner's report and the owner's earnings (:mod:`.earnings`) both
+    add their debits here.
+    """
 
     gross: Fraction = Fraction(0)
     tax: Fraction = Fraction(0)
@@ -264,7 +283,7 @@ class _Money:
     fee_by_tariff: set[str] = field(default_factory=set)
     no_data: dict[str, set[uuid.UUID]] = field(default_factory=lambda: defaultdict(set))
 
-    def add(self, debit: ReviewDebit, batch: _Batch) -> None:
+    def add(self, debit: SpentUnits, batch: ProviderBatch) -> None:
         """A paid debit: its money, and its batch's tax and fee for its units."""
         self.gross += debit.money
         part = Fraction(debit.units, batch.units)
@@ -315,9 +334,9 @@ class _Tally:
     def __init__(self) -> None:
         self.keys: set[str] = set()
         self.gift_units = 0
-        self.money: dict[str, _Money] = defaultdict(_Money)
+        self.money: dict[str, ProviderMoney] = defaultdict(ProviderMoney)
 
-    def add(self, debit: ReviewDebit, batches: dict[uuid.UUID, _Batch]) -> None:
+    def add(self, debit: ReviewDebit, batches: dict[uuid.UUID, ProviderBatch]) -> None:
         self.keys.add(debit.action_key)
         self.gift_units += debit.gift_units
         if debit.currency is not None:
@@ -361,9 +380,11 @@ def _fee(
     return by_tariff, by_tariff is not None
 
 
-async def _batches(
+async def provider_batches(
     session: AsyncSession, ids: set[uuid.UUID], tariffs: Mapping[str, FeeTariff]
-) -> dict[uuid.UUID, _Batch]:
+) -> dict[uuid.UUID, ProviderBatch]:
+    """Each batch's provider, units, tax and fee (module docstring): the
+    provider's figures beside it, the fee by ``tariffs`` where none was given."""
     if not ids:
         return {}
     rows = await session.execute(
@@ -382,11 +403,11 @@ async def _batches(
         )
         .where(BillingBatch.id.in_(ids))
     )
-    found: dict[uuid.UUID, _Batch] = {}
+    found: dict[uuid.UUID, ProviderBatch] = {}
     for batch_id, provider, units, paid, currency, tax, given in rows.tuples():
         name = provider or ""
         fee, by_tariff = _fee(given, tariffs.get(name), paid, currency)
-        found[batch_id] = _Batch(name, units, tax, fee, by_tariff)
+        found[batch_id] = ProviderBatch(name, units, tax, fee, by_tariff)
     return found
 
 
@@ -510,7 +531,7 @@ async def partner_report(
         tenant_id=tenant_id,
         include_test_students=False,
     )
-    batches = await _batches(
+    batches = await provider_batches(
         session, {d.batch_id for d in debits if d.currency is not None}, tariffs
     )
     costs = await _model_costs(session, tenant_id, {d.action_key for d in debits})

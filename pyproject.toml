@@ -148,6 +148,11 @@ ignore = [
 "tests/integration/test_billing_students_money_db.py" = ["RUF002", "RUF003"]
 # Б-2 02.12: the locks are lettered (а)-(ж) in Ukrainian; so is the page.
 "tests/integration/test_billing_unspent_db.py" = ["RUF002", "RUF003"]
+# Б-2 03.12: the locks are lettered (а)-(і) in Ukrainian; the earnings' notes
+# are Ukrainian prose the owner reads.
+"tests/integration/test_billing_earnings_db.py" = ["RUF002", "RUF003"]
+"tests/unit/test_billing_earnings.py" = ["RUF002", "RUF003"]
+"src/course_supporter/billing/earnings.py" = ["RUF001"]
 "tests/integration/test_login_by_email_db.py" = ["RUF002", "RUF003"]
 # Б-4: the task's locks are lettered (а)-(е) in Ukrainian; the migration test
 # runs alembic on a fresh database in a child process (fixed argv, no input).

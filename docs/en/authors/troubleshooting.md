@@ -8,7 +8,7 @@ keywords:
   - limitations
   - what to do
   - platform administrator
-last_updated: 2026-11-24
+last_updated: 2026-12-03
 ---
 
 # If something goes wrong
@@ -43,13 +43,13 @@ This is how everything works as of November 2026. Some of the limitations will b
 
 ## Materials with code *(for programming courses)* {#code}
 
-The page "Materials with code" — archives and separate code files — is in preparation. For now, here are the cases in which advice is needed most often.
+Details — on the page [Materials with code](code-materials.md). Here are the cases in which advice is needed most often.
 
 | What you see | What to do | More |
 |---|---|---|
 | A material with code is in the "Awaiting confirmation (Очікує підтвердження)" state and does not move on | This is not a failure: the material is waiting for you to confirm the roles of the files. Press "Confirm roles (Підтвердити ролі)", review the roles and press "Confirm and process (Підтвердити й обробити)". Do not leave the material in this state: as of November 2026, the student already sees an educational material that is "Awaiting confirmation". Roles are set once: after processing, they can be changed only by deleting the material and uploading it again | [Material states](materials.md#states) |
-| On the "Material file roles (Ролі файлів матеріалу)" page, you are asked to sort out the roles, and it is not clear what they do | The full explanation is shown in a window only on the first visit. You can open it again with the "What is this for? (Навіщо це?)" link. If you just press "Confirm and process", the project's own files keep the "Full (Повний)" role: then the Mentor's attention gets spread thin and processing costs more. It is worth leaving "Full" only for files important to the lesson's topic | — |
-| In the row of a processed archive, a yellow block "… files not read" («… файлів не прочитано») | Almost always everything is fine: this number includes service files, images, libraries and files you yourself marked "Not essential for the topic (Несуттєвий для теми)". Expand the block and look for only two causes: "Encoding not recognised — the text could not be read." («Кодування не розпізнано — текст прочитати не вдалося.») and "The content of the file does not match its extension." («Вміст файлу не відповідає його розширенню.»). Do not upload the archive again without need | — |
+| On the "Material file roles (Ролі файлів матеріалу)" page, you are asked to sort out the roles, and it is not clear what they do | The full explanation is shown in a window only on the first visit. You can open it again with the "What is this for? (Навіщо це?)" link. If you just press "Confirm and process", the project's own files keep the "Full (Повний)" role: then the Mentor's attention gets spread thin and processing costs more. It is worth leaving "Full" only for files important to the lesson's topic | [File roles](code-materials.md#roles) |
+| In the row of a processed archive, a yellow block "… files not read" («… файлів не прочитано») | Almost always everything is fine: this number includes service files, images, libraries and files you yourself marked "Not essential for the topic (Несуттєвий для теми)". Expand the block and look for only two causes: "Encoding not recognised — the text could not be read." («Кодування не розпізнано — текст прочитати не вдалося.») and "The content of the file does not match its extension." («Вміст файлу не відповідає його розширенню.»). Do not upload the archive again without need | [What was not read](code-materials.md#not-read) |
 | A project's starter archive could not be prepared; below the "Error" label is a technical line in English | Check that it is a `.zip`, `.tar.gz`, `.tgz` or `.gz` archive, that it is not damaged and that it is no larger than 200 MB unpacked; create the archive again and press "Again (Повторно)". If that does not help, send this line to the platform administrator | [The project and the starter archive](tasks.md#project) |
 
 ## Tests {#tests}
@@ -83,7 +83,7 @@ How to work with section descriptions — on the page [Section descriptions: the
 | You have paid, but there are no units | The "Units (Юніти)" page checks the payment by itself: first "Adding… (Зараховуємо…)", then "The payment has not arrived yet… (Оплата ще не надійшла…)" — you can close the page, the units appear within a few minutes; press "Check again (Перевірити ще раз)". If there are still no units after an hour, write to the platform administrator | [Costs and history](costs-history.md#package) |
 | Under the header — "Reviews of your students' work are waiting for units: … To start them, you need … more" | You pay for these reviews, and your package does not have enough units. Press "Buy units (Купити юніти)": after the purchase the reviews start by themselves, nobody has to send the work again | [Costs and history](costs-history.md) |
 | You clicked, and nothing happened: this happens, in particular, with changing a material's role, with "Add subsection (Додати підрозділ)", with "Delete (Видалити)" in the section menu, with creating a course | In these places, the app may silently not perform the action. Refresh the page and check whether the action happened. If not, repeat it. If it keeps happening, write to the platform administrator | — |
-| English and technical words here and there on the screen | Language names in the list are in English, for example "Ukrainian"; tooltips and buttons contain "force", "STT", "LLM", "external ID". Their meaning is explained by the page "Guide to screens and names" (in preparation) | — |
+| Technical words here and there on the screen | Tooltips and buttons contain "force", "STT" and "external ID". "force" means "anyway": process or generate again, replacing the current result; "STT" (speech-to-text) is speech recognition in video and audio; "external ID" is the student's identifier in your own system, needed by school platforms | — |
 
 ## How to write to the platform administrator {#contact}
 

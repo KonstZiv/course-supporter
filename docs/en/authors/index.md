@@ -8,7 +8,7 @@ keywords:
   - author's path
   - Methodist
   - Mentor
-last_updated: 2026-11-27
+last_updated: 2026-12-03
 ---
 
 # For authors
@@ -53,6 +53,7 @@ Two rules of order will save you time and money.
 - [Signing in and your first course](first-course.md) — the access key, "My courses", a new course and its language.
 - [Course structure](structure.md) — the course, sections and subsections; what you can and cannot change after creating them.
 - [Materials](materials.md) — what you can upload, how to upload it, educational and methodological materials, processing states, retrying and deleting.
+- [Materials with code](code-materials.md) — *for programming courses:* separate files and archives, file roles, confirming the roles, what was not read.
 - [Assignments](tasks.md) — assignment types, how your requirements reach the Mentor, the project and the starter archive, the list of criteria.
 - [Tests](tests.md) — the test editor, checking by the model, the pass mark, publishing, a test from a file.
 - [Section descriptions: the Methodist](methodist.md) — when to run the Methodist, what a section description contains, how to edit and approve it, what happens when it runs again.
@@ -61,5 +62,3 @@ Two rules of order will save you time and money.
 - [Costs and history](costs-history.md) — what an author pays for, the package and units, buying a package, what happens when units run short, where costs are shown, the materials history.
 - [If something goes wrong](troubleshooting.md) — what to do when you cannot sign in, upload a material, publish a test or run the Methodist; how to write to the platform administrator.
 - [Tests and criteria via the API](api.md) — a reference for school platforms that prepare a course with requests, without the author app.
-
-In preparation: "Materials with code", "Guide to screens and names".

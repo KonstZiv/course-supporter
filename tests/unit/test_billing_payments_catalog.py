@@ -292,10 +292,10 @@ def test_get_catalog_reads_the_setting_and_caches(tmp_path: Path) -> None:
 
 
 class TestShippedFeeTariff:
-    def test_creem_is_39_percent_and_40_cents_eur_not_set(self) -> None:
+    def test_creem_is_39_percent_40_usd_and_37_eur(self) -> None:
         creem = load_catalog(SHIPPED).provider_fees["creem"]
         assert creem.percent == Decimal("3.9")
-        assert creem.fixed_minor == {"USD": 40, "EUR": None}
+        assert creem.fixed_minor == {"USD": 40, "EUR": 37}
 
     def test_each_number_names_its_source_and_date(self) -> None:
         """The product owner's rule: no number without its source."""
@@ -304,14 +304,19 @@ class TestShippedFeeTariff:
             "# джерело: https://creem.io/pricing — 3.9% + 40¢ per transaction; "
             "перевірено 2026-11-27"
         )
+        eur_source = (
+            "# ≈ 40 центів США за курсом ЄЦБ на 01.12.2026 "
+            "(1 EUR = 1.0907 USD; 0.40 / 1.0907 = 0.3667 → 37); "
+            "тариф Creem — 3.9 % + 40 центів США, фіксована частина в доларах "
+            "(кабінет Creem, слово власника продукту 02.12.2026); "
+            "перераховано вручну, онлайн не уточнюється"
+        )
         lines = text.splitlines()
         for number in ("    percent: 3.9", "      USD: 40"):
             at = lines.index(number)
             assert lines[at - 1].strip() == source, number
-        at = lines.index("      EUR: null")
-        assert lines[at - 1].strip() == (
-            "# не задано: підтвердити в кабінеті / договорі Creem"
-        )
+        at = lines.index("      EUR: 37")
+        assert lines[at - 1].strip() == eur_source
 
 
 class TestFeeTariff:

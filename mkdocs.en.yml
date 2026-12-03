@@ -30,6 +30,9 @@ nav:
   - For students:
       - Overview: students/index.md
       - Joining a course and signing in: students/join.md
+      - The course in the portal: students/course.md
+      - Handing in work: students/submission.md
+      - "The Mentor's review": students/review.md
   - Error codes: errors/index.md
   - API: api/index.md
 

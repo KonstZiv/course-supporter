@@ -71,5 +71,8 @@ nav:
   - Для студентів:
       - Огляд: uk/students/index.md
       - Запис на курс і вхід: uk/students/join.md
+      - Курс у порталі: uk/students/course.md
+      - Здача роботи: uk/students/submission.md
+      - Рецензія Ментора: uk/students/review.md
   - Коди помилок: uk/errors/index.md
   - API: uk/api/index.md

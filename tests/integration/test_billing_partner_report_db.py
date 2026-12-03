@@ -39,12 +39,12 @@ import hmac
 import io
 import json
 import uuid
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 from unittest.mock import patch
 
 import httpx
@@ -66,6 +66,7 @@ from course_supporter.billing.errors import BillingInvalidError
 from course_supporter.billing.kinds import ActionKind, AuditAction, PayerSource
 from course_supporter.billing.payments.catalog import (
     Catalog,
+    FeeTariff,
     Package,
     get_catalog,
     load_catalog,
@@ -121,7 +122,12 @@ CATALOG = Catalog(
     providers={CREEM: {"starter": "prod_starter_test"}},
 )
 SHIPPED_TARIFFS = load_catalog(Path("config/billing_packages.yaml")).provider_fees
-"""The fee tariffs as shipped (``provider_fees``): Creem 3.9 % + USD 40, EUR not set."""
+"""The fee tariffs as shipped (``provider_fees``): Creem 3.9 % + USD 40, EUR 37."""
+
+# Тариф без EUR, щоб числа цих тестів не залежали від файла налаштувань.
+TARIFFS_WITHOUT_EUR: Final = {
+    CREEM: FeeTariff(percent=Decimal("3.9"), fixed_minor={"USD": 40, "EUR": None})
+}
 
 
 # ── A school ────────────────────────────────────────────────────────────
@@ -403,14 +409,19 @@ async def _cli(factory: Factory, *argv: str) -> str:
         return await billing_admin.COMMANDS[args.command](session, args)
 
 
-async def _report(factory: Factory, school: School) -> partner_report.PartnerReport:
-    """October's report, with the fee tariffs as shipped."""
+async def _report(
+    factory: Factory,
+    school: School,
+    *,
+    fee_tariffs: Mapping[str, FeeTariff] = SHIPPED_TARIFFS,
+) -> partner_report.PartnerReport:
+    """October's report, with the given fee tariffs (as shipped by default)."""
     async with factory() as session:
         return await partner_report.partner_report(
             session,
             tenant_id=school.tenant_id,
             month=OCTOBER,
-            fee_tariffs=SHIPPED_TARIFFS,
+            fee_tariffs=fee_tariffs,
         )
 
 
@@ -841,6 +852,89 @@ class TestBatchStaysInsertOnly:
         assert rows == 1
         assert batch is not None and batch.amount_paid_minor == 1210
 
+    async def test_ye_kept_figures_are_not_erased_by_none(
+        self, session_factory: Factory, schools: list[School]
+    ) -> None:
+        """For each of tax_minor, fee_minor and refunded_minor: once written, a
+        later sync with None leaves the kept value intact (both in ``_merged``
+        via ``dry_run=True`` and in SQL via ``dry_run=False``)."""
+        school = await _school(session_factory, schools, ["Python"], {"ann": False})
+        order = f"fake_txn_{uuid.uuid4().hex}"
+        day = datetime(2026, 3, 5, 10, tzinfo=UTC)
+        batch_id = await _buy(
+            session_factory,
+            school,
+            "ann",
+            units=100,
+            paid=1210,
+            at=day,
+            provider="fake",
+            order=order,
+        )
+
+        async def run_sync(
+            figures: TransactionFigures, *, dry_run: bool, now: datetime
+        ) -> provider_figures.SyncRun:
+            fake = FakeProvider()
+            fake.transactions[order] = figures
+            async with session_factory() as session:
+                done = await provider_figures.sync_batches(
+                    session,
+                    fake,
+                    from_date=day.date(),
+                    to_date=day.date(),
+                    actor="kostiantyn",
+                    dry_run=dry_run,
+                    now=now,
+                )
+                await session.commit()
+                return done
+
+        steps = [
+            (
+                TransactionFigures(
+                    currency="EUR", tax_minor=210, fee_minor=None, refunded_minor=None
+                ),
+                (210, None, None),
+                SEP_1,
+                SEP_2,
+            ),
+            (
+                TransactionFigures(
+                    currency="EUR", tax_minor=None, fee_minor=61, refunded_minor=None
+                ),
+                (210, 61, None),
+                SEP_2,
+                SEP_3,
+            ),
+            (
+                TransactionFigures(
+                    currency="EUR", tax_minor=None, fee_minor=None, refunded_minor=400
+                ),
+                (210, 61, 400),
+                SEP_3,
+                IN_OCTOBER,
+            ),
+        ]
+        empty = TransactionFigures(
+            currency="EUR", tax_minor=None, fee_minor=None, refunded_minor=None
+        )
+        for given, expected, write_at, check_at in steps:
+            written = await run_sync(given, dry_run=False, now=write_at)
+            assert (written.updated, written.unchanged) == (1, 0)
+            kept = await _figures(session_factory, batch_id)
+            assert _three(kept) == expected
+            assert kept is not None and kept.synced_at == write_at
+
+            dry = await run_sync(empty, dry_run=True, now=check_at)
+            assert (dry.updated, dry.unchanged) == (0, 1)
+
+            again = await run_sync(empty, dry_run=False, now=check_at)
+            assert (again.updated, again.unchanged) == (0, 1)
+            after = await _figures(session_factory, batch_id)
+            assert _three(after) == expected
+            assert after is not None and after.synced_at == write_at
+
     async def test_ye_a_figure_is_never_negative(
         self, session_factory: Factory, schools: list[School]
     ) -> None:
@@ -903,7 +997,7 @@ class TestTaxInProportion:
         A 210 + B 70/200 x 500 = 385 — not the batches' whole tax (710); C adds
         none and is counted."""
         school = await _two_batches_world(session_factory, schools)
-        report = await _report(session_factory, school)
+        report = await _report(session_factory, school, fee_tariffs=TARIFFS_WITHOUT_EUR)
 
         total = _line(report.totals)
         assert (total.gross_minor, total.tax_minor, total.net_minor) == (
@@ -933,7 +1027,7 @@ class TestTaxInProportion:
     ) -> None:
         """The review's paid calls, a preparation stage left out, whenever made."""
         school = await _two_batches_world(session_factory, schools)
-        report = await _report(session_factory, school)
+        report = await _report(session_factory, school, fee_tariffs=TARIFFS_WITHOUT_EUR)
         python = _course(report, "Python").figures
         assert python.model_cost_usd == Decimal("0.35")
         assert python.unknown_cost_calls == 1
@@ -944,17 +1038,42 @@ class TestTaxInProportion:
         self, session_factory: Factory, schools: list[School]
     ) -> None:
         """Creem's API gives no fee (the figures' ``fee_minor`` is empty) and
-        its tariff has no fixed part in EUR: ``fee_minor`` None, net = gross -
-        tax, the line names Creem; the text says «комісія Creem: тариф для EUR
+        its tariff has no fixed part in GBP: ``fee_minor`` None, net = gross -
+        tax, the line names Creem; the text says «комісія Creem: тариф для GBP
         не задано»."""
-        school = await _two_batches_world(session_factory, schools)
+        school = await _school(
+            session_factory, schools, ["Data", "Python"], {"ann": False, "bob": False}
+        )
+        await _buy(
+            session_factory,
+            school,
+            "ann",
+            units=100,
+            paid=1210,
+            tax=210,
+            currency="GBP",
+            at=SEP_1,
+        )
+        await _buy(
+            session_factory,
+            school,
+            "bob",
+            units=40,
+            paid=500,
+            currency="GBP",
+            at=SEP_3,
+        )
+        await _review(session_factory, school, "ann", "Python", 60)
+        await _review(session_factory, school, "bob", "Data", 20)
+
         report = await _report(session_factory, school)
-        total = _line(report.totals)
+        total = _line(report.totals, "GBP")
         assert total.fee_minor is None
         assert total.fee_unknown == ("creem",)
         assert total.fee_by_tariff == ()
         assert total.net_minor == total.gross_minor - total.tax_minor
 
+        get_catalog(Path("config/billing_packages.yaml"))
         out = await _cli(
             session_factory,
             "partner-report",
@@ -963,8 +1082,9 @@ class TestTaxInProportion:
             "--month",
             "2026-10",
         )
-        assert "комісія Creem: тариф для EUR не задано" in out
+        assert "комісія Creem: тариф для GBP не задано" in out
         assert "розрахунково за тарифом" not in out
+        assert partner_report.TARIFF_FX_NOTE not in out
         assert "без даних Creem: 1 парт." in out
         assert "fee_minor=-" in out
 
@@ -977,12 +1097,12 @@ class TestCreemFeeByTariff:
         self, session_factory: Factory, schools: list[School]
     ) -> None:
         """Creem as shipped: 3.9 % of the amount paid (tax included), rounded
-        half up, + USD 40 once per batch; EUR not set.
+        half up, + USD 40 once per batch, + EUR 37; GBP not set.
 
         Ann's two USD batches by the tariff — A: 1500 x 3.9 % = 58.5 → 59
         + 40 = 99; B: 2000 x 3.9 % = 78 + 40 = 118. Python spends A 100 of 100
-        and B 50 of 200: fee 99 + 118/4 = 128.5 → 129. Bob's EUR batch: no
-        fee, «тариф для EUR не задано». Cat's USD batch has a fee from the
+        and B 50 of 200: fee 99 + 118/4 = 128.5 → 129. Bob's GBP batch: no
+        fee, «тариф для GBP не задано». Cat's USD batch has a fee from the
         API (77; the tariff would give 79): Rust spends half — 38.5 → 39, the
         API's, not the tariff's."""
         school = await _school(
@@ -1007,8 +1127,15 @@ class TestCreemFeeByTariff:
                 currency="USD",
                 at=at,
             )
-        await _buy(  # C, in EUR
-            session_factory, school, "bob", units=100, paid=1000, tax=200, at=SEP_1
+        await _buy(  # C, in GBP (currency without a tariff)
+            session_factory,
+            school,
+            "bob",
+            units=100,
+            paid=1000,
+            tax=200,
+            currency="GBP",
+            at=SEP_1,
         )
         await _review(session_factory, school, "ann", "Python", 100)  # A 100
         await _review(session_factory, school, "ann", "Python", 50)  # B 50
@@ -1017,7 +1144,7 @@ class TestCreemFeeByTariff:
 
         creem = SHIPPED_TARIFFS[CREEM]
         assert creem.percent == Decimal("3.9")
-        assert creem.fixed_minor == {"USD": 40, "EUR": None}
+        assert creem.fixed_minor == {"USD": 40, "EUR": 37}
 
         report = await _report(session_factory, school)
 
@@ -1031,7 +1158,7 @@ class TestCreemFeeByTariff:
         assert python.fee_by_tariff == ("creem",)
         assert python.fee_unknown == ()
 
-        data = _line(_course(report, "Data").figures, "EUR")
+        data = _line(_course(report, "Data").figures, "GBP")
         assert (data.gross_minor, data.tax_minor, data.fee_minor, data.net_minor) == (
             400,
             80,
@@ -1059,7 +1186,7 @@ class TestCreemFeeByTariff:
         )
         assert dollars.net_minor == 2500 - 375 - 167
         assert dollars.fee_by_tariff == ("creem",)
-        assert _line(report.totals, "EUR").fee_unknown == ("creem",)
+        assert _line(report.totals, "GBP").fee_unknown == ("creem",)
 
         get_catalog(Path("config/billing_packages.yaml"))  # the CLI's: as shipped
         out = await _cli(
@@ -1071,7 +1198,7 @@ class TestCreemFeeByTariff:
             "2026-10",
         )
         assert "комісія Creem — розрахунково за тарифом" in out
-        assert "комісія Creem: тариф для EUR не задано" in out
+        assert "комісія Creem: тариф для GBP не задано" in out
         rows = list(
             csv.DictReader(
                 io.StringIO(
@@ -1121,6 +1248,125 @@ class TestCreemFeeByTariff:
             (),
         )
         assert line.net_minor == 1500 - 250
+
+    async def test_zh_eur_fee_by_tariff_and_disclaimer_in_all_formats(
+        self, session_factory: Factory, schools: list[School]
+    ) -> None:
+        """An EUR batch gets ``round_half_up(amount_paid_minor * 3.9 / 100) + 37``
+        by tariff, proportional to spent units, with the disclaimer in text,
+        csv and json."""
+        school = await _school(session_factory, schools, ["Python"], {"ann": False})
+        await _buy(
+            session_factory,
+            school,
+            "ann",
+            units=100,
+            paid=1500,
+            tax=250,
+            currency="EUR",
+            at=SEP_1,
+        )
+        await _review(session_factory, school, "ann", "Python", 40)
+
+        creem = SHIPPED_TARIFFS[CREEM]
+        # 1500 * 3.9 / 100 = 58.5 -> 59 + 37 = 96
+        assert creem.fee_minor(1500, "EUR") == 96
+
+        report = await _report(session_factory, school)
+        line = _line(report.totals, "EUR")
+        # 40/100 of (1500, 250, 96) = (600, 100, 38.4 -> 38); net = 600 - 100 - 38 = 462
+        assert (
+            line.gross_minor,
+            line.tax_minor,
+            line.fee_minor,
+            line.net_minor,
+        ) == (600, 100, 38, 462)
+        assert line.fee_by_tariff == ("creem",)
+        assert line.fee_unknown == ()
+
+        get_catalog(Path("config/billing_packages.yaml"))
+        text_out = await _cli(
+            session_factory,
+            "partner-report",
+            "--tenant",
+            school.name,
+            "--month",
+            "2026-10",
+        )
+        assert "комісія Creem — розрахунково за тарифом" in text_out
+        assert partner_report.TARIFF_FX_NOTE in text_out
+
+        csv_out = await _cli(
+            session_factory,
+            "partner-report",
+            "--tenant",
+            school.name,
+            "--month",
+            "2026-10",
+            "--format",
+            "csv",
+        )
+        assert partner_report.TARIFF_FX_NOTE in csv_out
+        csv_rows = list(csv.DictReader(io.StringIO(csv_out)))
+        note_rows = [r for r in csv_rows if r["level"] == "note"]
+        assert len(note_rows) == 1
+        assert note_rows[0]["notes"] == partner_report.TARIFF_FX_NOTE
+
+        json_out = await _cli(
+            session_factory,
+            "partner-report",
+            "--tenant",
+            school.name,
+            "--month",
+            "2026-10",
+            "--format",
+            "json",
+        )
+        as_json = json.loads(json_out)
+        assert as_json["notes"] == [partner_report.TARIFF_FX_NOTE]
+
+    async def test_zh_report_without_tariff_fee_omits_disclaimer_in_all_formats(
+        self, session_factory: Factory, schools: list[School]
+    ) -> None:
+        """When no fee is calculated by tariff (e.g. API gave the fee),
+        the tariff FX disclaimer is omitted in text, csv and json."""
+        school = await _school(session_factory, schools, ["Python"], {"ann": False})
+        await _buy(
+            session_factory,
+            school,
+            "ann",
+            units=100,
+            paid=1500,
+            tax=250,
+            fee=60,
+            currency="EUR",
+            at=SEP_1,
+        )
+        await _review(session_factory, school, "ann", "Python", 50)
+
+        report = await _report(session_factory, school)
+        line = _line(report.totals, "EUR")
+        assert line.fee_minor == 30
+        assert line.fee_by_tariff == ()
+
+        get_catalog(Path("config/billing_packages.yaml"))
+        for fmt in ("text", "csv", "json"):
+            out = await _cli(
+                session_factory,
+                "partner-report",
+                "--tenant",
+                school.name,
+                "--month",
+                "2026-10",
+                "--format",
+                fmt,
+            )
+            assert partner_report.TARIFF_FX_NOTE not in out
+            if fmt == "json":
+                assert "notes" not in json.loads(out)
+            elif fmt == "csv":
+                rows = list(csv.DictReader(io.StringIO(out)))
+                assert not [r for r in rows if r["level"] == "note"]
 
 
 # ── The rate ────────────────────────────────────────────────────────
@@ -1217,7 +1463,9 @@ class TestRate:
     ) -> None:
         """12.5 % of each line's net, rounded half up; without a rate, no sum."""
         school = await _two_batches_world(session_factory, schools)
-        without = await _report(session_factory, school)
+        without = await _report(
+            session_factory, school, fee_tariffs=TARIFFS_WITHOUT_EUR
+        )
         assert without.share_bps is None
         assert _line(without.totals).partner_share_minor is None
         text_out = await _cli(
@@ -1241,7 +1489,7 @@ class TestRate:
             "--actor",
             "k",
         )
-        report = await _report(session_factory, school)
+        report = await _report(session_factory, school, fee_tariffs=TARIFFS_WITHOUT_EUR)
         assert report.share_bps == 1250
         assert _line(report.totals).partner_share_minor == 266  # 2125 x 0.125 = 265.625
         assert _line(_course(report, "Python").figures).partner_share_minor == 156
@@ -1393,7 +1641,7 @@ class TestMonth:
                 )
                 await session.commit()
 
-        report = await _report(session_factory, school)
+        report = await _report(session_factory, school, fee_tariffs=TARIFFS_WITHOUT_EUR)
         assert (report.from_date, report.to_date) == (
             date(2026, 10, 1),
             date(2026, 10, 31),
@@ -1405,18 +1653,22 @@ class TestMonth:
                 kind="refund", currency="EUR", count=1, units=30, amount_minor=300
             ),
         )
-        as_json = json.loads(
-            await _cli(
-                session_factory,
-                "partner-report",
-                "--tenant",
-                school.name,
-                "--month",
-                "2026-10",
-                "--format",
-                "json",
-            )
+        no_eur_catalog = Catalog(
+            packages=CATALOG.packages, provider_fees=TARIFFS_WITHOUT_EUR
         )
+        with patch.object(partner_report, "get_catalog", return_value=no_eur_catalog):
+            as_json = json.loads(
+                await _cli(
+                    session_factory,
+                    "partner-report",
+                    "--tenant",
+                    school.name,
+                    "--month",
+                    "2026-10",
+                    "--format",
+                    "json",
+                )
+            )
         assert as_json["internal"] is True
         assert as_json["refunds"] == [
             {

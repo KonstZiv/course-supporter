@@ -1686,12 +1686,17 @@ class TestMonth:
 
 
 def test_e_the_migration_goes_down_and_up_on_one_head() -> None:
-    """One head, over ``b4_promotion_funnel``. Down to it: the figures' table
-    and the rate gone; up again: back. ``billing_batches`` is the same at both
-    ends — its columns, and its trigger on the shared function."""
+    """One head, with this revision over ``b4_promotion_funnel`` in its history
+    (a later revision may sit above it, as ``criteria_composition_jobtype``
+    does). Down to it: the figures' table and the rate gone; up again: back.
+    ``billing_batches`` is the same at both ends — its columns, and its
+    trigger on the shared function."""
     cfg = Config("alembic.ini")
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["b3_partner_report"]
+    [head] = script.get_heads()
+    assert "b3_partner_report" in {
+        rev.revision for rev in script.walk_revisions("base", head)
+    }
     revision = script.get_revision("b3_partner_report")
     assert revision is not None and revision.down_revision == "b4_promotion_funnel"
     engine = create_engine(get_settings().database_url)

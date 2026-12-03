@@ -37,6 +37,10 @@ Interface:
     item stands since the student's earlier attempt (task 12a), in the words
     of :class:`~course_supporter.remark_kinds.RemarkState`;
     :func:`with_remark_states` — the rows to store, each with its state.
+    :func:`hint_rung`, :data:`MAX_HINT_RUNG` — how concrete the explanation's
+    remark on a criterion is (task 12b); :func:`replied_on_topic` — the
+    criteria a reply on the topic stands under; :func:`with_hint_rungs` — the
+    rows to store, each criterion with its rung.
 
 The rules (``PRE-PLAN.md`` decisions 2, 3, 4, 7, 11; ``PRE-FLIGHT.md`` 9.4,
 9.8, 9.10; the item-level repeat, ratified 2026-10-02; the whole line and
@@ -130,6 +134,17 @@ The rules (``PRE-PLAN.md`` decisions 2, 3, 4, 7, 11; ``PRE-FLIGHT.md`` 9.4,
   attempt had no such item, "open" when it was not credited then either,
   "broken" when it was. Credited now: "fixed" when it was not credited
   then, no state otherwise.
+* The rung of the hint (task 12b; the operator's decision of 2026-12-03: the
+  code counts it, never the model). Per criterion — never per point — of a
+  ``task`` or a ``short_task``, from its remark's state: "new" — 1; "open" —
+  the rung of the criterion's row on the earlier attempt (1 when that row
+  has none, written before the rung) + 1 + R, at most :data:`MAX_HINT_RUNG`;
+  "broken" — the highest rung the criterion reached on the earlier attempts
+  at the same version of the task against the same list, at least 1; credited
+  ("fixed", or no state) — none. R is 1 when, after the earlier attempt's
+  review, the student wrote at least one reply on the topic under the remark
+  of the criterion or of one of its points — whatever its kind, however
+  many — and 0 otherwise; a hostile reply or one off the topic gives none.
 
 Replacing:
     The stage depends on the functions above and on their value types; a new
@@ -141,9 +156,11 @@ Replacing:
     condition is ``_kept_by_safeguard`` alone, where a "not met"'s problem
     stands is ``_problem_place`` alone, what the score counts as met is
     :func:`is_credited` alone, the state of a remark between attempts is
-    ``_STATES`` alone. A change of any of these rules raises
+    ``_STATES`` alone, the rung of a hint is :func:`hint_rung` alone and its
+    R is :func:`replied_on_topic` alone. A change of any of these rules raises
     :data:`VERDICT_RULES_VERSION` — as does any other change of code that
-    changes what a review says.
+    changes what a review says; the rung's own coming is the exception named
+    there.
 """
 
 from __future__ import annotations
@@ -175,7 +192,7 @@ from course_supporter.homework.criteria_form import (
 from course_supporter.homework.criteria_list_service import CriteriaInForce
 from course_supporter.llm.error_categories import StructuralRetryError
 from course_supporter.models.review_structure import PassBasis
-from course_supporter.remark_kinds import RemarkState
+from course_supporter.remark_kinds import CommentTopic, RemarkState
 from course_supporter.storage.submission_verdict_repository import VerdictRecord
 
 MAX_QUOTE_CHARS: Final = 200
@@ -265,6 +282,15 @@ version (:func:`~course_supporter.homework.evaluator_version.evaluator_version`)
 prompts and models the version sees itself, the code only through this number,
 so a review written by other code is never given again as a copy of unchanged
 work.
+
+Not raised by the rung of the hint (task 12b, 2026-12-03): the rung reaches a
+review only through the field ``hint_rung`` of the explanation's request, and
+only the new prompts of the text types' explanation read it
+(``prompts/review_explanation/v5.md``, ``v5_with_replies.md``). Their hash
+enters the version of ``task`` and ``short_task`` alone, so a review of either
+written before is never given again as a copy; this number enters the version
+of every type, and raising it would change the project's, whose review the
+rung does not touch (the operator's condition of 2026-12-03).
 """
 
 _BOM: Final = chr(0xFEFF)
@@ -1412,4 +1438,157 @@ def with_remark_states(
     )
     return tuple(
         replace(record, remark_state=states[record.item_id]) for record in records
+    )
+
+
+MAX_HINT_RUNG: Final = 3
+"""The top rung of a hint (task 12b): what is wrong, the place and the
+construct, and one short example on another case. A remark that stays open
+there stays on it, coming at the criterion from another side each time."""
+
+
+class RungRow(Protocol):
+    """What :func:`with_hint_rungs` reads of a row of the earlier attempt.
+
+    A stored row (``storage.orm.SubmissionCriterionVerdict``) has both.
+    """
+
+    @property
+    def item_id(self) -> str: ...
+
+    @property
+    def hint_rung(self) -> int | None: ...
+
+
+class ReplyMark(Protocol):
+    """What :func:`replied_on_topic` reads of a comment under a remark.
+
+    A stored comment (``storage.remark_comment_repository.CommentRecord``)
+    has both. Only a student's reply carries a topic — the reply screen's
+    verdict; the Mentor's answer, and a reply the screen could not judge, have
+    none.
+    """
+
+    @property
+    def item_id(self) -> str: ...
+
+    @property
+    def topic(self) -> CommentTopic | None: ...
+
+
+def replied_on_topic(replies: Iterable[ReplyMark]) -> frozenset[str]:
+    """The criteria under whose remark a reply on the topic stands (task 12b).
+
+    The R of :func:`hint_rung`: a reply under a point's remark (``c3.p2``)
+    counts for its criterion (``c3``). Only ``on_topic`` counts — a hostile
+    reply, one off the topic and one not judged give nothing — and the kind
+    (a question, an objection, a comment) does not matter. A set: many
+    replies under one criterion give it R once.
+
+    >>> from types import SimpleNamespace as Reply
+    >>> sorted(replied_on_topic([
+    ...     Reply(item_id="c1", topic=CommentTopic.ON_TOPIC),
+    ...     Reply(item_id="c1", topic=CommentTopic.ON_TOPIC),
+    ...     Reply(item_id="c2.p1", topic=CommentTopic.ON_TOPIC),
+    ...     Reply(item_id="c3", topic=CommentTopic.HOSTILE),
+    ...     Reply(item_id="c4", topic=CommentTopic.OFF_TOPIC),
+    ...     Reply(item_id="c5", topic=None),
+    ... ]))
+    ['c1', 'c2']
+    """
+    return frozenset(
+        reply.item_id.partition(".")[0]
+        for reply in replies
+        if reply.topic == CommentTopic.ON_TOPIC
+    )
+
+
+def hint_rung(
+    state: RemarkState | None,
+    *,
+    earlier: int | None,
+    highest: int | None,
+    replied: bool,
+) -> int | None:
+    """The rung of one criterion's hint (task 12b; see the module for the rule).
+
+    Args:
+        state: The criterion's remark state now (:func:`remark_states`).
+        earlier: Its rung on the earlier attempt's row — what "open" climbs
+            from; ``None`` — that row has none (written before the rung), read
+            as 1.
+        highest: The highest rung it reached on the earlier attempts at the
+            same version of the task against the same list — what "broken"
+            continues from; ``None`` — none, read as 1.
+        replied: The student wrote a reply on the topic under its remark
+            after the earlier attempt's review (:func:`replied_on_topic`).
+
+    Returns:
+        1, 2 or 3; ``None`` for a credited criterion — "fixed", or no state.
+
+    >>> hint_rung(RemarkState.NEW, earlier=None, highest=None, replied=False)
+    1
+    >>> hint_rung(RemarkState.OPEN, earlier=1, highest=None, replied=False)
+    2
+    >>> hint_rung(RemarkState.OPEN, earlier=1, highest=None, replied=True)
+    3
+    >>> hint_rung(RemarkState.OPEN, earlier=3, highest=3, replied=True)
+    3
+    >>> hint_rung(RemarkState.BROKEN, earlier=None, highest=2, replied=True)
+    2
+    >>> hint_rung(RemarkState.FIXED, earlier=2, highest=2, replied=True) is None
+    True
+    """
+    if state is RemarkState.NEW:
+        return 1
+    if state is RemarkState.OPEN:
+        start = 1 if earlier is None else earlier
+        return min(MAX_HINT_RUNG, start + 1 + (1 if replied else 0))
+    if state is RemarkState.BROKEN:
+        return max(1, 1 if highest is None else highest)
+    return None
+
+
+def with_hint_rungs(
+    records: Sequence[VerdictRecord],
+    *,
+    earlier: Iterable[RungRow] | None,
+    highest: Mapping[str, int],
+    replies: Iterable[ReplyMark],
+) -> tuple[VerdictRecord, ...]:
+    """The records to store, each criterion with its hint's rung (task 12b).
+
+    What the evaluation stage of a ``task`` or a ``short_task`` writes, after
+    :func:`with_remark_states`: :func:`hint_rung` of each criterion's state,
+    put on its record — a point's record, and a credited criterion's, gets
+    none. The same records against the same earlier rows, rungs and replies
+    give the same rungs, so a stage run again writes them again as they were.
+
+    Args:
+        records: The records with their states (:func:`with_remark_states`).
+        earlier: The earlier attempt's rows
+            (``SubmissionVerdictRepository.earlier_attempt``) — the attempt
+            the states were counted against; ``None`` when there is none.
+        highest: By criterion id, the highest rung of the earlier attempts at
+            the same version against the same list
+            (``SubmissionVerdictRepository.highest_hint_rungs``).
+        replies: The comments written under the remarks of the earlier
+            attempt's review after it and before this attempt; only those on
+            the topic count (:func:`replied_on_topic`).
+    """
+    before = {} if earlier is None else {row.item_id: row.hint_rung for row in earlier}
+    replied = replied_on_topic(replies)
+    return tuple(
+        replace(
+            record,
+            hint_rung=hint_rung(
+                record.remark_state,
+                earlier=before.get(record.item_id),
+                highest=highest.get(record.item_id),
+                replied=record.item_id in replied,
+            ),
+        )
+        if record.item_kind is VerdictItemKind.CRITERION
+        else record
+        for record in records
     )

@@ -21,6 +21,13 @@ pinned beside them as written: the text types' two evaluation stages read
 them since — copies of v1 and v1_with_replies with the block of the earlier
 attempt — v1 and v1_with_replies stay as the calibrated history, and their
 calibration is the live measurement of v1 against v2 on repeated attempts.
+
+The explanation prompts v5 and v5_with_replies (task 12b, the ladder of
+hints, 2026-12-03) are pinned beside them as written: the text types' two
+explanation stages read them since — v4 and v4_with_replies with the section
+on the hint's rung and the example of rung 3 outside the limits
+(``test_explanation_prompt_v5.py``) — and v4 and v4_with_replies stay as the
+history.
 """
 
 from __future__ import annotations
@@ -56,6 +63,12 @@ _PINNED = {
     ),
     "prompts/review_explanation/v4_with_replies.md": (
         "d41ff085df498f72dc69345fef7f7dae5cc963c48595d994e5d37bc2111d06db"
+    ),
+    "prompts/review_explanation/v5.md": (
+        "075d9e872c46b598c9ef2b26f90c09cfecd65d85333881fa533e10d3a26519f1"
+    ),
+    "prompts/review_explanation/v5_with_replies.md": (
+        "948f6297715a4526ef198aac63f272e70e86b285620ae4a6599e9b0225dea513"
     ),
 }
 

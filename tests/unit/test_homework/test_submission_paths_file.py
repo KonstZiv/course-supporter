@@ -187,14 +187,16 @@ class TestCheckedInPaths:
         )
         assert "course_link_lookup" not in model_stages(config)
 
-    def test_the_explanation_reads_prompt_v4(self, config: PathConfig) -> None:
+    def test_the_explanation_reads_prompt_v5(self, config: PathConfig) -> None:
         """2026-11-13: v3 drops the rule of the pass; task 13 (2026-11-23):
-        v4 — the limits of examples and the remark made before. v3, v2 (task
-        10, K5: the course links) and v1 stay as history."""
+        v4 — the limits of examples and the remark made before; task 12b
+        (2026-12-03): v5 — the rung of the hint. v4, v3, v2 (task 10, K5: the
+        course links) and v1 stay as history."""
         stage = config.stages["review_explanation"]
         assert isinstance(stage, ModelStage)
-        assert stage.prompt_ref == "prompts/review_explanation/v4.md"
+        assert stage.prompt_ref == "prompts/review_explanation/v5.md"
         assert stage.ceilings.money_usd == 0.24
+        assert Path("prompts/review_explanation/v4.md").is_file()
         assert Path("prompts/review_explanation/v3.md").is_file()
         assert Path("prompts/review_explanation/v2.md").is_file()
         assert Path("prompts/review_explanation/v1.md").is_file()
@@ -202,9 +204,9 @@ class TestCheckedInPaths:
     def test_the_explanations_money_covers_its_dearest_attempts(
         self, config: PathConfig, registry: ModelRegistryConfig
     ) -> None:
-        """The arithmetic beside the stage, recounted for v3 and for v4 (task
-        13): the input v2's ceiling was counted for, v3's prompt over v2's
-        and v4's over v3's."""
+        """The arithmetic beside the stage, recounted for v3, for v4 (task 13)
+        and for v5 (task 12b): the input v2's ceiling was counted for, v3's
+        prompt over v2's, v4's over v3's and v5's over v4's."""
         stage = config.stages["review_explanation"]
         assert isinstance(stage, ModelStage)
         tokens_in = (
@@ -215,14 +217,17 @@ class TestCheckedInPaths:
             + _over(
                 "prompts/review_explanation/v4.md", "prompts/review_explanation/v3.md"
             )
+            + _over(
+                "prompts/review_explanation/v5.md", "prompts/review_explanation/v4.md"
+            )
         )
         qwen = _price(registry, "qwen3.7-max", tokens_in, 8_192)
         deepseek = _price(registry, "deepseek-flash", tokens_in, 8_192)
         reasoning = _price(registry, "qwen3.7-max", 0, _QWEN_REASONING_TOKENS)
         dearest = qwen + deepseek + reasoning
 
-        assert tokens_in == 77_959
-        assert dearest == pytest.approx(0.235310, abs=1e-6)
+        assert tokens_in == 78_525
+        assert dearest == pytest.approx(0.236329, abs=1e-6)
         assert dearest <= stage.ceilings.money_usd < dearest + 0.01
         # Both rungs stay reachable: the second fits in what the first leaves.
         assert stage.ceilings.money_usd - qwen >= deepseek

@@ -14,9 +14,10 @@ Interface:
     :class:`VerdictRecord` — one verdict as a stage hands it in.
     :class:`EarlierAttempt` — the attempt a submission's remarks are compared
     with (task 12a), as ``earlier_attempt`` reads it.
-    :class:`SubmissionVerdictRepository` — eight methods:
+    :class:`SubmissionVerdictRepository` — ten methods:
     ``replace_for_submission``, ``list_for_submission``, ``previous_verdicts``,
-    ``earlier_attempt``, ``store_explanation``, ``get_explanation``,
+    ``earlier_attempt``, ``reviews_of_attempt`` and ``highest_hint_rungs``
+    (task 12b), ``store_explanation``, ``get_explanation``,
     ``store_candidates`` and ``get_candidates``.
 
     Writes ``flush`` and never commit: the caller owns the transaction, so a
@@ -24,8 +25,8 @@ Interface:
     stage done (``homework/path_runner.py``).
 
 Replacing:
-    The stages depend on these eight methods and on the value types only;
-    another store implements the same eight without touching a stage.
+    The stages depend on these ten methods and on the value types only;
+    another store implements the same ten without touching a stage.
 """
 
 from __future__ import annotations
@@ -113,6 +114,10 @@ class VerdictRecord:
             ``homework/criteria_verdicts.py``, ``with_remark_states``);
             ``None`` — no state. The review's builder lays its remarks out by
             it.
+        hint_rung: How concrete the explanation's remark on the criterion is,
+            1 to 3 (task 12b, ``homework/criteria_verdicts.py``,
+            ``with_hint_rungs``); ``None`` — a credited criterion, a point, a
+            project's row. The explanation of a text type is shown it.
     """
 
     item_id: str
@@ -132,6 +137,7 @@ class VerdictRecord:
     first_model_verdict: VerdictValue | None = None
     answered_by_call_id: uuid.UUID | None = None
     remark_state: RemarkState | None = None
+    hint_rung: int | None = None
 
     @property
     def quote_line_start(self) -> int | None:
@@ -332,6 +338,105 @@ class SubmissionVerdictRepository:
         )
         return EarlierAttempt(submission_id=earlier_id, rows=tuple(rows))
 
+    async def reviews_of_attempt(
+        self,
+        *,
+        tenant_id: uuid.UUID,
+        submission_id: uuid.UUID,
+        attempt_id: uuid.UUID,
+    ) -> tuple[uuid.UUID, ...]:
+        """The submissions whose review shows the remarks of ``attempt_id`` (12b).
+
+        ``attempt_id`` is :meth:`earlier_attempt`'s of ``submission_id``. The
+        student replies to the remarks of the review they were given: that
+        attempt's own, or a copy of it given to the same work since — a live
+        attempt of theirs at the same task after ``attempt_id`` and before
+        ``submission_id``, which, having no verdict rows, :meth:`earlier_attempt`
+        passed over (a copy IS the review it repeats,
+        ``homework/reply_core.py``). The attempt first, then the copies,
+        oldest first; "after" and "before" by creation time, then by id, as
+        :meth:`earlier_attempt` orders.
+        """
+        current = aliased(HomeworkSubmission)
+        attempt = aliased(HomeworkSubmission)
+        later = aliased(HomeworkSubmission)
+        stmt = (
+            select(later.id)
+            .join(current, current.id == submission_id)
+            .join(attempt, attempt.id == attempt_id)
+            .where(
+                current.tenant_id == tenant_id,
+                attempt.tenant_id == tenant_id,
+                later.tenant_id == tenant_id,
+                later.student_id == current.student_id,
+                later.authored_document_id == current.authored_document_id,
+                later.status.in_(ATTEMPT_STATUSES),
+                later.deleted_at.is_(None),
+                tuple_(later.created_at, later.id)
+                >= tuple_(attempt.created_at, attempt.id),
+                tuple_(later.created_at, later.id)
+                < tuple_(current.created_at, current.id),
+                # The attempt itself, or a copy: no verdict rows of its own.
+                (later.id == attempt_id)
+                | ~exists().where(
+                    SubmissionCriterionVerdict.tenant_id == tenant_id,
+                    SubmissionCriterionVerdict.submission_id == later.id,
+                ),
+            )
+            .order_by(later.created_at, later.id)
+        )
+        return tuple(await self._session.scalars(stmt))
+
+    async def highest_hint_rungs(
+        self,
+        *,
+        tenant_id: uuid.UUID,
+        submission_id: uuid.UUID,
+        criteria_layer: CriteriaLayer,
+        criteria_source_id: uuid.UUID,
+    ) -> dict[str, int]:
+        """The highest rung each item reached on the earlier attempts (task 12b).
+
+        What a "broken" remark continues from
+        (``homework/criteria_verdicts.py``, ``hint_rung``): over every EARLIER
+        attempt of the same student at the same task and the same
+        ``task_version`` — a live submission that got a review
+        (``ATTEMPT_STATUSES``), as :meth:`earlier_attempt` reads one — the
+        highest ``hint_rung`` of its rows judged against THIS list, by item
+        id. A list is matched by its address, as for :meth:`previous_verdicts`;
+        an unknown version is never the same. An item with no rung on any such
+        row is not here.
+        """
+        current = aliased(HomeworkSubmission)
+        earlier = aliased(HomeworkSubmission)
+        stmt = (
+            select(
+                SubmissionCriterionVerdict.item_id,
+                func.max(SubmissionCriterionVerdict.hint_rung),
+            )
+            .join(earlier, earlier.id == SubmissionCriterionVerdict.submission_id)
+            .join(current, current.id == submission_id)
+            .where(
+                SubmissionCriterionVerdict.tenant_id == tenant_id,
+                SubmissionCriterionVerdict.criteria_layer == criteria_layer.value,
+                SubmissionCriterionVerdict.criteria_source_id == criteria_source_id,
+                SubmissionCriterionVerdict.hint_rung.is_not(None),
+                current.tenant_id == tenant_id,
+                earlier.tenant_id == tenant_id,
+                earlier.student_id == current.student_id,
+                earlier.authored_document_id == current.authored_document_id,
+                # NULL on either side matches nothing: an unknown version.
+                earlier.task_version == current.task_version,
+                earlier.status.in_(ATTEMPT_STATUSES),
+                earlier.deleted_at.is_(None),
+                tuple_(earlier.created_at, earlier.id)
+                < tuple_(current.created_at, current.id),
+            )
+            .group_by(SubmissionCriterionVerdict.item_id)
+        )
+        result = await self._session.execute(stmt)
+        return {item_id: int(rung) for item_id, rung in result.all()}
+
     async def store_explanation(
         self,
         *,
@@ -451,4 +556,5 @@ def _row(
         ),
         answered_by_call_id=record.answered_by_call_id,
         remark_state=record.remark_state.value if record.remark_state else None,
+        hint_rung=record.hint_rung,
     )

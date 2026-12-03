@@ -63,10 +63,16 @@ def test_the_evaluator_is_where_it_was() -> None:
     11 -> 12: a "may" the work does not have no longer lowers the score and
     gets no remark — the version ``ev1:f260114be44c51bd`` ->
     ``ev1:3c4b6b79794ffb49``; no prompt moved.
+
+    Moved on purpose by task 12b (the ladder of hints, 2026-12-03): prompts v5
+    and v5_with_replies of the explanation, which read the rung of each
+    criterion the code counts — the version ``ev1:3c4b6b79794ffb49`` ->
+    ``ev1:a79785195f8f5b00`` by the prompts' hash alone; the verdict rules
+    stay 12.
     """
     shipped = load_path_config(_REPO_ROOT / "config" / "submission_paths.yaml")
 
     for task_type in (AssignmentType.TASK, AssignmentType.SHORT_TASK):
         version = evaluator_version(task_type, shipped, prompt_base_path=_REPO_ROOT)
-        assert version == "ev1:3c4b6b79794ffb49", task_type
+        assert version == "ev1:a79785195f8f5b00", task_type
     assert criteria_verdicts.VERDICT_RULES_VERSION == 12

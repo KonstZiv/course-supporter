@@ -1024,12 +1024,13 @@ def _v3_router(
     )
 
 
-class TestTheStageSendsPromptV4:
-    """Prompt v4 (task 13), through the real router: the request is v4's,
-    rendered from the input the stage builds — with the limit of examples —
-    and its user message is v3's with that limit alone on a first attempt."""
+class TestTheStageSendsPromptV5:
+    """Prompt v5 (task 12b), through the real router: the request is v5's,
+    rendered from the input the stage builds. On rows without a rung its user
+    message is v4's — v3's with the limit of examples alone on a first attempt
+    (task 13) — and its system message is another."""
 
-    async def test_v4s_request_goes_on_the_wire(
+    async def test_v5s_request_goes_on_the_wire(
         self,
         db_session: AsyncSession,
         submission: HomeworkSubmission,
@@ -1058,7 +1059,10 @@ class TestTheStageSendsPromptV4:
         )
         v3 = load_prompt("prompts/review_explanation/v3.md", base_path=_REPO_ROOT)
         v4 = load_prompt("prompts/review_explanation/v4.md", base_path=_REPO_ROOT)
-        assert request.system_prompt == v4.render(**context).system
+        v5 = load_prompt("prompts/review_explanation/v5.md", base_path=_REPO_ROOT)
+        assert request.system_prompt == v5.render(**context).system
+        assert request.prompt == v5.render(**context).user
+        assert request.system_prompt != v4.render(**context).system
         assert request.prompt == v4.render(**context).user
         v3_user = v3.render(**before).user
         assert v3_user is not None
@@ -1066,6 +1070,89 @@ class TestTheStageSendsPromptV4:
         assert request.prompt == v3_user.replace(
             '{"passed": false, "score": 60}',
             '{"example_limit": 1, "passed": false, "score": 60}',
+        )
+
+
+def _on_rung(
+    rung: int, records: tuple[VerdictRecord, ...]
+) -> tuple[VerdictRecord, ...]:
+    """``records`` with c2 — the criterion not met — on ``rung`` (task 12b)."""
+    return tuple(
+        dataclasses.replace(record, hint_rung=rung)
+        if record.item_id == "c2"
+        else record
+        for record in records
+    )
+
+
+class TestTheRungOfTheHint:
+    """Task 12b, explanation side: the rung the evaluation stage wrote on a
+    criterion's row reaches the model's request beside that criterion, and
+    prompt v5 lets the one example of rung 3 past a limit of 0."""
+
+    async def test_the_rung_on_the_row_reaches_the_request(
+        self,
+        db_session: AsyncSession,
+        submission: HomeworkSubmission,
+        doc: AuthoredDocument,
+    ) -> None:
+        source_id = await _authors_list(db_session, doc)
+        await SubmissionVerdictRepository(db_session).replace_for_submission(
+            tenant_id=submission.tenant_id,
+            submission_id=submission.id,
+            criteria_layer=CriteriaLayer.AUTHOR,
+            criteria_source_id=source_id,
+            records=_on_rung(2, _RECORDS),
+        )
+        router = _Router(_answer())
+
+        assert await _explain(db_session, router, submission) == StageOutcome.ok()
+
+        (request,) = router.requests
+        c1, c2 = request["render"]["criteria"]
+        assert c2["hint_rung"] == 2
+        assert "hint_rung" not in c1
+        assert all("hint_rung" not in point for point in c2["points"])
+
+    async def test_rung_three_at_a_limit_of_zero_goes_on_the_wire_with_its_example(
+        self,
+        db_session: AsyncSession,
+        submission: HomeworkSubmission,
+        doc: AuthoredDocument,
+    ) -> None:
+        """A list of one criterion allows no example (1 // 2 = 0); its
+        criterion on rung 3 still may have one, and v5 says so."""
+        source_id = await _authors_list(db_session, doc, (_CRITERIA[1],))
+        await SubmissionVerdictRepository(db_session).replace_for_submission(
+            tenant_id=submission.tenant_id,
+            submission_id=submission.id,
+            criteria_layer=CriteriaLayer.AUTHOR,
+            criteria_source_id=source_id,
+            records=_on_rung(3, _RECORDS[1:]),
+        )
+        qwen = _provider(_response(_answer()))
+
+        outcome = await _explain(db_session, _v3_router(qwen), submission)
+
+        assert outcome == StageOutcome.ok()
+        (request,) = [call.args[0] for call in qwen.complete.await_args_list]
+        shown, _ = await explanation_input(
+            db_session,
+            submission,
+            submission_text=_WORK,
+            language="ukr",
+            text_type=True,
+        )
+        v5 = load_prompt(
+            "prompts/review_explanation/v5.md", base_path=_REPO_ROOT
+        ).render(**review_explainer.render_context(shown))
+        assert (request.system_prompt, request.prompt) == (v5.system, v5.user)
+        assert '"example_limit": 0' in request.prompt
+        assert '"hint_rung": 3, "id": "c2"' in request.prompt
+        assert request.system_prompt is not None
+        assert (
+            "This example is allowed even when `example_limit` is 0 or used up"
+            in request.system_prompt
         )
 
 
@@ -1298,7 +1385,7 @@ class TestTheInputIsRebuiltFromWhatTheStageLeft:
         )
 
         assert verification["matched"] is True
-        assert verification["prompts"]["prompts/review_explanation/v4.md"]["rows"] == 1
+        assert verification["prompts"]["prompts/review_explanation/v5.md"]["rows"] == 1
         assert review_explainer.render_context(rebuilt.shown) == sent
         assert rebuilt.stored_explanation is not None
         assert rebuilt.task_type == "task"

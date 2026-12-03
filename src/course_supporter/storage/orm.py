@@ -2693,6 +2693,14 @@ class SubmissionCriterionVerdict(Base):
     alone (``homework/criteria_verdicts.py``): the database holds the state's
     vocabulary, not its agreement with the row's verdict, so an unconfirmed
     item that was not credited before is "fixed" on a "not met" row.
+
+    **The hint's rung** (task 12b): ``hint_rung`` says how concrete the
+    explanation's remark on a criterion of a ``task`` or a ``short_task`` is
+    — 1, 2 or 3, the database's one rule; NULL on a credited criterion, on a
+    point, on a project's row and on every row written before the column. How
+    it is counted from the state, the earlier attempts' rungs and the
+    student's replies is the code's alone (``homework/criteria_verdicts.py``,
+    ``hint_rungs``).
     """
 
     __tablename__ = "submission_criterion_verdicts"
@@ -2764,6 +2772,10 @@ class SubmissionCriterionVerdict(Base):
         CheckConstraint(
             _nullable_in("remark_state", RemarkState),
             name="ck_submission_criterion_verdicts_remark_state",
+        ),
+        CheckConstraint(
+            "hint_rung BETWEEN 1 AND 3",
+            name="ck_submission_criterion_verdicts_hint_rung",
         ),
         # Not the converse: a row retried before the column has no reason.
         CheckConstraint(
@@ -2945,6 +2957,18 @@ class SubmissionCriterionVerdict(Base):
         "credited now; 'broken' — credited then, not credited now. NULL — "
         "credited now, and credited then or nothing to compare with; also on "
         "every row written before task 12a computes it.",
+    )
+    hint_rung: Mapped[int | None] = mapped_column(
+        SmallInteger,
+        nullable=True,
+        comment="How concrete the explanation's remark on this criterion is "
+        "(task 12b), on a criterion of a task or a short_task that is not "
+        "credited: 1 — what is wrong, why, what to do; 2 — also the exact place "
+        "in the work and the name of the construct needed; 3 — also one short "
+        "example on another case of this very criterion. Counted by the code "
+        "from remark_state, the rungs of the earlier attempts and the "
+        "student's replies on the topic. NULL — credited, a point, a project's "
+        "row, or a row written before task 12b.",
     )
     quote_from_base: Mapped[bool] = mapped_column(
         Boolean,

@@ -170,6 +170,34 @@ class TestTheRecord:
         assert (v3.example_limits, v3.previous_remarks) == (None, {})
         assert v4 is shown
 
+    def test_the_rungs_are_kept_and_read_back(self, record: dict[str, Any]) -> None:
+        """Task 12b: only when there are some — a record without them is as
+        it was."""
+        shown = measure.input_of(record)
+        assert shown.hint_rungs == {}
+        assert "hint_rungs" not in measure.record_of(shown)["input"]
+        with_rungs = measure.record_of(
+            replace(shown, hint_rungs={"c2": 1, "c4": 3}),
+            submission_id=record["submission_id"],
+            provenance=record["provenance"],
+        )
+
+        assert with_rungs["input"]["hint_rungs"] == {"c2": 1, "c4": 3}
+        assert measure.input_of(with_rungs).hint_rungs == {"c2": 1, "c4": 3}
+
+    def test_a_prompt_before_task_12b_reads_no_rung(
+        self, record: dict[str, Any]
+    ) -> None:
+        shown = replace(measure.input_of(record), hint_rungs={"c4": 3})
+
+        v3 = measure.as_prompt_reads(shown, "prompts/review_explanation/v3.md")
+        v4 = measure.as_prompt_reads(shown, "prompts/review_explanation/v4.md")
+        v5 = measure.as_prompt_reads(shown, "prompts/review_explanation/v5.md")
+
+        assert v3.hint_rungs == v4.hint_rungs == {}
+        assert v4.example_limits == shown.example_limits
+        assert v5 is shown
+
     def test_another_format_is_refused(self, record: dict[str, Any]) -> None:
         with pytest.raises(ValueError, match="not a recorded explanation input"):
             measure.input_of({**record, "format": "something/else"})

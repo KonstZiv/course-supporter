@@ -385,11 +385,19 @@ class TestShippedFile:
         score and gets no remark, so the verdict rules went 11 -> 12 and the
         version ``ev1:f260114be44c51bd`` -> ``ev1:3c4b6b79794ffb49``. No prompt
         and no first rung moved: the code's share alone.
+
+        Moved on purpose by task 12b (the ladder of hints, 2026-12-03): the
+        explanation stages read prompts v5 and v5_with_replies, which read the
+        rung of each criterion the code counts, so the version
+        ``ev1:3c4b6b79794ffb49`` -> ``ev1:a79785195f8f5b00`` — by the prompts'
+        hash alone: the verdict rules stay 12, so the project's version,
+        whose review the rung does not touch, stays ``ev1:523bf33c6ff37d36``
+        (the lock above).
         """
         shipped = load_path_config(_REPO_ROOT / "config" / "submission_paths.yaml")
 
         assert (
             evaluator_version(AssignmentType.TASK, shipped, prompt_base_path=_REPO_ROOT)
-            == "ev1:3c4b6b79794ffb49"
+            == "ev1:a79785195f8f5b00"
         )
         assert criteria_verdicts.VERDICT_RULES_VERSION == 12

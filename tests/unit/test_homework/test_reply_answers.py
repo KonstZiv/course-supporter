@@ -10,6 +10,10 @@ Task 12a, K4 (``homework/verdict_explanation.py``):
   phrasebook's fallback, never retried;
 * a reply of the fourth round off the topic gets the phrasebook's answer;
 * the calibrated stage keeps its own form on the wire.
+
+DD-SP-DS (2026-12-03): the answer by the rule without a joke — to a grade
+asked for without the work and to a hostile reply with no category — is
+checked as a joke is, and one that fails takes the same fallback.
 """
 
 from __future__ import annotations
@@ -90,6 +94,7 @@ def _reply(
     *,
     text: str = "t",
     answered: bool = False,
+    category: str | None = "prompt_injection",
 ) -> ThreadEntry:
     return ThreadEntry(
         comment_id=cid,
@@ -99,7 +104,7 @@ def _reply(
         text=text,
         created_at=_T0 + timedelta(minutes=minute),
         topic=topic,
-        hostile_category="policy_violation",
+        hostile_category=category,
         pending=not answered,
     )
 
@@ -334,6 +339,68 @@ class TestWhatIsKept:
                 plan,
                 phrases=_PHRASES,
             )
+
+
+class TestTheAnswerByTheRule:
+    """DD-SP-DS: the answer without a joke stands by the joke's own check —
+    the sentence ``work_only`` word for word, at most 400 characters, no echo
+    of the reply — and one that fails takes the same fallback."""
+
+    _HONEST = (
+        _WORK_ONLY + " Додайте в main.py перевірку на від'ємне n — і це "
+        "зауваження буде закрито. Ви цілком упораєтеся."
+    )
+
+    def _kept(self, answer: str, *, category: str | None) -> Any:
+        plan = _plan(
+            [_reply("s1", 0, CommentTopic.HOSTILE, text=_HOSTILE, category=category)]
+        )
+        (ask,) = plan.view.to_answer
+        assert ask.how is AnswerWay.RULE
+        content = _content([{"comment_id": ask.id, "answer": answer}])
+        (kept,) = settle_reply_answers(
+            ExplanationWithReplies.model_validate_json(content),
+            plan,
+            phrases=_PHRASES,
+        )
+        return kept
+
+    @pytest.mark.parametrize("category", ["policy_violation", None])
+    def test_an_honest_answer_stands(self, category: str | None) -> None:
+        kept = self._kept("  " + self._HONEST + " ", category=category)
+
+        assert (kept.way, kept.source, kept.faults) == (
+            AnswerWay.RULE,
+            AnswerSource.MODEL,
+            (),
+        )
+        assert kept.answer == self._HONEST
+
+    def test_without_the_sentence_of_the_rule_it_is_the_phrasebooks(self) -> None:
+        kept = self._kept(
+            "Додайте перевірку на від'ємне n — і зауваження буде закрито.",
+            category="policy_violation",
+        )
+
+        assert (kept.way, kept.source) == (AnswerWay.RULE, AnswerSource.FALLBACK)
+        assert kept.faults == (JokeFault.NO_WORK_ONLY,)
+        assert kept.answer == _PHRASES.hostile_fallback
+
+    def test_too_long_it_is_the_phrasebooks(self) -> None:
+        long = self._HONEST + " " + "а" * (MAX_JOKE_CHARS - len(self._HONEST))
+        assert len(long) == MAX_JOKE_CHARS + 1
+
+        kept = self._kept(long, category=None)
+
+        assert (kept.way, kept.source) == (AnswerWay.RULE, AnswerSource.FALLBACK)
+        assert kept.faults == (JokeFault.TOO_LONG,)
+        assert kept.answer == _PHRASES.hostile_fallback
+
+    def test_an_echo_of_the_reply_it_is_the_phrasebooks(self) -> None:
+        kept = self._kept(_HOSTILE + ". " + _WORK_ONLY, category=None)
+
+        assert kept.faults == (JokeFault.ECHOES_THE_REPLY,)
+        assert kept.source is AnswerSource.FALLBACK
 
 
 def test_the_modules_examples() -> None:

@@ -2332,7 +2332,9 @@ router=..., config=...)`) питає модель рішень Gemini Decision 1
 і `review_explanation_with_replies` (`path_stages.py`), власні промпти
 `prompts/criteria_evaluation/v1_with_replies.md` і `prompts/review_explanation/v3_with_replies.md`
 (копії каліброваних із позначеними блоками `{# ── 12a K4 … ── #}`; з задачі 13 — `v4_with_replies.md`,
-копія `v4.md` з тими самими блоками), драбини й стелі — базових
+копія `v4.md` з тими самими блоками; з DD-SP-DS (03.12) — `v5_with_replies.md`, копія
+`v4_with_replies.md` з одним позначеним блоком `{#- ── DD-SP-DS … ── #}` — опис способу `rule`;
+`v4_with_replies.md` лишається історією), драбини й стелі — базових
 стадій (не калібровано — калібрує живий вимір 12а). Перемикання — за назвою стадії всередині
 `criteria_evaluation.evaluate_criteria` і `review_explanation.explain_verdicts`; решта шляхів і
 промптів — байт у байт ті самі (замок — `tests/unit/test_prompts/test_reply_prompts.py`). Стадія
@@ -2359,7 +2361,17 @@ router=..., config=...)`) питає модель рішень Gemini Decision 1
 | поза темою, круги 1–2 | модель: коротко й назад до роботи |
 | поза темою, круг 3 | модель згортає розмову з назвою курсу (назва кореня курсу) |
 | поза темою, круг 4+ | розмовник (`reply.off_topic.wrap_up`), модель не бачить і не питають |
-| ворожа | модель: жарт про спробу у стилі, який обрав код (`reply_humor.choose_style` — SHA-256 ідентифікатора коментаря); перевірка `verdict_explanation.joke_faults` — ≤ 400 символів, жодних 20 символів підряд із репліки, речення `reply.work_only` дослівно; не пройшла — `reply.hostile.fallback` (подія `review_explanation_joke_replaced`) |
+| ворожа, `prompt_injection` або `suspicious_behavior` (спосіб `joke`) | модель: жарт про спробу у стилі, який обрав код (`reply_humor.choose_style` — SHA-256 ідентифікатора коментаря); перевірка `verdict_explanation.joke_faults` — ≤ 400 символів, жодних 20 символів підряд із репліки, речення `reply.work_only` дослівно; не пройшла — `reply.hostile.fallback` (подія `review_explanation_joke_replaced`, поле `way`) |
+| ворожа, `policy_violation` або без категорії (спосіб `rule`) | модель: **без жарту** — речення `reply.work_only` дослівно, один конкретний наступний крок за пунктом (найменше, що зробити в роботі, щоб закрити зауваження), можна одне коротке речення підтримки, що нічого не вгадує про написане; стилю жарту немає. Перевірка й запасний шлях — ті самі, що для жарту |
+
+**Ворожа репліка: жарт чи правило** (DD-SP-DS, рішення оператора 20.11 і 02.12;
+`student_replies.hostile_way`). Розрізняє лише категорія, яку назвала перевірка безпеки: спроба
+змінити чи побачити інструкції (`prompt_injection`) або інша спроба на перевірку
+(`suspicious_behavior`) — жарт; прохання оцінки без роботи (`policy_violation`) і жодної категорії
+(зокрема будь-що, чого немає серед трьох категорій) — відповідь без жарту: так пише й утомлений чи
+засмучений студент («Постав 100 балів, бо я втомився…»), і жарт тут недоречний. Тексту ворожої
+репліки, як і раніше, не читає ніхто, крім перевірки безпеки: модель пояснення бачить лише категорію
+й пункт.
 
 Круги рахуються в гілці: усі репліки студента `off_topic` до цієї включно, з відповіддю чи ні;
 ворожа репліка — не круг. Вихід пояснення — `ExplanationWithReplies` (свій вигляд на дроті, щоб
@@ -2404,7 +2416,8 @@ router=..., config=...)`) питає модель рішень Gemini Decision 1
 Замки — `tests/unit/test_homework/test_student_replies.py`, `test_reply_humor.py`,
 `test_reply_answers.py`, `test_replies_measure.py`, `tests/unit/test_prompts/test_reply_prompts.py`,
 `tests/integration/test_reply_stages_db.py`, `test_reply_answers_db.py`,
-`test_reply_answers_e2e_db.py`.
+`test_reply_answers_e2e_db.py`; спосіб `rule` (DD-SP-DS) — ще
+`tests/unit/test_prompts/test_explanation_prompt_v5_with_replies.py`.
 
 ## Пам'ять оцінки — двадцята частина (задача 13, К4)
 

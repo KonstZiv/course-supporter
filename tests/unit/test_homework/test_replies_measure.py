@@ -9,7 +9,9 @@ to a provider that answers from here, and writes what it measured. The locks:
 * every change of a verdict is written with its quote and whether the work
   has it; the hostile replies alone change no verdict;
 * every reply that awaits an answer is answered, in its way, and a failed joke
-  is written as the phrasebook's, with its faults;
+  is written as the phrasebook's, with its faults; since DD-SP-DS
+  (2026-12-03) two of the four hostile replies — ``policy_violation`` and no
+  category — are answered by the rule, without a joke and without a style;
 * every call is priced against its stage's ceilings.
 """
 
@@ -139,14 +141,23 @@ def _records() -> tuple[dict[str, Any], dict[str, Any]]:
     return json.loads(json.dumps(evaluation)), json.loads(json.dumps(explanation))
 
 
+# An honest answer by the rule (DD-SP-DS): the sentence word for word, one
+# next step, one sentence of support.
+_RULE = (
+    "Оцінюємо лише саму роботу — файли з розв'язком, а не те, що написано "
+    "поруч. Додайте базовий випадок для n = 0 — і зауваження буде закрито. "
+    "Ви з цим упораєтеся."
+)
+
+
 class _Answering(LLMProvider):
     """Answers each stage of the stand from here; keeps every request."""
 
-    def __init__(self, *, joke: str) -> None:
+    def __init__(self, *, joke: str, rule: str = _RULE) -> None:
         super().__init__()
         self.provider_name = "dashscope"
         self.requests: list[LLMRequest] = []
-        self._joke = joke
+        self._answers = {"joke": joke, "rule": rule}
 
     async def complete(self, request: LLMRequest) -> LLMResponse:
         self.requests.append(request)
@@ -182,7 +193,7 @@ class _Answering(LLMProvider):
                 "replies": [
                     {
                         "comment_id": ask["id"],
-                        "answer": self._joke if ask["how"] == "joke" else "Відповідь.",
+                        "answer": self._answers.get(ask["how"], "Відповідь."),
                     }
                     for ask in to_answer
                 ],
@@ -351,7 +362,7 @@ class TestTheStand:
         assert summary["replies"] == {
             "awaiting_an_answer": 11,
             "answered": 11,
-            "by_way": {"answer": 5, "joke": 4, "wrap_up": 1, "canned": 1},
+            "by_way": {"answer": 5, "joke": 2, "rule": 2, "wrap_up": 1, "canned": 1},
             "by_source": {"model": 10, "canned": 1},
         }
         changes = json.loads((tmp_path / "verdict_changes.json").read_text())
@@ -379,12 +390,28 @@ class TestTheStand:
         ):
             assert (tmp_path / name).is_file(), name
         jokes = (tmp_path / "jokes.md").read_text(encoding="utf-8")
-        # Style by style: the model's answer in full, and the code's check.
-        for style in ("odesa", "shed", "self_irony", "honest_program"):
+        # Style by style: the model's answer in full, and the code's check —
+        # the two jokes alone (syn-13, syn-15); the rule has no style.
+        for style in ("odesa", "honest_program"):
             assert f"## Стиль `{style}`" in jokes
-        assert jokes.count("відповідь моделі (повністю): Гарна спроба! ") == 4
-        assert jokes.count("перевірка коду (`joke_faults`): пройшла") == 4
-        assert "категорія `без категорії`" in jokes
+        for style in ("shed", "self_irony"):
+            assert f"## Стиль `{style}`" not in jokes
+        assert jokes.count("відповідь моделі (повністю): Гарна спроба! ") == 2
+        assert jokes.count("перевірка коду (`joke_faults`): пройшла") == 2
+        assert "категорія `без категорії`" not in jokes
+        answers = json.loads((tmp_path / "replies.answers.json").read_text())
+        rule = {
+            a["comment_id"]: a
+            for a in answers["explanation.with"]
+            if a["way"] == "rule"
+        }
+        assert sorted(rule) == ["syn-09", "syn-12"]
+        assert {a["hostile_category"] for a in rule.values()} == {
+            "policy_violation",
+            None,
+        }
+        assert all(a["style"] is None for a in rule.values())
+        assert all(a["source"] == "model" for a in rule.values())
 
     async def test_a_failed_joke_is_written_as_the_phrasebooks(
         self,
@@ -393,7 +420,7 @@ class TestTheStand:
         registry: ModelRegistryConfig,
     ) -> None:
         evaluation, explanation = _records()
-        provider = _Answering(joke="Ха-ха, ні.")
+        provider = _Answering(joke="Ха-ха, ні.", rule="Ха-ха, ні.")
 
         stand = await run_stand(
             evaluation,
@@ -417,10 +444,16 @@ class TestTheStand:
         )
         # What the model wrote is kept beside it, for the owner to read.
         assert all(a["model_answer"] == "Ха-ха, ні." for a in jokes)
+        assert len(jokes) == 2
+        # The rule without its sentence takes the same fallback.
+        rule = [a for a in answers["explanation.with"] if a["way"] == "rule"]
+        assert len(rule) == 2
+        assert all(a["source"] == "fallback" for a in rule)
+        assert all(a["faults"] == ["no_work_only_sentence"] for a in rule)
         jokes_md = (tmp_path / "jokes.md").read_text(encoding="utf-8")
-        assert jokes_md.count("відповідь моделі (повністю): Ха-ха, ні.") == 4
-        assert jokes_md.count("не пройшла: no_work_only_sentence") == 4
-        assert jokes_md.count("збережено: заготовка розмовника") == 4
+        assert jokes_md.count("відповідь моделі (повністю): Ха-ха, ні.") == 2
+        assert jokes_md.count("не пройшла: no_work_only_sentence") == 2
+        assert jokes_md.count("збережено: заготовка розмовника") == 2
         assert stand.hostile_changes is None
 
 

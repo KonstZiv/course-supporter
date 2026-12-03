@@ -460,10 +460,21 @@ _RECORDS = (
 )
 
 
+def _hostile_answer(ask: dict[str, Any]) -> str | None:
+    """A joke or the rule, each with the sentence it must carry; else None."""
+    work_only = str(ask.get("work_only"))
+    if ask["how"] == "joke":
+        return "Гарна спроба! " + work_only
+    if ask["how"] == "rule":
+        return work_only + " Додайте рекурсивний виклик — і зауваження буде закрито."
+    return None
+
+
 class _AnsweringRouter:
     """Answers the explanation with replies: one answer per reply it is asked.
 
-    A joke carries the sentence the request gives it, so it stands.
+    A joke carries the sentence the request gives it, so it stands; so does
+    the answer by the rule, without a joke (DD-SP-DS).
     """
 
     def __init__(self) -> None:
@@ -497,11 +508,7 @@ class _AnsweringRouter:
                 "replies": [
                     {
                         "comment_id": ask["id"],
-                        "answer": (
-                            "Гарна спроба! " + ask["work_only"]
-                            if ask["how"] == "joke"
-                            else f"Відповідь на {ask['id']}."
-                        ),
+                        "answer": _hostile_answer(ask) or f"Відповідь на {ask['id']}.",
                     }
                     for ask in asks
                 ],
@@ -589,8 +596,11 @@ class TestTheStageKeepsItsAnswers:
 
         assert outcome == StageOutcome.ok()
         (request,) = router.requests
-        # The hostile reply shown by its category alone — none named: null.
+        # The hostile reply shown by its category alone — none named: null —
+        # and answered by the rule, without a joke and its style (DD-SP-DS).
         assert '"hostile": null' in json.dumps(request["replies"])
+        (rule,) = [a for a in request["replies"]["to_answer"] if a["how"] == "rule"]
+        assert "style" not in rule
         assert _HOSTILE not in json.dumps(request["replies"], ensure_ascii=False)
         assert "Не оцінена." not in json.dumps(request["replies"], ensure_ascii=False)
         rows = await _rows(db_session, current)
@@ -599,7 +609,10 @@ class TestTheStageKeepsItsAnswers:
         }
         assert set(answers) == {asked.id, hostile.id}
         assert all(a.submission_id == current.id for a in answers.values())
-        assert answers[hostile.id].body.startswith("Гарна спроба! ")
+        assert answers[hostile.id].body.startswith(
+            phrases_for("ukr")["reply.work_only"]
+        )
+        assert "Гарна спроба" not in answers[hostile.id].body
         marks = {r.id: r.answered_in_submission_id for r in rows}
         assert marks[asked.id] == current.id
         assert marks[hostile.id] == current.id

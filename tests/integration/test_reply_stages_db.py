@@ -565,8 +565,9 @@ class TestTheExplanationWithReplies:
 
         assert outcome == StageOutcome.ok()
         (request,) = router.requests
-        # Since task 13 (2026-11-23): v4_with_replies, with both limits.
-        assert request["prompt_ref"] == "prompts/review_explanation/v4_with_replies.md"
+        # Since task 13 (2026-11-23): v4_with_replies, with both limits; since
+        # DD-SP-DS (2026-12-03) v5_with_replies, with the way `rule`.
+        assert request["prompt_ref"] == "prompts/review_explanation/v5_with_replies.md"
         assert "replies" in request["schema"]["properties"]
         result = request["render"]["result"]
         assert set(result) == {
@@ -637,8 +638,8 @@ class TestTheExplanationWithReplies:
         assert joke.faults == (JokeFault.NO_WORK_ONLY,)
         assert joke.answer == phrases_for("ukr")["reply.hostile.fallback"]
         replaced = [e for e in logs if e["event"] == "review_explanation_joke_replaced"]
-        assert [(e["comment_id"], e["faults"]) for e in replaced] == [
-            ("s2", ["no_work_only_sentence"])
+        assert [(e["comment_id"], e["way"], e["faults"]) for e in replaced] == [
+            ("s2", "joke", ["no_work_only_sentence"])
         ]
         assert router.refusals == []
 

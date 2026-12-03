@@ -63,10 +63,16 @@ def test_the_evaluator_is_where_it_was() -> None:
     11 -> 12: a "may" the work does not have no longer lowers the score and
     gets no remark — the version ``ev1:f260114be44c51bd`` ->
     ``ev1:3c4b6b79794ffb49``; no prompt moved.
+
+    Moved on purpose by DD-SP-DS (the operator's decision of 2026-11-20 and
+    2026-12-02): prompt v5_with_replies, the answer by the rule without a joke
+    to a grade asked for without the work and to a hostile reply with no
+    category — the version ``ev1:3c4b6b79794ffb49`` ->
+    ``ev1:36b5bd063cebd059``; the verdict rules stay 12.
     """
     shipped = load_path_config(_REPO_ROOT / "config" / "submission_paths.yaml")
 
     for task_type in (AssignmentType.TASK, AssignmentType.SHORT_TASK):
         version = evaluator_version(task_type, shipped, prompt_base_path=_REPO_ROOT)
-        assert version == "ev1:3c4b6b79794ffb49", task_type
+        assert version == "ev1:36b5bd063cebd059", task_type
     assert criteria_verdicts.VERDICT_RULES_VERSION == 12

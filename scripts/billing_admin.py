@@ -216,6 +216,21 @@ school's students on a line apart. Read-only (``partner-report --help`` says
 what each field is):
     partner-report --tenant "Python Academy" --month 2026-11 [--format text|csv|json]
 
+The owner's summary (Б-2 02.12, step 1). The units paid for, not spent and not
+burned at a moment, and the money the students and the authors paid for them,
+all -> a school -> an account: what the platform still owes a service for.
+Read-only; the command prints to the standard output and writes NO file (run it
+over ssh and keep the output at home). --at is a UTC day (its end) or a minute,
+default now; --names adds the students' names (e-mails never); the service
+students are left out and counted in the "excluded" line until
+--include-test-students. --format html is ONE self-contained page (no scripts,
+no external requests) that opens from a disk (``unspent --help`` says what each
+field is):
+    unspent
+    unspent --at 2026-11-30 --tenant "Python Academy" --names
+    unspent --format csv --include-test-students
+    unspent --format html > unspent.html          # on your own computer
+
 Exit status: 0 on success; 1 when the operation is refused (the message says
 why; nothing is written) or a periodic task failed or found its lock held;
 2 on a usage error.
@@ -247,18 +262,26 @@ from course_supporter.billing import (
     admin,
     audit,
     ledger,
+    owner_page,
     partner_report,
     provider_figures,
     testmark,
 )
 from course_supporter.billing import costs as billing_costs
 from course_supporter.billing import funnel as billing_funnel
+from course_supporter.billing import unspent as billing_unspent
 from course_supporter.billing.errors import (
     BillingError,
     BillingInvalidError,
     BillingNotFoundError,
 )
-from course_supporter.billing.kinds import ActionKind, Benefit, MovementKind, RuleScope
+from course_supporter.billing.kinds import (
+    AccountKind,
+    ActionKind,
+    Benefit,
+    MovementKind,
+    RuleScope,
+)
 from course_supporter.billing.payments import invoice
 from course_supporter.billing.payments.creem import CREEM, CreemProvider
 from course_supporter.billing.payments.port import TransactionLookup
@@ -1915,6 +1938,218 @@ async def partner_report_cmd(session: AsyncSession, args: argparse.Namespace) ->
     return _render_partner_text(report)
 
 
+# ── Unspent units (Б-2 02.12, step 1) ──────────────────────────────────
+
+_UNSPENT_GROUPS = ("free", "reserved", "held", "total")
+
+
+def _unspent_currencies(report: billing_unspent.UnspentReport) -> list[str]:
+    """Every currency in the report or in the excluded line, by code."""
+    found = {m.currency for m in report.totals.money}
+    found |= {m.currency for m in report.excluded.figures.money}
+    return sorted(found)
+
+
+def _unspent_headers(currencies: list[str]) -> list[str]:
+    return [
+        "free_units",
+        "reserved_units",
+        "held_units",
+        "units",
+        "gifted_units",
+        *(f"{c}_{g}_minor" for c in currencies for g in _UNSPENT_GROUPS),
+    ]
+
+
+def _unspent_cells(
+    figures: billing_unspent.Figures, currencies: list[str]
+) -> list[str]:
+    by_currency = {m.currency: m for m in figures.money}
+    cells = [
+        figures.free_units,
+        figures.reserved_units,
+        figures.held_units,
+        figures.total_units,
+        figures.gifted_units,
+    ]
+    for currency in currencies:
+        m = by_currency.get(currency)
+        cells += (
+            [m.free_minor, m.reserved_minor, m.held_minor, m.total_minor]
+            if m is not None
+            else [0, 0, 0, 0]
+        )
+    return [str(c) for c in cells]
+
+
+def _unspent_account_label(row: billing_unspent.AccountRow) -> str:
+    if row.kind is AccountKind.AUTHOR:
+        label = f"author account {row.account_id}"
+    elif row.student_id is None:
+        label = f"student account {row.account_id} (owner anonymized)"
+    else:
+        label = f"student {row.student_id}"
+    if row.display_name:
+        label += f" {row.display_name!r}"
+    flags = [f for f, on in (("closed", row.closed), ("deleted", row.deleted)) if on]
+    return label + (f" [{', '.join(flags)}]" if flags else "")
+
+
+def _unspent_excluded_line(report: billing_unspent.UnspentReport) -> str:
+    if report.include_test_students:
+        return "test students are included (--include-test-students)"
+    out = report.excluded
+    f = out.figures
+    money = "".join(
+        f"; {m.currency} {m.total_minor} minor "
+        f"(free {m.free_minor}, reserved {m.reserved_minor}, held {m.held_minor})"
+        for m in f.money
+    )
+    return (
+        f"excluded: {out.accounts} accounts of test students — free_units "
+        f"{f.free_units}, reserved_units {f.reserved_units}, held_units "
+        f"{f.held_units}, gifted_units {f.gifted_units}{money}"
+    )
+
+
+def _unspent_head_lines(
+    report: billing_unspent.UnspentReport, tenant_label: str | None
+) -> list[str]:
+    return [
+        f"unspent units at {report.at:%Y-%m-%d %H:%M} UTC; "
+        f"tenant: {tenant_label or 'all'}; "
+        f"names: {'shown' if report.names else 'not shown'}",
+        "money: minor units of the batch's currency, tax included (units * "
+        "amount_paid_minor / batch units, rounded once, half up); gifted "
+        "units carry no money. See `unspent --help` for the fields.",
+    ]
+
+
+def _render_unspent_table(
+    report: billing_unspent.UnspentReport, *, tenant_label: str | None
+) -> str:
+    currencies = _unspent_currencies(report)
+    headers = ["name", *_unspent_headers(currencies)]
+    rows: list[list[str]] = []
+    for tenant in report.tenants:
+        school = (
+            "school (owner unknown: anonymized)"
+            if tenant.tenant_id is None
+            else f"school {tenant.name or '-'} ({tenant.tenant_id})"
+        )
+        rows.append([school, *_unspent_cells(tenant.figures, currencies)])
+        rows.extend(
+            [
+                f"  {_unspent_account_label(a)}",
+                *_unspent_cells(a.figures, currencies),
+            ]
+            for a in tenant.accounts
+        )
+    total = ["TOTAL", *_unspent_cells(report.totals, currencies)]
+    lines = _unspent_head_lines(report, tenant_label)
+    if rows:
+        lines += _format_ascii_table(
+            headers, rows, total, right_align=set(range(1, len(headers)))
+        )
+    else:
+        lines.append("no unspent units at this moment")
+    lines.append(_unspent_excluded_line(report))
+    return "\n".join(lines)
+
+
+def _render_unspent_csv(report: billing_unspent.UnspentReport) -> str:
+    currencies = _unspent_currencies(report)
+    identity = [
+        "row_kind",
+        "at",
+        "tenant_id",
+        "tenant_name",
+        "account_id",
+        "account_kind",
+        "student_id",
+        "student_name",
+        "closed",
+        "deleted",
+    ]
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow([*identity, *_unspent_headers(currencies), "note"])
+    at = f"{report.at:%Y-%m-%dT%H:%M}Z"
+    blank = [""] * 8
+
+    def put(
+        kind: str, ident: list[str], figures: billing_unspent.Figures, note: str
+    ) -> None:
+        writer.writerow([kind, at, *ident, *_unspent_cells(figures, currencies), note])
+
+    for tenant in report.tenants:
+        t_id = "" if tenant.tenant_id is None else str(tenant.tenant_id)
+        t_name = tenant.name or ""
+        put("school", [t_id, t_name, *blank[2:]], tenant.figures, "")
+        for a in tenant.accounts:
+            put(
+                "account",
+                [
+                    t_id,
+                    t_name,
+                    str(a.account_id),
+                    a.kind.value,
+                    "" if a.student_id is None else str(a.student_id),
+                    a.display_name or "",
+                    "yes" if a.closed else "",
+                    "yes" if a.deleted else "",
+                ],
+                a.figures,
+                "",
+            )
+    put("total", blank, report.totals, "")
+    put("excluded", blank, report.excluded.figures, _unspent_excluded_line(report))
+    return buf.getvalue().rstrip("\n")
+
+
+def _render_unspent_html(
+    report: billing_unspent.UnspentReport,
+    *,
+    generated_at: datetime,
+    tenant_label: str | None,
+) -> str:
+    return owner_page.render_page(
+        title="Зведення для власника платформи",
+        meta=owner_page.unspent_meta(
+            report, generated_at=generated_at, tenant_label=tenant_label
+        ),
+        sections=[owner_page.unspent_section(report)],
+    )
+
+
+async def unspent_cmd(session: AsyncSession, args: argparse.Namespace) -> str:
+    """The units paid for, not spent and not burned, and the money under them,
+    at a moment: all -> school -> account. Read-only; prints, writes nothing."""
+    await session.execute(text("SET TRANSACTION READ ONLY"))
+    now = datetime.now(UTC)
+    at = billing_unspent.resolve_at(args.at, now)
+    tenant_id: uuid.UUID | None = None
+    tenant_label: str | None = None
+    if args.tenant is not None:
+        tenant_id = await resolve_tenant_id(session, args.tenant)
+        tenant = await session.get(Tenant, tenant_id)
+        if tenant is None:
+            raise BillingNotFoundError(f"tenant {args.tenant!r} not found")
+        tenant_label = f"{tenant.name} ({tenant.id})"
+    report = await billing_unspent.build_unspent(
+        session,
+        at=at,
+        tenant_id=tenant_id,
+        include_test_students=args.include_test_students,
+        names=args.names,
+    )
+    if args.fmt == "csv":
+        return _render_unspent_csv(report)
+    if args.fmt == "html":
+        return _render_unspent_html(report, generated_at=now, tenant_label=tenant_label)
+    return _render_unspent_table(report, tenant_label=tenant_label)
+
+
 COMMANDS: dict[str, Handler] = {
     "show-account": show_account,
     "get-settings": get_settings_cmd,
@@ -1942,6 +2177,7 @@ COMMANDS: dict[str, Handler] = {
     "set-partner-share": set_partner_share,
     "creem-sync": creem_sync,
     "partner-report": partner_report_cmd,
+    "unspent": unspent_cmd,
 }
 
 # Commands that open their own transactions rather than run in the one of run().
@@ -2033,6 +2269,38 @@ task and in total, each currency apart:
 
 In csv a row of two currencies has two lines; its reviews, gift_units and
 dollars are on the first only.
+"""
+
+
+_UNSPENT_FIELDS_HELP = """\
+the units that were paid for, are not spent and have not burned, and the money
+the students and the authors paid for them: what the platform still owes a
+service for. All -> a school -> an account (the school author's and its
+students'). Read-only, prints to the standard output and writes no file; the
+amounts are lying under UNEXPIRED packages (batches) at the moment --at.
+Per row:
+
+  free_units       remaining units neither reserved nor held: available now.
+  reserved_units   units reserved for actions in progress (not charged yet).
+  held_units       units held while a refund or a dispute is reviewed.
+  units            free + reserved + held of the packages with money.
+  gifted_units     remaining units of packages without money (an admin credit
+                   or a purchase marked as a test one); not in `units`.
+  <CUR>_free_minor, <CUR>_reserved_minor, <CUR>_held_minor, <CUR>_total_minor
+                   the money, per currency in minor units, tax included, under
+                   those units: units * amount_paid_minor / batch units, summed
+                   exactly and rounded ONCE per figure, half up (a school and
+                   the total from exact shares, not from rounded rows).
+
+A package counts if created_at <= at < expires_at. Left out: the author's
+difference (units owed, a debt) and reserves without a package. A student shows
+as an id; --names adds the name (never an e-mail). A closed account or a deleted
+student with units is shown with [closed] / [deleted]; an anonymized account
+(its owner is deleted) is under "owner unknown" and --tenant cannot reach it.
+Rows are ordered by the money in the currency with the most money in the total,
+then by units, then by id; an account with nothing is not shown.
+Test students (students.is_test_student) are left out unless
+--include-test-students; the "excluded" line counts them.
 """
 
 
@@ -2312,6 +2580,40 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.formatter_class = argparse.RawDescriptionHelpFormatter
     p.description = _PARTNER_FIELDS_HELP
+
+    p = command(
+        "unspent",
+        "the money under paid, unspent, unexpired units: all -> school -> account",
+        changes=False,
+    )
+    p.add_argument(
+        "--at",
+        help="the moment, UTC: YYYY-MM-DD (the end of that day) or "
+        "YYYY-MM-DDTHH:MM; default now; the future is refused",
+    )
+    p.add_argument("--tenant", help="tenant id or name (default: all)")
+    p.add_argument(
+        "--names",
+        action="store_true",
+        help="show the students' names (default: ids only; e-mails never)",
+    )
+    p.add_argument(
+        "--include-test-students",
+        dest="include_test_students",
+        action="store_true",
+        help="count the accounts of test students too (default: left out and "
+        "counted in the 'excluded' line)",
+    )
+    p.add_argument(
+        "--format",
+        dest="fmt",
+        choices=("table", "csv", "html"),
+        default="table",
+        help="output format (default: table); html is ONE self-contained page "
+        "to save from the output and open from a disk",
+    )
+    p.formatter_class = argparse.RawDescriptionHelpFormatter
+    p.description = _UNSPENT_FIELDS_HELP
 
     p = command("run-periodic", "run a periodic task by hand", changes=False)
     p.add_argument(

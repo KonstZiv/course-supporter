@@ -6,10 +6,10 @@ Task 12a, K4. Two new prompts beside the calibrated ones, for two new stages:
 calibrated prompt with marked blocks for the replies. Since task 13
 (2026-11-23) the explanation's is ``v4_with_replies.md``, a copy of ``v4.md``
 with the same blocks and the limit of examples of an answer to a reply; since
-DD-SP-DS (2026-12-03) ``v5_with_replies.md``, a copy of ``v4_with_replies.md``
-with the way ``rule`` (``test_explanation_prompt_v5_with_replies.py`` locks
-it). Since task 13, K4 (2026-11-23) the evaluation's stage reads
-``v2_with_replies.md``,
+2026-12-03 ``v5_with_replies.md``, a copy of ``v4_with_replies.md`` with the
+way ``rule`` of DD-SP-DS (``test_explanation_prompt_v5_with_replies.py``) and
+the rung of the hint of task 12b (``test_explanation_prompt_v5.py``). Since
+task 13, K4 (2026-11-23) the evaluation's stage reads ``v2_with_replies.md``,
 a copy of ``v1_with_replies.md`` with the block of the earlier attempt, and
 every other text path's evaluation ``v2.md`` (``test_evaluation_prompt_v2.py``
 locks both); ``v1_with_replies.md`` stays pinned here as the history it is,
@@ -71,17 +71,21 @@ _EVALUATION_STAGE = "prompts/criteria_evaluation/v2_with_replies.md"
 # and the product owner's new words of the folded conversation (2026-11-17).
 # The explanation's moved on purpose to v4_with_replies by task 13
 # (2026-11-23); v3_with_replies (21c5d783…) stays in the repository as history.
-# Moved on purpose to v5_with_replies by DD-SP-DS (2026-12-03): the way
-# `rule`, the answer without a joke; v4_with_replies (d41ff085…) stays pinned
-# as history in test_calibrated_prompts_unchanged.py.
+# Moved on purpose to v5_with_replies on 2026-12-03 — by DD-SP-DS (the way
+# `rule`, the answer without a joke) and by task 12b (the rung of the hint), in
+# one file; v4_with_replies (d41ff085…) stays pinned as history in
+# test_calibrated_prompts_unchanged.py. Re-taken the same day, on purpose: the
+# rungs 2 and 3 sharpened after the paid measurement (before: ed665618…).
 _NEW = {
     _EVALUATION: "5b90a8c0161c3c5806f75923489a768f818db368c51977a32070d5e2d3fe4865",
-    _EXPLANATION: "694bae134117ea7bc5dacefc3760d39e1dc273f484ae8667b497d533aa6d0d51",
+    _EXPLANATION: "272f60cea00d594dd0291e1dccb641db72f66a3b950538ea46f4b1e285268456",
 }
 # sha256 of every prompt the other paths read, as on main before 12a K4; the
 # project's prompts as in project chain K8 (2026-11-22); the text types'
 # explanation moved on purpose from v3 to v4 by task 13 (2026-11-23), and
-# their evaluation from v1 to v2 by task 13, K4 (2026-11-23).
+# from v4 to v5 by task 12b (2026-12-03) — v5 re-taken the same day, its rungs
+# 2 and 3 sharpened (before: 075d9e87…) — and their evaluation from v1 to v2 by
+# task 13, K4 (2026-11-23).
 _CALIBRATED = {
     "prompts/safety_check/v2.md": (
         "04d5a1d0ddb18b58506a963e1744640c8aaca95340f37c7d68372702822ac9b7"
@@ -92,8 +96,8 @@ _CALIBRATED = {
     "prompts/criteria_evaluation/v2.md": (
         "0abf6466df31c8d2ac3c6ef356d74bfbb845af72c12010f3935103e9c45e8242"
     ),
-    "prompts/review_explanation/v4.md": (
-        "2fde8ef73e2817d12f8d9d171c9bb5a11900713214508e8bf6239e3ed3655113"
+    "prompts/review_explanation/v5.md": (
+        "eeacf41f8cbfea35fc66f80f454cf5a6b3f2202b3a7aabbd9c1ce6f997f02c58"
     ),
     "prompts/criteria_evaluation_project/v1.md": (
         "bcb9cdc0ebb8527d343ce4bd6b4e80427f1f2409f73c1e1ac5748d5032b6b9b7"

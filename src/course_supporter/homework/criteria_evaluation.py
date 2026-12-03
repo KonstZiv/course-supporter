@@ -31,7 +31,9 @@ Steps:
        (``PRE-FLIGHT.md`` 9.5 (a); widened 2026-10-02).
     4. The verdicts are settled — the resubmission safeguard reads the latest
        earlier verdicts of the same list — and written, each with its
-       remark's state since the student's earlier attempt (task 12a). On a
+       remark's state since the student's earlier attempt (task 12a) and, on
+       the text types' two stages, each criterion with its hint's rung (task
+       12b; "The hint's rung" below). On a
        project's stage a "not met" keeps the place of its problem in the
        student's files when its line is there (chain K5); nothing is asked
        again for one that is not. A project's request reads its whole
@@ -51,6 +53,22 @@ The earlier attempt (task 13, K4):
     request about some items is what it was. No earlier attempt, or nothing
     of it left to show — the request is a first attempt's. A project's stage
     and a test are shown nothing.
+
+The hint's rung (task 12b):
+    On the two stages of the text types alone — ``criteria_evaluation`` and
+    ``criteria_evaluation_with_replies``, the switch by the stage's name as
+    the earlier attempt's — each criterion's row gets its rung
+    (:func:`~course_supporter.homework.criteria_verdicts.with_hint_rungs`),
+    counted here, beside the remark's state, from three reads: the earlier
+    attempt's rows (the same ``earlier_attempt`` the states are counted
+    against), the highest rung of the earlier attempts at the same version
+    against the same list (``highest_hint_rungs``, read only when a remark is
+    "broken"), and the comments under the remarks of the earlier attempt's
+    review and of its copies since (``reviews_of_attempt``, the store's
+    ``thread``; read only when a remark is "open"). The topics of the replies
+    are known here: the reply screen judges them in the doors, before every
+    stage (``homework/reply_screen.py``); a reply it could not judge has none
+    and gives nothing. A project's stage writes no rung.
 
 The student's replies (task 12a, K4):
     On ``criteria_evaluation_with_replies`` alone — the switch by the stage's
@@ -122,7 +140,8 @@ from course_supporter.agents.criteria_evaluator import (
     EvaluationInput,
     request_chars,
 )
-from course_supporter.criteria_kinds import VerdictValue
+from course_supporter.criteria_kinds import VerdictItemKind, VerdictValue
+from course_supporter.homework import remark_comments
 from course_supporter.homework.criteria_list_service import (
     CriteriaInForce,
     CriteriaUnavailable,
@@ -134,6 +153,7 @@ from course_supporter.homework.criteria_verdicts import (
     items_to_ask_again,
     judged_items,
     settle_verdicts,
+    with_hint_rungs,
     with_remark_states,
 )
 from course_supporter.homework.doors import DoorReading
@@ -156,14 +176,17 @@ from course_supporter.homework.path_stages import (
     PROJECT_CRITERIA_EVALUATION,
     StageOutcome,
 )
+from course_supporter.homework.remark_comments import ThreadScope
 from course_supporter.homework.reply_source import default_reply_source
 from course_supporter.homework.student_replies import replies_for_evaluation
 from course_supporter.homework.task_context import load_task_context
 from course_supporter.homework.text_budget import project_path_budget_chars
 from course_supporter.language import display_name
+from course_supporter.remark_kinds import RemarkState
 from course_supporter.storage.homework_repository import HomeworkRepository
 from course_supporter.storage.orm import AuthoredDocument, CourseNode
 from course_supporter.storage.submission_verdict_repository import (
+    EarlierAttempt,
     SubmissionVerdictRepository,
     VerdictRecord,
 )
@@ -175,6 +198,7 @@ if TYPE_CHECKING:
 
     from course_supporter.homework.earlier_review import AttemptMemory
     from course_supporter.homework.path_stages import StageContext
+    from course_supporter.homework.remark_comments import CommentRecord
     from course_supporter.homework.reply_source import ReplySource
     from course_supporter.homework.student_replies import EvaluationReply
     from course_supporter.llm.stage_router import StageExecution
@@ -186,6 +210,12 @@ MEMORY_STAGES: frozenset[str] = frozenset(
     {CRITERIA_EVALUATION, CRITERIA_EVALUATION_WITH_REPLIES}
 )
 """The stages shown the earlier attempt (task 13, K4): the text types' two."""
+
+HINT_RUNG_STAGES: frozenset[str] = frozenset(
+    {CRITERIA_EVALUATION, CRITERIA_EVALUATION_WITH_REPLIES}
+)
+"""The stages that write each criterion's hint rung (task 12b): the text
+types' two; a project's evaluation writes none."""
 
 
 class CriteriaSource(Protocol):
@@ -319,6 +349,7 @@ async def evaluate_criteria(
         tenant_id=submission.tenant_id, submission_id=submission.id
     )
     records = with_remark_states(records, attempt.rows if attempt is not None else None)
+    records = await _with_hint_rungs(context, verdicts, listed, records, attempt)
     await verdicts.replace_for_submission(
         tenant_id=submission.tenant_id,
         submission_id=submission.id,
@@ -330,6 +361,69 @@ async def evaluate_criteria(
         await store.forget()
     _log_settled(log, records, first)
     return StageOutcome.ok()
+
+
+async def _with_hint_rungs(
+    context: StageContext,
+    verdicts: SubmissionVerdictRepository,
+    listed: CriteriaInForce,
+    records: tuple[VerdictRecord, ...],
+    attempt: EarlierAttempt | None,
+) -> tuple[VerdictRecord, ...]:
+    """Each criterion's hint rung, on the text types' stages alone (task 12b).
+
+    ``records`` carry their states (``with_remark_states``); see the module,
+    "The hint's rung", for what is read and when. A project's records are
+    returned as they are.
+    """
+    if context.stage_name not in HINT_RUNG_STAGES:
+        return records
+    submission = context.submission
+    states = {
+        record.item_id: record.remark_state
+        for record in records
+        if record.item_kind is VerdictItemKind.CRITERION
+    }
+    highest = (
+        await verdicts.highest_hint_rungs(
+            tenant_id=submission.tenant_id,
+            submission_id=submission.id,
+            criteria_layer=listed.layer,
+            criteria_source_id=listed.source_id,
+        )
+        if RemarkState.BROKEN in states.values()
+        else {}
+    )
+    still_open = {item for item, state in states.items() if state is RemarkState.OPEN}
+    replies: Sequence[CommentRecord] = ()
+    if attempt is not None and still_open and submission.task_version is not None:
+        reviews = await verdicts.reviews_of_attempt(
+            tenant_id=submission.tenant_id,
+            submission_id=submission.id,
+            attempt_id=attempt.submission_id,
+        )
+        under = await remark_comments.build_remark_comment_repository(
+            context.session
+        ).thread(
+            ThreadScope(
+                tenant_id=submission.tenant_id,
+                student_id=submission.student_id,
+                authored_document_id=submission.authored_document_id,
+                task_version=submission.task_version,
+            ),
+            [
+                record.item_id
+                for record in records
+                if record.item_id.partition(".")[0] in still_open
+            ],
+        )
+        replies = [comment for comment in under if comment.submission_id in reviews]
+    return with_hint_rungs(
+        records,
+        earlier=attempt.rows if attempt is not None else None,
+        highest=highest,
+        replies=replies,
+    )
 
 
 def _first_answer_store(

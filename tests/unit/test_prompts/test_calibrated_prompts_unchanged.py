@@ -21,6 +21,16 @@ pinned beside them as written: the text types' two evaluation stages read
 them since — copies of v1 and v1_with_replies with the block of the earlier
 attempt — v1 and v1_with_replies stay as the calibrated history, and their
 calibration is the live measurement of v1 against v2 on repeated attempts.
+
+The explanation prompts v5 and v5_with_replies (task 12b, the ladder of
+hints, 2026-12-03) are pinned beside them as written: the text types' two
+explanation stages read them since — v4 and v4_with_replies with the section
+on the hint's rung and the example of rung 3 outside the limits
+(``test_explanation_prompt_v5.py``) — and v4 and v4_with_replies stay as the
+history. v5_with_replies also holds the way ``rule`` of DD-SP-DS (2026-12-03),
+merged into the same file (``test_explanation_prompt_v5_with_replies.py``).
+Both re-pinned the same day, on purpose: their rungs 2 and 3 sharpened after
+the paid measurement of v4 against v5 (before: 075d9e87… and ed665618…).
 """
 
 from __future__ import annotations
@@ -56,6 +66,12 @@ _PINNED = {
     ),
     "prompts/review_explanation/v4_with_replies.md": (
         "d41ff085df498f72dc69345fef7f7dae5cc963c48595d994e5d37bc2111d06db"
+    ),
+    "prompts/review_explanation/v5.md": (
+        "eeacf41f8cbfea35fc66f80f454cf5a6b3f2202b3a7aabbd9c1ce6f997f02c58"
+    ),
+    "prompts/review_explanation/v5_with_replies.md": (
+        "272f60cea00d594dd0291e1dccb641db72f66a3b950538ea46f4b1e285268456"
     ),
 }
 

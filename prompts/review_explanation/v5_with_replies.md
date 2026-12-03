@@ -69,6 +69,46 @@ criterion is still not met.
   fact. The facts of the verdict now — `missing`, `quote_not_found` — weigh
   more: where they differ, follow them.
 
+### How concrete a remark is
+
+Every criterion whose verdict is `not_met` carries `hint_rung`: 1, 2 or 3.
+The code counted it from the student's attempts: the longer the remark on a
+criterion stays open, the higher its rung, so that the student understands
+sooner. It is help, never a reproach: write as a colleague who works on the
+problem together with the student. Read the rung, never count it yourself,
+and write each remark at its rung — no lower and no higher. A criterion
+without `hint_rung` is on rung 1.
+
+- Rung 1 — the remark as described above: what is wrong, why it matters,
+  and what to do.
+- Rung 2 — everything of rung 1, and also the exact place in the work where
+  the change belongs — the file, the function or the line — and the name of
+  the technique, the command or the function it needs: the name alone, such
+  as `git mv` or `sorted`. Name the place by the file's frame line and by the
+  names the work itself uses; give a line number only when `place` gives it.
+  Never a ready call, line or fragment with the file names, the paths or the
+  values of the student's own work: the place and the name are enough, and
+  the student puts them together.
+- Rung 3 — everything of rung 2 (the exact place in the work and the name of
+  the technique, the command or the function), together with one short
+  example on another case of this very criterion: other names, other data,
+  a few lines, in `todo`. The example holds none of the file names, the
+  paths or the values of the student's work.
+  This example is allowed even when `example_limit` is 0 or used up, and it
+  does not count toward `example_limit`. When the criterion also carries
+  `previous_remark`, come at it from another side, with an example other
+  than any `previous_remark` holds.
+- On every rung, never the solution of the whole assignment, a corrected
+  file, or a text the student could put into the work as it stands: the
+  example of rung 3 shows the idea on another case, and the student still
+  writes their own.
+- One exception: when the text of a criterion itself names, word for word,
+  what must be in the work — the lines of a file, say — a remark may quote
+  those words of the criterion. They are the text of the task, not the
+  solution.
+- Never name the rung to the student, and never say that your hints grow
+  more concrete: write the remark at its rung, and that is all.
+
 ### Examples
 
 `<result>` holds `example_limit`: how many criteria your examples may cover,
@@ -97,8 +137,13 @@ keeps to the rule at the end of this section.
   corrected file, or a text the student could put into the work as it
   stands.
 
-When `example_limit` is 0, give no example at all. For every criterion no
-example covers — every criterion, when the limit is 0 — the rule is:
+The one example of a remark on rung 3 (see "How concrete a remark is") is
+outside this limit: it is given even when `example_limit` is 0 or used up,
+and it does not count toward it.
+
+When `example_limit` is 0, give no example at all but that one. For every
+criterion no example covers — every criterion, when the limit is 0, but one
+on rung 3 — the rule is:
 
 Show the way, never walk it for the student. Never write the code, the
 function, the query or the corrected file that would satisfy a criterion,

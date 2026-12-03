@@ -9,6 +9,7 @@ through untouched.
 from __future__ import annotations
 
 import itertools
+import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from course_supporter.llm.json_extract import strip_markdown_json
@@ -43,6 +44,42 @@ class TestStripMarkdownJson:
         # this guards the no-op contract regardless.
         text = "Привіт, це чистий транскрипт без JSON."
         assert strip_markdown_json(text) == text
+
+
+# An answer of the explanation whose remark on rung 3 (task 12b) holds a
+# fenced example in its string: valid JSON with a fence inside, as the paid
+# measurement of 2026-12-03 received it.
+_FENCE_IN_A_STRING = json.dumps(
+    {
+        "remarks": [
+            {
+                "criterion_id": "c4",
+                "todo": "Наприклад:\n```python\nwords = sorted(words)\n```\nі далі.",
+            }
+        ]
+    },
+    ensure_ascii=False,
+)
+
+
+class TestTextThatIsAlreadyJson:
+    """Text that already parses as JSON comes back as it is (2026-12-03)."""
+
+    def test_a_fence_inside_a_string_of_json_is_kept(self) -> None:
+        out = strip_markdown_json(f"  {_FENCE_IN_A_STRING}\n")
+
+        assert out == _FENCE_IN_A_STRING
+        assert json.loads(out)["remarks"][0]["todo"].count("```") == 2
+
+    def test_fenced_json_gives_its_content(self) -> None:
+        assert strip_markdown_json(_FENCED) == _BARE
+
+    def test_bare_json_is_itself(self) -> None:
+        assert strip_markdown_json(_BARE) == _BARE
+
+    def test_prose_around_fenced_json_gives_its_content(self) -> None:
+        text = f"Ось відповідь:\n{_FENCED}\nГотово."
+        assert strip_markdown_json(text) == _BARE
 
 
 async def test_gemini_honors_expects_json() -> None:

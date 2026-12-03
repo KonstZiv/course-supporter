@@ -566,7 +566,8 @@ class TestTheExplanationWithReplies:
         assert outcome == StageOutcome.ok()
         (request,) = router.requests
         # Since task 13 (2026-11-23): v4_with_replies, with both limits; since
-        # DD-SP-DS (2026-12-03) v5_with_replies, with the way `rule`.
+        # task 12b and DD-SP-DS (2026-12-03): v5_with_replies, v4's with the
+        # hint's rung and the way `rule`.
         assert request["prompt_ref"] == "prompts/review_explanation/v5_with_replies.md"
         assert "replies" in request["schema"]["properties"]
         result = request["render"]["result"]

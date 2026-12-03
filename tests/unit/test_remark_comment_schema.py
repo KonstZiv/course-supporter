@@ -64,15 +64,29 @@ def test_the_evaluator_is_where_it_was() -> None:
     gets no remark — the version ``ev1:f260114be44c51bd`` ->
     ``ev1:3c4b6b79794ffb49``; no prompt moved.
 
+    Moved on purpose by task 12b (the ladder of hints, 2026-12-03): prompts v5
+    and v5_with_replies of the explanation, which read the rung of each
+    criterion the code counts — the version ``ev1:3c4b6b79794ffb49`` ->
+    ``ev1:a79785195f8f5b00`` by the prompts' hash alone; the verdict rules
+    stay 12.
+
     Moved on purpose by DD-SP-DS (the operator's decision of 2026-11-20 and
     2026-12-02): prompt v5_with_replies, the answer by the rule without a joke
     to a grade asked for without the work and to a hostile reply with no
     category — the version ``ev1:3c4b6b79794ffb49`` ->
     ``ev1:36b5bd063cebd059``; the verdict rules stay 12.
+
+    The two of 2026-12-03 in one file (v5_with_replies holds the rung and the
+    rule): ``ev1:ed285d5e6c8d586e``; the verdict rules stay 12.
+
+    Moved on purpose the same day: the rungs 2 and 3 of both v5 prompts
+    sharpened after the paid measurement of v4 against v5 —
+    ``ev1:ed285d5e6c8d586e`` -> ``ev1:c569339282d42941``; the verdict rules
+    stay 12.
     """
     shipped = load_path_config(_REPO_ROOT / "config" / "submission_paths.yaml")
 
     for task_type in (AssignmentType.TASK, AssignmentType.SHORT_TASK):
         version = evaluator_version(task_type, shipped, prompt_base_path=_REPO_ROOT)
-        assert version == "ev1:36b5bd063cebd059", task_type
+        assert version == "ev1:c569339282d42941", task_type
     assert criteria_verdicts.VERDICT_RULES_VERSION == 12

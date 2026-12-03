@@ -23,6 +23,10 @@ request is rendered by v4 from the input the stage builds now — with the
 limit of examples — and pinned anew; v3's request, rendered from the input
 without it as v3's stage built it, keeps the digest taken for v3. The weak
 places still change not a byte of either.
+
+The explanation prompt v5 (task 12b, 2026-12-03) moves the system message
+alone on this input, whose rows carry no rung: the stage's request is pinned
+anew, and v4 keeps its digest on the same input.
 """
 
 from __future__ import annotations
@@ -60,9 +64,16 @@ from tests.unit.test_prompts.test_text_stage_inputs_unchanged import (
 # All three re-taken on purpose by DD-SP-DQ (2026-11-27): the shared input's c3
 # is a "may" the work does not have, so the request no longer lists it among
 # the criteria nor among the places of the course — nothing else in it moved.
+#
+# The stage's re-taken on purpose by task 12b (2026-12-03): the stage reads
+# prompt v5, whose system message adds the rung of the hint; v4's digest is
+# kept for v4's request on the same input. Re-taken the same day, on purpose:
+# v5's rungs 2 and 3 sharpened after the paid measurement (before:
+# bfe4a3f9…).
 _V2_REQUEST_DIGEST = "4383360f5b17c5b94e40a3e14434e644741374ab7ce506f34ab88043f94a4087"
 _V3_REQUEST_DIGEST = "965399c2d2f5f5f6b2dbfc6474880e3dce02e9f0811a67340d6d3bddb966a608"
-_REQUEST_DIGEST = "4f8ba0a5fb7565ef97d3c749dc8744f7db924ab9e3929629318609bdd5c01961"
+_V4_REQUEST_DIGEST = "4f8ba0a5fb7565ef97d3c749dc8744f7db924ab9e3929629318609bdd5c01961"
+_REQUEST_DIGEST = "3d3c301b913df0a06439a328e8f86946ea1715736cc282eef2fe5d00448f7e69"
 
 
 def _place(title: str, paragraph: int, confidence: float) -> LinkCandidate:
@@ -154,3 +165,17 @@ def test_v3_moved_the_system_message_alone() -> None:
         v2_system, v2_user = _rendered(v2, _context(found, task_13=False))
         assert user == v2_user
         assert system != v2_system
+
+
+def test_v5_moved_the_system_message_alone() -> None:
+    """v4 still renders the request pinned for it; v5, the stage's, renders the
+    same user message — no row of this input has a rung — and another system
+    message (task 12b)."""
+    v4, v5 = "review_explanation/v4.md", "review_explanation/v5.md"
+    assert _the_stages_prompt() == v5
+    for found in (_WITHOUT_WEAK, _WITH_WEAK):
+        assert _digest(v4, _context(found)) == _V4_REQUEST_DIGEST
+        system, user = _rendered(v5, _context(found))
+        v4_system, v4_user = _rendered(v4, _context(found))
+        assert user == v4_user
+        assert system != v4_system

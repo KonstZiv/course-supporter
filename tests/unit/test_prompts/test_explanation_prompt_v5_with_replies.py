@@ -7,12 +7,15 @@ the safety check named nothing for is answered without a joke: the sentence
 sentence of support that guesses nothing
 (:func:`~course_supporter.homework.student_replies.hostile_way`).
 v5_with_replies is v4_with_replies with one marked block — the description of
-the way ``rule`` beside ``joke`` — and nothing else.
+the way ``rule`` beside ``joke`` — and, merged into the same file on
+2026-12-03, the two changes of task 12b's ladder of hints
+(``test_explanation_prompt_v5.py``, which also proves by sha256 that each
+change out gives the other's file as it was before the merge).
 
 The locks:
 
-* taking the block out gives v4_with_replies byte for byte — no other byte
-  moved;
+* taking the block out, and the ladder's two changes, gives v4_with_replies
+  byte for byte — no other byte moved;
 * the block describes the way, rendered in the list of ``to_answer`` with no
   marker left;
 * every way the code asks the model about is described in the prompt;
@@ -161,9 +164,14 @@ def _system() -> str:
 
 
 class TestNothingElseMoved:
-    def test_v5_is_v4_with_replies_but_for_its_block(self) -> None:
-        assert _without_block(_read("v5_with_replies.md")) == _read(
-            "v4_with_replies.md"
+    def test_v5_is_v4_with_replies_but_for_its_block_and_the_ladder(self) -> None:
+        # Imported here: that module imports this one's ``_without_block``.
+        from tests.unit.test_prompts.test_explanation_prompt_v5 import (
+            without_the_ladder,
+        )
+
+        assert without_the_ladder(_without_block(_read("v5_with_replies.md"))) == (
+            _read("v4_with_replies.md")
         )
 
     def test_the_block_stands_beside_the_joke(self) -> None:

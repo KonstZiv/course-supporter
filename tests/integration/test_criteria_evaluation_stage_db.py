@@ -39,6 +39,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from arq.connections import ArqRedis
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from structlog.testing import capture_logs
 
@@ -100,6 +101,7 @@ from course_supporter.llm.registry import load_registry
 from course_supporter.llm.schemas import LLMResponse
 from course_supporter.llm.stage_router import StageResult, StageRouter
 from course_supporter.models.source import AssignmentType
+from course_supporter.remark_kinds import CommentAuthor, CommentKind, CommentTopic
 from course_supporter.storage.homework_repository import HomeworkRepository
 from course_supporter.storage.orm import (
     AuthoredDocument,
@@ -107,6 +109,7 @@ from course_supporter.storage.orm import (
     ExternalServiceCall,
     HomeworkSubmission,
     Job,
+    RemarkComment,
     Student,
     SubmissionCriterionVerdict,
     Tenant,
@@ -916,6 +919,248 @@ class TestTheStateOfEachRemark:
 
         assert {item: row.remark_state for item, row in again.items()} == states
         assert len(again) == len(once) == 6
+
+
+_C1_MISSING = "Функції fibonacci немає."
+_ALL_OPEN = _answer(
+    _not_met("c1", _C1_MISSING),
+    _met("c2.p1", _P1_QUOTE),
+    _not_met("c2.p2"),
+    _not_met("c3"),
+)
+"""c1, c2 (by its point p2) and c3 not met."""
+_C1_CREDITED = _answer(
+    _met("c1", _C1_QUOTE),
+    _met("c2.p1", _P1_QUOTE),
+    _not_met("c2.p2"),
+    _not_met("c3"),
+)
+"""The same, but c1 met."""
+_C1_GONE = _answer(
+    _not_met("c1", _C1_MISSING),
+    _met("c2.p1", "return fib(n - 1) + fib(n - 2)"),
+    _not_met("c2.p2"),
+    _not_met("c3"),
+)
+"""c1 not met on ``_REWORKED``, whose lines no longer hold c1's quote — so no
+earlier "met" of c1 stands by the safeguard: its remark breaks."""
+
+_People = tuple[Tenant, Student, CourseNode, AuthoredDocument]
+
+
+async def _reply(
+    session: AsyncSession,
+    review: HomeworkSubmission,
+    item_id: str,
+    topic: CommentTopic,
+    kind: CommentKind = CommentKind.QUESTION,
+) -> None:
+    """A student's reply under the remark ``item_id`` of ``review``, screened."""
+    session.add(
+        RemarkComment(
+            tenant_id=review.tenant_id,
+            student_id=review.student_id,
+            authored_document_id=review.authored_document_id,
+            task_version=review.task_version,
+            submission_id=review.id,
+            item_id=item_id,
+            author=CommentAuthor.STUDENT.value,
+            kind=kind.value,
+            body="Чому цей пункт не зараховано?",
+            topic=topic.value,
+            topic_confidence=0.9,
+        )
+    )
+    await session.flush()
+
+
+class TestTheRungOfEachHint:
+    """Task 12b: the stage writes each criterion's hint rung with its state.
+
+    Read against the earlier attempt's rows (an open remark climbs from its
+    rung), the highest rung of the earlier attempts at the same version
+    against the same list (a broken one comes back on it), and the student's
+    replies under the earlier attempt's review — on the topic only. A point,
+    a credited criterion and c3 — a "may" the work lacks, which gets no remark
+    — get none.
+    """
+
+    @pytest.fixture()
+    def people(
+        self,
+        seed_tenant: Tenant,
+        student: Student,
+        root: CourseNode,
+        doc: AuthoredDocument,
+    ) -> _People:
+        return seed_tenant, student, root, doc
+
+    @staticmethod
+    async def _attempt(
+        session: AsyncSession,
+        people: _People,
+        answer: str,
+        *,
+        version: str = "v1",
+        layer: CriteriaLayer = CriteriaLayer.MODEL,
+        source_id: uuid.UUID = _LIST_ID,
+        work: str = _WORK,
+    ) -> tuple[HomeworkSubmission, dict[str, int | None]]:
+        """An attempt at ``version`` of ``work``, judged by ``answer`` and
+        delivered; its rows' rungs by item."""
+        tenant, student, root, doc = people
+        attempt = await _submission(
+            session, tenant=tenant, student=student, root=root, doc=doc
+        )
+        attempt.task_version = version
+        await session.flush()
+        outcome = await _evaluate(
+            session,
+            _Router(answer),
+            attempt,
+            source=_Source(
+                CriteriaInForce(criteria=_BEFORE, layer=layer, source_id=source_id)
+            ),
+            work=(WorkFile("solution.py", work, True),),
+            submission_text=work,
+        )
+        assert outcome == StageOutcome.ok()
+        attempt.status = "delivered"
+        await session.flush()
+        return attempt, await TestTheRungOfEachHint._rungs(session, attempt)
+
+    @staticmethod
+    async def _rungs(
+        session: AsyncSession, attempt: HomeworkSubmission
+    ) -> dict[str, int | None]:
+        return {
+            item: row.hint_rung for item, row in (await _rows(session, attempt)).items()
+        }
+
+    async def test_a_first_attempt_puts_each_criterion_not_met_on_the_first_rung(
+        self, db_session: AsyncSession, people: _People
+    ) -> None:
+        _, rungs = await self._attempt(db_session, people, _C1_CREDITED)
+
+        assert rungs == {"c1": None, "c2": 1, "c2.p1": None, "c2.p2": None, "c3": None}
+
+    async def test_open_climbs_one_rung_and_two_with_a_reply_on_the_topic(
+        self, db_session: AsyncSession, people: _People
+    ) -> None:
+        first, _ = await self._attempt(db_session, people, _ALL_OPEN)
+        # c1: a hostile reply and one off the topic — no R; c2: a reply on the
+        # topic under its point p2 — R for c2; c3, a "may" the work lacks: a
+        # reply on the topic, and still no rung — it has no remark.
+        await _reply(db_session, first, "c1", CommentTopic.HOSTILE)
+        await _reply(db_session, first, "c1", CommentTopic.OFF_TOPIC)
+        await _reply(
+            db_session, first, "c2.p2", CommentTopic.ON_TOPIC, CommentKind.OBJECTION
+        )
+        await _reply(db_session, first, "c3", CommentTopic.ON_TOPIC)
+
+        second, rungs = await self._attempt(db_session, people, _ALL_OPEN)
+
+        assert rungs == {"c1": 2, "c2": 3, "c2.p1": None, "c2.p2": None, "c3": None}
+        assert {
+            item: row.remark_state
+            for item, row in (await _rows(db_session, second)).items()
+        } == {"c1": "open", "c2": "open", "c2.p1": None, "c2.p2": "open", "c3": "open"}
+        # Run again, the stage writes the same rungs.
+        await _evaluate(
+            db_session,
+            _Router(_ALL_OPEN),
+            second,
+            source=_Source(
+                CriteriaInForce(
+                    criteria=_BEFORE, layer=CriteriaLayer.MODEL, source_id=_LIST_ID
+                )
+            ),
+        )
+        assert await self._rungs(db_session, second) == rungs
+
+    async def test_the_third_rung_is_the_top(
+        self, db_session: AsyncSession, people: _People
+    ) -> None:
+        c1: list[int | None] = []
+        for n in range(4):
+            attempt, rungs = await self._attempt(db_session, people, _ALL_OPEN)
+            c1.append(rungs["c1"])
+            if n == 2:
+                await _reply(db_session, attempt, "c1", CommentTopic.ON_TOPIC)
+
+        assert c1 == [1, 2, 3, 3]
+
+    async def test_open_after_a_row_without_a_rung_climbs_from_the_first(
+        self, db_session: AsyncSession, people: _People
+    ) -> None:
+        first, _ = await self._attempt(db_session, people, _ALL_OPEN)
+        # As a row written before task 12b: no rung.
+        await db_session.execute(
+            update(SubmissionCriterionVerdict)
+            .where(SubmissionCriterionVerdict.submission_id == first.id)
+            .values(hint_rung=None)
+        )
+        await _reply(db_session, first, "c1", CommentTopic.ON_TOPIC)
+
+        _, rungs = await self._attempt(db_session, people, _ALL_OPEN)
+
+        assert (rungs["c1"], rungs["c2"]) == (3, 2)
+
+    async def test_a_reply_under_a_copy_of_the_earlier_review_counts(
+        self, db_session: AsyncSession, people: _People
+    ) -> None:
+        """A copy (a revision the same as the attempt, without rows of its
+        own) shows the earlier attempt's review: a reply under it is a reply
+        under that review."""
+        tenant, student, root, doc = people
+        await self._attempt(db_session, people, _ALL_OPEN)
+        copy = await _submission(
+            db_session, tenant=tenant, student=student, root=root, doc=doc
+        )
+        copy.task_version, copy.status = "v1", "delivered"
+        await db_session.flush()
+        await _reply(db_session, copy, "c1", CommentTopic.ON_TOPIC)
+
+        _, rungs = await self._attempt(db_session, people, _ALL_OPEN)
+
+        assert (rungs["c1"], rungs["c2"]) == (3, 2)
+
+    @pytest.mark.parametrize("open_attempts", [1, 2, 3])
+    async def test_broken_comes_back_on_the_highest_rung_it_reached(
+        self, db_session: AsyncSession, people: _People, open_attempts: int
+    ) -> None:
+        for _ in range(open_attempts):
+            await self._attempt(db_session, people, _ALL_OPEN)
+        _, credited = await self._attempt(db_session, people, _C1_CREDITED)
+        broken, rungs = await self._attempt(
+            db_session, people, _C1_GONE, work=_REWORKED
+        )
+
+        assert credited["c1"] is None
+        assert rungs["c1"] == open_attempts
+        assert (await _rows(db_session, broken))["c1"].remark_state == "broken"
+
+    @pytest.mark.parametrize("other", ["list", "version"])
+    async def test_broken_reads_the_rungs_of_the_same_list_and_version(
+        self, db_session: AsyncSession, people: _People, other: str
+    ) -> None:
+        """c1 reached the second rung on list A at v1; it was credited, then
+        broken, against list B — or at v2: no rung of its there, so the first."""
+        for _ in range(2):
+            _, reached = await self._attempt(db_session, people, _ALL_OPEN)
+        assert reached["c1"] == 2
+        elsewhere: dict[str, Any] = (
+            {"layer": CriteriaLayer.AUTHOR, "source_id": _OTHER_LIST_ID}
+            if other == "list"
+            else {"version": "v2"}
+        )
+        await self._attempt(db_session, people, _C1_CREDITED, **elsewhere)
+        broken, rungs = await self._attempt(
+            db_session, people, _C1_GONE, work=_REWORKED, **elsewhere
+        )
+
+        assert (await _rows(db_session, broken))["c1"].remark_state == "broken"
+        assert rungs["c1"] == 1
 
 
 class TestWithoutAList:

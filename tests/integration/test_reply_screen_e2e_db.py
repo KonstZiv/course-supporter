@@ -57,7 +57,10 @@ from course_supporter.storage.orm import (
     Job,
     RemarkComment,
 )
-from tests._helpers.path_config import shipped_with_replies_for
+from tests._helpers.path_config import (
+    shipped_with_replies_for,
+    shipped_without_replies,
+)
 from tests._helpers.priced import priced_exact
 from tests._helpers.remark_comments import a_stored_comment
 from tests.integration.test_attempt_dedup_db import (
@@ -364,6 +367,7 @@ class TestTheSwitchOffChangesNothing:
             tmp_path,
             router=router,
             source=_ListSource(task_world["in_force"]),
+            config=shipped_without_replies(),
         )
 
         second = await _row(session_factory, second_id)

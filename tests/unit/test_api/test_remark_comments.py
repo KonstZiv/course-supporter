@@ -37,7 +37,7 @@ from course_supporter.storage.orm import HomeworkSubmission, Student
 from course_supporter.storage.student_repository import StudentRepository
 from tests._helpers.path_config import (
     shipped_with_replies_for,
-    shipped_with_todays_mentor_for,
+    shipped_without_replies,
 )
 from tests._helpers.remark_comments import FakeRemarkComments, a_reply
 
@@ -121,7 +121,7 @@ def replies_on(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture()
 def replies_off(monkeypatch: pytest.MonkeyPatch) -> None:
     """The shipped file: no type takes replies."""
-    monkeypatch.setattr(path_config, "_config", shipped_with_todays_mentor_for())
+    monkeypatch.setattr(path_config, "_config", shipped_without_replies())
 
 
 @pytest.fixture(autouse=True)

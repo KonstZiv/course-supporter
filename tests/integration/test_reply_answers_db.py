@@ -78,7 +78,10 @@ from course_supporter.storage.task_criteria_override_repository import (
     TaskCriteriaOverrideRepository,
 )
 from tests._helpers.course_node_factory import make_root_course_node
-from tests._helpers.path_config import shipped_with_replies_for
+from tests._helpers.path_config import (
+    shipped_with_replies_for,
+    shipped_without_replies,
+)
 
 pytestmark = pytest.mark.requires_db
 
@@ -430,7 +433,10 @@ class TestTheSourceReadsTheReplies:
         await _comment(db_session, reviewed, minute=0, body="Чому c2?")
 
         read = await CommentsReplySource().replies(
-            db_session, current, task_type=AssignmentType.TASK
+            db_session,
+            current,
+            task_type=AssignmentType.TASK,
+            config=shipped_without_replies(),
         )
 
         assert (read.entries, read.unjudged) == ((), ())

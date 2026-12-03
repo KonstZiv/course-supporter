@@ -21,7 +21,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests._helpers.path_config import (
     shipped_with_replies_for,
-    shipped_with_todays_mentor_for,
+    shipped_without_replies,
 )
 from tests._helpers.remark_comments import FakeRemarkComments, a_reply
 
@@ -175,7 +175,7 @@ class TestOnlyATypeThatTakesRepliesIsScreened:
             submission=_submission(),
             task_type=AssignmentType.TASK,
             router=router,  # type: ignore[arg-type]
-            config=shipped_with_todays_mentor_for(),
+            config=shipped_without_replies(),
             comments=store,
             classifier=_Topics(),
         )

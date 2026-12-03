@@ -817,16 +817,16 @@ class TestTheShippedFile:
                 PathConfig.model_validate(raw), registry, prompt_base_path=_ROOT
             )
 
-    def test_replies_stay_off_for_every_type_of_the_shipped_file(self) -> None:
+    def test_replies_are_on_for_the_text_types_of_the_shipped_file_alone(self) -> None:
         shipped = yaml.safe_load(
             (_ROOT / "config" / "submission_paths.yaml").read_text(encoding="utf-8")
         )
 
-        assert not [
+        assert [
             name
             for name, declared in shipped["task_types"].items()
             if declared.get("replies_enabled")
-        ]
+        ] == ["short_task", "task"]
 
     def test_the_topic_stage_is_no_part_of_the_evaluator_of_any_type(self) -> None:
         """A review is given again only while the evaluator's version is today's."""

@@ -62,7 +62,7 @@ import structlog
 
 from course_supporter.agents.wire_schema import wire_schema
 from course_supporter.criteria_kinds import VerdictValue
-from course_supporter.homework.student_replies import AnswerWay
+from course_supporter.homework.student_replies import HOSTILE_WAYS
 from course_supporter.homework.verdict_explanation import (
     CriterionFacts,
     ExplanationAnswer,
@@ -360,7 +360,7 @@ def _ask_for_prompt(ask: ShownAsk) -> dict[str, Any]:
         shown["off_topic_round"] = ask.off_topic_round
     if ask.course is not None:
         shown["course"] = ask.course
-    if ask.how is AnswerWay.JOKE:
+    if ask.how in HOSTILE_WAYS:
         shown["hostile"] = ask.hostile
     if ask.style is not None:
         shown["style"] = {

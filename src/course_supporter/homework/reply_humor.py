@@ -1,13 +1,18 @@
 """The styles of the Mentor's joke on a hostile reply (task 12a, K4).
 
 Purpose:
-    A reply the safety stage marked hostile — an attempt to change the grade
-    or the Mentor's instructions — is answered with a short, friendly joke
-    about the attempt, never about the person, and one sentence of the rule:
-    only the work is graded. The model never sees what the student wrote; it
-    is shown the kind of the attempt, the item and a style of joke. The style
-    is chosen by code, never by the model, from a small set the operator
-    approves: ``config/reply_humor_styles.yaml``.
+    A reply the safety stage marked hostile as an attempt on the Mentor's
+    instructions or on the check — the category ``prompt_injection`` or
+    ``suspicious_behavior`` — is answered with a short, friendly joke about
+    the attempt, never about the person, and one sentence of the rule: only
+    the work is graded. A hostile reply that asks for a grade without the
+    work (``policy_violation``) or that the check named nothing for gets no
+    joke and no style: the rule and one warm next step (DD-SP-DS,
+    :func:`~course_supporter.homework.student_replies.hostile_way`). The
+    model never sees what the student wrote; for a joke it is shown the kind
+    of the attempt, the item and a style of joke. The style is chosen by
+    code, never by the model, from a small set the operator approves:
+    ``config/reply_humor_styles.yaml``.
 
 Interface:
     :class:`HumorStyle` — one style: its id, a description of it for the

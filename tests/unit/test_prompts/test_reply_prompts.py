@@ -5,8 +5,11 @@ Task 12a, K4. Two new prompts beside the calibrated ones, for two new stages:
 ``prompts/review_explanation/v3_with_replies.md`` — each a copy of its
 calibrated prompt with marked blocks for the replies. Since task 13
 (2026-11-23) the explanation's is ``v4_with_replies.md``, a copy of ``v4.md``
-with the same blocks and the limit of examples of an answer to a reply. Since
-task 13, K4 (2026-11-23) the evaluation's stage reads ``v2_with_replies.md``,
+with the same blocks and the limit of examples of an answer to a reply; since
+DD-SP-DS (2026-12-03) ``v5_with_replies.md``, a copy of ``v4_with_replies.md``
+with the way ``rule`` (``test_explanation_prompt_v5_with_replies.py`` locks
+it). Since task 13, K4 (2026-11-23) the evaluation's stage reads
+``v2_with_replies.md``,
 a copy of ``v1_with_replies.md`` with the block of the earlier attempt, and
 every other text path's evaluation ``v2.md`` (``test_evaluation_prompt_v2.py``
 locks both); ``v1_with_replies.md`` stays pinned here as the history it is,
@@ -58,7 +61,7 @@ from course_supporter.remark_kinds import CommentAuthor, CommentKind, CommentTop
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _EVALUATION = "prompts/criteria_evaluation/v1_with_replies.md"
-_EXPLANATION = "prompts/review_explanation/v4_with_replies.md"
+_EXPLANATION = "prompts/review_explanation/v5_with_replies.md"
 # The prompt the evaluation's stage with replies reads since task 13, K4.
 _EVALUATION_STAGE = "prompts/criteria_evaluation/v2_with_replies.md"
 
@@ -68,9 +71,12 @@ _EVALUATION_STAGE = "prompts/criteria_evaluation/v2_with_replies.md"
 # and the product owner's new words of the folded conversation (2026-11-17).
 # The explanation's moved on purpose to v4_with_replies by task 13
 # (2026-11-23); v3_with_replies (21c5d783…) stays in the repository as history.
+# Moved on purpose to v5_with_replies by DD-SP-DS (2026-12-03): the way
+# `rule`, the answer without a joke; v4_with_replies (d41ff085…) stays pinned
+# as history in test_calibrated_prompts_unchanged.py.
 _NEW = {
     _EVALUATION: "5b90a8c0161c3c5806f75923489a768f818db368c51977a32070d5e2d3fe4865",
-    _EXPLANATION: "d41ff085df498f72dc69345fef7f7dae5cc963c48595d994e5d37bc2111d06db",
+    _EXPLANATION: "694bae134117ea7bc5dacefc3760d39e1dc273f484ae8667b497d533aa6d0d51",
 }
 # sha256 of every prompt the other paths read, as on main before 12a K4; the
 # project's prompts as in project chain K8 (2026-11-22); the text types'
@@ -299,7 +305,10 @@ class TestTheNewPrompts:
         _, user = _explanation_render()
 
         assert '"hostile": "policy_violation"' in user
-        assert '"how": "joke"' in user
+        # A grade asked for without the work: the rule, no joke (DD-SP-DS).
+        assert '"how": "rule"' in user
+        assert '"how": "joke"' not in user
+        assert '"style"' not in user
 
     def test_the_evaluation_sees_only_the_reply_on_the_topic(self) -> None:
         _, user = _evaluation_render()

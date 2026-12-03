@@ -385,11 +385,19 @@ class TestShippedFile:
         score and gets no remark, so the verdict rules went 11 -> 12 and the
         version ``ev1:f260114be44c51bd`` -> ``ev1:3c4b6b79794ffb49``. No prompt
         and no first rung moved: the code's share alone.
+
+        Moved on purpose by DD-SP-DS (the operator's decision of 2026-11-20
+        and 2026-12-02): the explanation stage with replies reads prompt
+        v5_with_replies — a hostile reply that asks for a grade without the
+        work or has no category is answered by the rule, without a joke — so
+        the version ``ev1:3c4b6b79794ffb49`` -> ``ev1:36b5bd063cebd059``. The
+        prompt alone moved: the verdict rules, shared with the project, stay
+        12, and the project's version with them.
         """
         shipped = load_path_config(_REPO_ROOT / "config" / "submission_paths.yaml")
 
         assert (
             evaluator_version(AssignmentType.TASK, shipped, prompt_base_path=_REPO_ROOT)
-            == "ev1:3c4b6b79794ffb49"
+            == "ev1:36b5bd063cebd059"
         )
         assert criteria_verdicts.VERDICT_RULES_VERSION == 12

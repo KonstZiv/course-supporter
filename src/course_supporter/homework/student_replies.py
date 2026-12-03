@@ -20,7 +20,8 @@ Interface:
     evaluation is shown.
     :class:`AnswerWay`, :class:`AskedReply`, :class:`RepliesView`,
     :class:`RepliesPlan`, :func:`plan_replies` — what the explanation is
-    shown, and how each reply without an answer is answered.
+    shown, and how each reply without an answer is answered;
+    :func:`hostile_way` — how a hostile reply is answered, by its category.
 
 Which replies this review answers:
     Those :func:`~course_supporter.homework.remark_comments.pending_replies`
@@ -50,12 +51,23 @@ How a reply without an answer is answered (:class:`AnswerWay`):
       briefly and brings the conversation back to the work; round 3: the
       model folds the conversation (there is work; the time is better spent on
       the course); from round 4: the phrasebook's answer, no model;
-    * hostile — the model writes a short friendly joke about the attempt in
-      a style the code chose (:mod:`course_supporter.homework.reply_humor`),
-      shown only the category, the item and the style; the code checks the
-      joke and replaces one that fails with the phrasebook's
-      (:mod:`course_supporter.homework.verdict_explanation`). A hostile reply
-      is not a round off the topic.
+    * hostile — by the category the safety check named (:func:`hostile_way`,
+      the operator's decision of 2026-11-20 and 2026-12-02, DD-SP-DS):
+
+      - ``prompt_injection`` (an attempt to change or see the instructions)
+        and ``suspicious_behavior`` (another attempt on the check) — the
+        model writes a short friendly joke about the attempt in a style the
+        code chose (:mod:`course_supporter.homework.reply_humor`), shown only
+        the category, the item and the style;
+      - ``policy_violation`` (a grade asked for without the work) and no
+        category at all — the model answers WITHOUT a joke: the sentence of
+        the rule and one warm, concrete next step on the item, shown only the
+        category and the item. A tired or upset student asks this way, and a
+        joke does not fit.
+
+      The code checks either answer alike and replaces one that fails with
+      the phrasebook's (:mod:`course_supporter.homework.verdict_explanation`).
+      A hostile reply is not a round off the topic.
 
 The budget:
     Input is bounded twice. Every text shown — a reply, an earlier answer —
@@ -104,6 +116,16 @@ HOSTILE_CATEGORIES: Final = frozenset(
 ``reply_screen.hostile_category``); none at all — a hostile reply the safety
 check named no violation for."""
 
+JOKE_CATEGORIES: Final = frozenset(
+    {
+        ViolationCategory.PROMPT_INJECTION.value,
+        ViolationCategory.SUSPICIOUS_BEHAVIOR.value,
+    }
+)
+"""The hostile replies answered with a joke (DD-SP-DS): an attempt on the
+instructions or on the check. Every other — ``policy_violation``, or no
+category — is answered by the rule, without a joke (:func:`hostile_way`)."""
+
 WRAP_UP_ROUND: Final = 3
 """The round off the topic on which the model folds the conversation."""
 
@@ -134,7 +156,14 @@ class AnswerWay(StrEnum):
     ANSWER = "answer"
     WRAP_UP = "wrap_up"
     JOKE = "joke"
+    RULE = "rule"
     CANNED = "canned"
+
+
+HOSTILE_WAYS: Final = frozenset({AnswerWay.JOKE, AnswerWay.RULE})
+"""The ways of a hostile reply: the model is shown its category and the item,
+never its text, and the code checks the answer alike
+(:func:`~course_supporter.homework.verdict_explanation.joke_faults`)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -281,15 +310,18 @@ class ShownAsk:
 
     Attributes:
         id: The reply's local id in the threads.
-        how: Answer it, fold the conversation, or joke about the attempt.
+        how: Answer it, fold the conversation, joke about the attempt, or
+            answer a hostile reply by the rule, without a joke.
         item: The item it is under.
         off_topic_round: Its round off the topic, for a reply off the topic.
         course: The course's name, which a folded conversation points to.
         hostile: A hostile reply's category; ``None`` when the check named
             none.
-        style: The style of the joke, chosen by code.
-        work_only: The sentence a joke must carry word for word: only the
-            work is graded (the phrasebook's ``reply.work_only``).
+        style: The style of the joke, chosen by code; ``None`` for every
+            other way, the rule's included.
+        work_only: The sentence the answer to a hostile reply — a joke or
+            the rule — must carry word for word: only the work is graded
+            (the phrasebook's ``reply.work_only``).
     """
 
     id: str
@@ -320,7 +352,7 @@ class AskedReply:
             check needs and the model never sees.
         how: See :class:`AnswerWay`.
         off_topic_round: Its round off the topic, when off the topic.
-        style: The joke's style, for a hostile reply.
+        style: The joke's style, for a hostile reply answered with a joke.
     """
 
     local_id: str
@@ -360,8 +392,8 @@ def plan_replies(
         styles: The joke's styles, in the file's order
             (:func:`~course_supporter.homework.reply_humor.get_humor_styles`).
         course: The course's name — what a folded conversation points to.
-        work_only: The sentence a joke carries word for word, in the review's
-            language.
+        work_only: The sentence the answer to a hostile reply carries word for
+            word, in the review's language.
         budget_chars: The threads' budget (see the module).
         max_text_chars: One text's budget (see the module).
         style_for: Another choice of a joke's style than by the reply's id —
@@ -417,6 +449,24 @@ def shown_text(text: str, max_chars: int = MAX_SHOWN_TEXT_CHARS) -> str:
     if len(text) <= max_chars:
         return text
     return text[:max_chars] + CUT_MARK
+
+
+def hostile_way(category: str | None) -> AnswerWay:
+    """How a hostile reply is answered, by the category the check named.
+
+    A joke for an attempt on the instructions or on the check
+    (:data:`JOKE_CATEGORIES`); the rule without a joke for a grade asked for
+    without the work and for a reply the check named nothing for — and for
+    anything else in the column, read as no category (:func:`hostile_category`).
+
+    >>> [hostile_way(c).value for c in ("prompt_injection", "suspicious_behavior")]
+    ['joke', 'joke']
+    >>> [hostile_way(c).value for c in ("policy_violation", None)]
+    ['rule', 'rule']
+    """
+    if hostile_category(category) in JOKE_CATEGORIES:
+        return AnswerWay.JOKE
+    return AnswerWay.RULE
 
 
 def hostile_category(raw: str | None) -> str | None:
@@ -485,12 +535,15 @@ def _asked_in(
             continue
         local_id = local[entry.comment_id]
         if entry.topic is CommentTopic.HOSTILE:
-            style = (
-                style_for(entry.comment_id)
-                if style_for is not None
-                else choose_style(entry.comment_id, styles)
-            )
-            asked.append(AskedReply(local_id, entry, AnswerWay.JOKE, style=style))
+            way = hostile_way(entry.hostile_category)
+            style = None
+            if way is AnswerWay.JOKE:
+                style = (
+                    style_for(entry.comment_id)
+                    if style_for is not None
+                    else choose_style(entry.comment_id, styles)
+                )
+            asked.append(AskedReply(local_id, entry, way, style=style))
         elif entry.topic is CommentTopic.OFF_TOPIC:
             asked.append(AskedReply(local_id, entry, _off_topic_way(rounds), rounds))
         else:
@@ -560,7 +613,7 @@ def _shown(
 def _ask(asked: AskedReply, *, course: str, work_only: str) -> ShownAsk:
     """What the model is told about one reply it answers."""
     entry = asked.entry
-    if asked.how is AnswerWay.JOKE:
+    if asked.how in HOSTILE_WAYS:
         return ShownAsk(
             id=asked.local_id,
             how=asked.how,

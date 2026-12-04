@@ -32,4 +32,4 @@ Below the review is the question "Did this review help you?" with the answers "I
 
 ## The next attempt {#next}
 
-Fix the work and send it again — a new attempt and a new review will appear. You can also disagree with a Mentor's remark or ask about it — with replies ([Replies to a review](index.md#replies)); the answer will come with the review of your next submission.
+Fix the work and send it again — a new attempt and a new review will appear. In the review of an assignment, you can also disagree with a Mentor's remark or ask about it — with replies ([Replies to a review](index.md#replies)); the answer will come with the review of your next submission.

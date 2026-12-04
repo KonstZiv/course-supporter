@@ -65,10 +65,13 @@ from course_supporter.billing.kinds import (
     OUTFLOW_KINDS,
     AccountKind,
     AccountStatus,
-    BatchSource,
     MovementKind,
 )
-from course_supporter.billing.review_money import batch_share, round_minor
+from course_supporter.billing.review_money import (
+    batch_share,
+    paid_batch,
+    round_minor,
+)
 from course_supporter.storage.orm import (
     BillingAccount,
     BillingBatch,
@@ -298,11 +301,11 @@ async def batch_states(
             expires_at=expires,
             amount_paid_minor=None if paid is None else int(paid),
             currency=currency,
-            paid=(
-                source == BatchSource.PURCHASE.value
-                and not is_marked
-                and paid is not None
-                and currency is not None
+            paid=paid_batch(
+                source=source,
+                marked=bool(is_marked),
+                amount_paid_minor=paid,
+                currency=currency,
             ),
             remaining=int(units),
         )

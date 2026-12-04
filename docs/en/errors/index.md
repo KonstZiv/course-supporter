@@ -60,7 +60,7 @@ keywords:
   - comment
   - criteria
   - replies
-last_updated: 2026-11-23
+last_updated: 2026-12-03
 ---
 
 # Error codes
@@ -102,8 +102,8 @@ Nothing from a refused submission is saved.
 ## Replies to a review
 
 Codes the school's platform gets when sending a student's reply to a comment in a review (see
-[A student's replies](../api/index.md#replies)). **Not issued yet**: replies are turned off, and the
-route answers **404**, as for a missing submission. A refused reply is not saved. Unlike other
+[A student's replies](../api/index.md#replies)). A reply to a review of a project or a test is not
+taken: the route answers **404**, as for a missing submission. A refused reply is not saved. Unlike other
 refusals, `details` here is an object.
 
 | code | status | reason | what to do |

@@ -34,6 +34,8 @@ nav:
       - The course in the portal: students/course.md
       - Handing in work: students/submission.md
       - "The Mentor's review": students/review.md
+      - If something goes wrong: students/troubleshooting.md
+      - Why not just ask an AI chat: students/ai-chat.md
   - Error codes: errors/index.md
   - API: api/index.md
 

@@ -9,7 +9,7 @@ keywords:
   - test
   - webhook
   - replies
-last_updated: 2026-11-23
+last_updated: 2026-12-03
 ---
 
 # API
@@ -242,9 +242,9 @@ Ask the student to rewrite the comment without this.
 
 ## A student's replies {#replies}
 
-**Turned off for now.** The routes below respond as if there were no replies: sending — **404**
-`Submission not found.`, reading — an empty list of threads and `accepting_replies: false`. They will
-be turned on together with answers to replies in the next review.
+Replies are taken on reviews of assignments, except projects and tests. For a review of a project or
+a test, the routes below respond as if there were no replies: sending — **404** `Submission not found.`,
+reading — an empty list of threads and `accepting_replies: false`.
 
 A student can reply to a comment in their review — with a question, an objection or a comment — and the
 next review of their work will answer every reply. Only the work changes the grade: a reply does not
@@ -338,7 +338,7 @@ a single reply has no thread.
 
 **404** `Submission not found.` — the same response for a submission that does not exist, a submission
 of another student or another school, a deleted submission, an unknown `student_external_id` — and for
-an assignment that does not accept replies (for now — every one). Reading the threads of such an
+an assignment that does not accept replies (a project or a test). Reading the threads of such an
 assignment gives an empty list and `accepting_replies: false`.
 
 Next — **422** with the `detail` field in the form `{"code": "…", "details": {…}}`. Unlike other

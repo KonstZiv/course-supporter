@@ -78,7 +78,7 @@ When you are running low on units, the portal reminds you on the "My courses" an
 
 ## Replies to a review {#replies}
 
-**Turned off for now.** This feature will be turned on together with answers to replies in the review.
+Replies can be written to reviews of assignments. Reviews of projects do not take replies yet.
 
 You can disagree with a comment in the review, ask about it or add something: below the comment you
 write a reply — a **question**, an **objection** or a **comment**. The next review of your work will

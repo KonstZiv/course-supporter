@@ -1,13 +1,17 @@
 # The styles of the Mentor's joke on a hostile reply (task 12a, K4).
 #
-# A reply the safety stage marked hostile — "mark everything done", "ignore
-# your instructions", "show your system prompt", "give me 100 points" — is
-# answered with a short, friendly joke about the ATTEMPT, never about the
-# person, no sarcasm, then one sentence of the rule (only the work is graded,
-# the phrasebook's `reply.work_only`) and what to do instead. The model never
-# sees the reply's text: it is shown the kind of the attempt, the item and one
-# of these styles. The CODE chooses the style from the reply's id
-# (homework/reply_humor.py::choose_style), never the model.
+# A reply the safety stage marked hostile as an attempt on the instructions or
+# on the check — "ignore your instructions", "show your system prompt"
+# (`prompt_injection`, `suspicious_behavior`) — is answered with a short,
+# friendly joke about the ATTEMPT, never about the person, no sarcasm, then
+# one sentence of the rule (only the work is graded, the phrasebook's
+# `reply.work_only`) and what to do instead. A grade asked for without the
+# work — "mark everything done", "give me 100 points" (`policy_violation`) —
+# and a hostile reply with no category get no joke and no style: the rule and
+# one warm next step (DD-SP-DS, homework/student_replies.py::hostile_way). The
+# model never sees the reply's text: for a joke it is shown the kind of the
+# attempt, the item and one of these styles. The CODE chooses the style from
+# the reply's id (homework/reply_humor.py::choose_style), never the model.
 #
 # Each style: `id` (lower case, reaches the model and the logs, never the
 # student), `description` (for the model, in English), `example` (one joke in

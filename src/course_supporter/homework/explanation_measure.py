@@ -27,9 +27,15 @@ The recorded input:
     examples are counted again from the facts' criteria
     (:func:`~course_supporter.homework.verdict_explanation.example_limits`),
     as the stage counts them. A prompt written before task 13 never reads
-    them: :func:`as_prompt_reads` renders it from the input without them, so
-    v3 and v4 are measured side by side on the same record, each from what
-    its stage would send.
+    them: :func:`as_prompt_reads` renders it from the input without them, as
+    its stage sent it.
+
+    Since task 12b the record also keeps the rung of each criterion's hint
+    (``hint_rungs``, only when there are some), read from the rows as the
+    stage reads it. A prompt written before task 12b never reads it: it is
+    rendered from the input without the rungs, as its stage sent it. So v4
+    and v5 — the pair measured since (:data:`PROMPT_REFS`) — are measured side
+    by side on the same record, each from what its stage would send.
 
 The request:
     Built by the real router (:class:`~course_supporter.llm.stage_router.StageRouter`)
@@ -105,10 +111,12 @@ STAGE_NAME: Final = "review_explanation"
 """The stage whose prompts are measured."""
 
 PROMPT_REFS: Final = (
-    "prompts/review_explanation/v3.md",
     "prompts/review_explanation/v4.md",
+    "prompts/review_explanation/v5.md",
 )
-"""The calibrated prompt and its successor, in that order."""
+"""The calibrated prompt and its successor, in that order: v4 (task 13) and
+v5, the ladder of hints (task 12b) — measured before it goes out, on the
+operator's word (a measurement is paid). Until task 12b: v3 and v4."""
 
 BEFORE_TASK_13: Final = frozenset(
     {
@@ -120,17 +128,24 @@ BEFORE_TASK_13: Final = frozenset(
 """The prompts whose request has no limits of examples and no remarks made
 before: their stage was sent neither (:func:`as_prompt_reads`)."""
 
+BEFORE_TASK_12B: Final = BEFORE_TASK_13 | {"prompts/review_explanation/v4.md"}
+"""The prompts whose request has no rung of a hint: their stage was sent none
+(:func:`as_prompt_reads`)."""
+
 
 def as_prompt_reads(shown: ExplanationInput, prompt_ref: str) -> ExplanationInput:
     """``shown`` as the stage of ``prompt_ref`` built it.
 
     A prompt of :data:`BEFORE_TASK_13` is rendered without the limits of
-    examples and the remarks made before — byte for byte the request it was
-    calibrated on, and the one the call register hashed for it; every other
+    examples, the remarks made before and the rungs; one of
+    :data:`BEFORE_TASK_12B` without the rungs — each byte for byte the request
+    its stage sent, and the one the call register hashed for it; every other
     prompt from ``shown`` as it is.
     """
     if prompt_ref in BEFORE_TASK_13:
-        return replace(shown, example_limits=None, previous_remarks={})
+        return replace(shown, example_limits=None, previous_remarks={}, hint_rungs={})
+    if prompt_ref in BEFORE_TASK_12B and shown.hint_rungs:
+        return replace(shown, hint_rungs={})
     return shown
 
 
@@ -174,6 +189,8 @@ def record_of(
             criterion_id: {"what": r.what, "why": r.why, "todo": r.todo}
             for criterion_id, r in shown.previous_remarks.items()
         }
+    if shown.hint_rungs:
+        record["input"]["hint_rungs"] = dict(shown.hint_rungs)
     return record
 
 
@@ -211,6 +228,10 @@ def input_of(record: Mapping[str, Any]) -> ExplanationInput:
                 what=remark["what"], why=remark["why"], todo=remark["todo"]
             )
             for criterion_id, remark in data.get("previous_remarks", {}).items()
+        },
+        hint_rungs={
+            criterion_id: int(rung)
+            for criterion_id, rung in data.get("hint_rungs", {}).items()
         },
     )
 

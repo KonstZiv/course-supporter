@@ -4,13 +4,15 @@
 and the legal (type, subject) pairs. What is locked here, against the real
 schema:
 
-* one head, and the revision follows the head it was written on;
-* up, down one, up again on a clean database: the row of the new type is
-  refused one revision below and admitted at the head, in its one legal pair
-  and in no other;
-* the downgrade refuses to run while a row of the new type exists — the way
-  the key-explanation widening before it does, by the CHECK it re-adds — and
-  leaves the database at the head with the row intact.
+* one head, with the revision in its history over the revision it was
+  written on (a later revision may sit above it, as ``task12b_hint_rung``
+  does);
+* up, down below the revision, up again on a clean database: the row of the
+  new type is refused below the revision and admitted at the head, in its one
+  legal pair and in no other;
+* the downgrade below the revision refuses to run while a row of the new type
+  exists — the way the key-explanation widening before it does, by the CHECK
+  it re-adds — and leaves the database at the head with the row intact.
 
 Requires ``docker compose up -d``; run with ``--run-db``.
 """
@@ -86,6 +88,12 @@ def _insert(engine: Engine, job: Job) -> None:
         session.commit()
 
 
+def _head() -> str:
+    head = ScriptDirectory.from_config(Config("alembic.ini")).get_current_head()
+    assert head is not None
+    return head
+
+
 def _version(engine: Engine) -> str | None:
     with engine.connect() as conn:
         version: str | None = conn.scalar(
@@ -109,13 +117,13 @@ def test_up_down_up_admits_the_new_type_only_at_the_head(engine: Engine) -> None
     cfg = Config("alembic.ini")
     with _at_head_afterwards(cfg, engine):
         command.upgrade(cfg, "head")
-        command.downgrade(cfg, "-1")
+        command.downgrade(cfg, BELOW)
         assert _version(engine) == BELOW
         with pytest.raises(IntegrityError, match="ck_jobs_job_type"):
             _insert(engine, _composition_job())
 
         command.upgrade(cfg, "head")
-        assert _version(engine) == REVISION
+        assert _version(engine) == _head()
         # Both CHECKs pass the row: the type is in the first, its pair in the
         # second. Mutating either out of the migration turns this red.
         _insert(engine, _composition_job())
@@ -148,10 +156,10 @@ def test_the_downgrade_refuses_while_a_row_of_the_new_type_exists(
         _insert(engine, _composition_job())
 
         with pytest.raises(IntegrityError, match="ck_jobs"):
-            command.downgrade(cfg, "-1")
+            command.downgrade(cfg, BELOW)
 
         # Postgres DDL is transactional: nothing of the failed step stands.
-        assert _version(engine) == REVISION
+        assert _version(engine) == _head()
         with Session(engine) as session:
             assert (
                 session.scalar(

@@ -61,7 +61,7 @@ from course_supporter.homework.remark_comments import (
     current_task_version,
     pending_replies,
 )
-from course_supporter.homework.student_replies import ThreadEntry
+from course_supporter.homework.student_replies import ThreadEntry, hostile_way
 from course_supporter.homework.task_context import load_task_context
 from course_supporter.homework.verdict_explanation import ReplyPhrases
 from course_supporter.phrasebook import phrases_for
@@ -258,9 +258,12 @@ async def answer_without_the_model(
 ) -> None:
     """The phrasebook's answers to replies beside the work, kept (the copy's).
 
-    A hostile reply — ``reply.hostile.fallback``; one off the topic —
-    ``reply.off_topic.wrap_up`` with the course's name: no model is asked.
-    Kept as the stage keeps its answers, under each reply, in ``session``.
+    A hostile reply — by its way, as the stage chooses it
+    (:func:`~course_supporter.homework.student_replies.hostile_way`): a joke's
+    ``reply.hostile.fallback``, the rule's ``reply.work_only`` alone, no joke
+    (DD-SP-DS); one off the topic — ``reply.off_topic.wrap_up`` with the
+    course's name: no model is asked. Kept as the stage keeps its answers,
+    under each reply, in ``session``.
 
     Raises:
         ValueError: a reply that is not beside the work (:func:`beside_the_work`)
@@ -277,7 +280,7 @@ async def answer_without_the_model(
             MentorAnswer(
                 reply_id=reply.id,
                 body=(
-                    phrases.hostile_fallback
+                    phrases.hostile_answer(hostile_way(reply.hostile_category))
                     if reply.topic is CommentTopic.HOSTILE
                     else phrases.off_topic_canned
                 ),

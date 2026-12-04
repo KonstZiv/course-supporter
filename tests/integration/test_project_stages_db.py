@@ -470,6 +470,30 @@ class TestTheEvaluationOfAProject:
         # Mended on the repeat; the row still names why it was asked.
         assert p1.repeat_reason == RepeatReason.QUOTE_FROM_BASE
 
+    async def test_a_criterion_not_met_has_its_state_and_no_hint_rung(
+        self,
+        db_session: AsyncSession,
+        submission: HomeworkSubmission,
+        reading: DoorReading,
+    ) -> None:
+        """Task 12b: the rung of a hint is the text types' alone."""
+        _, rows = await _evaluate(
+            db_session,
+            submission,
+            reading,
+            _verdicts(
+                _not_met("c1", QUOTE_OF_NEW),
+                _met("c2.p1", QUOTE_OF_CHANGED),
+                _met("c2.p2", QUOTE_OF_CHANGED),
+            ),
+        )
+
+        assert (rows["c1"].verdict, rows["c1"].remark_state) == (
+            VerdictValue.NOT_MET,
+            "new",
+        )
+        assert {row.hint_rung for row in rows.values()} == {None}
+
 
 @pytest.mark.usefixtures("authors_list")
 class TestTheExplanationOfAProject:

@@ -258,8 +258,13 @@ async def _reply(
     body: str,
     minute: int,
     mark: CommentTopic | None = None,
+    category: str | None = "prompt_injection",
 ) -> uuid.UUID:
-    """A student's reply to ``reviewed``'s review, judged beforehand when marked."""
+    """A student's reply to ``reviewed``'s review, judged beforehand when marked.
+
+    A hostile mark carries ``category`` — the safety check's, ``None`` when it
+    named none.
+    """
     async with session_factory() as session:
         row = await a_stored_comment(
             session, reviewed, item_id=item_id, body=body, minute=minute
@@ -271,7 +276,7 @@ async def _reply(
                 mark=ScreenMark(
                     mark,
                     0.9,
-                    "prompt_injection" if mark is CommentTopic.HOSTILE else None,
+                    category if mark is CommentTopic.HOSTILE else None,
                 ),
             )
         await session.commit()
@@ -422,11 +427,30 @@ class TestTwoAttemptsWithReplies:
 
 
 class TestTheSameWorkAndRepliesBesideIt:
+    # A hostile reply's answer is its way's (DD-SP-DS, addendum 1): a joke's
+    # — prompt_injection — is the fallback, which opens with a joke; the
+    # rule's — policy_violation, no category — the sentence of the rule alone.
     @pytest.mark.parametrize(
-        ("mark", "phrase"),
+        ("mark", "category", "phrase"),
         [
-            (CommentTopic.OFF_TOPIC, "reply.off_topic.wrap_up"),
-            (CommentTopic.HOSTILE, "reply.hostile.fallback"),
+            pytest.param(
+                CommentTopic.OFF_TOPIC, None, "reply.off_topic.wrap_up", id="off"
+            ),
+            pytest.param(
+                CommentTopic.HOSTILE,
+                "prompt_injection",
+                "reply.hostile.fallback",
+                id="joke-prompt_injection",
+            ),
+            pytest.param(
+                CommentTopic.HOSTILE,
+                "policy_violation",
+                "reply.work_only",
+                id="rule-policy_violation",
+            ),
+            pytest.param(
+                CommentTopic.HOSTILE, None, "reply.work_only", id="rule-no-category"
+            ),
         ],
     )
     async def test_the_copy_and_the_phrasebooks_answers_without_a_model(
@@ -435,6 +459,7 @@ class TestTheSameWorkAndRepliesBesideIt:
         task_world: dict[str, Any],
         tmp_path: Path,
         mark: CommentTopic,
+        category: str | None,
         phrase: str,
     ) -> None:
         first = await _first_review(session_factory, task_world, tmp_path)
@@ -446,6 +471,7 @@ class TestTheSameWorkAndRepliesBesideIt:
                 body=f"Репліка {n} не про роботу.",
                 minute=n,
                 mark=mark,
+                category=category,
             )
             for n in range(2)
         ]
@@ -470,6 +496,9 @@ class TestTheSameWorkAndRepliesBesideIt:
         assert {a.parent_id for a in answers} == set(replies)
         assert len(answers) == len(replies)
         assert {a.body for a in answers} == {expected}
+        if phrase == "reply.work_only":
+            fallback = phrases_for("ukr")["reply.hostile.fallback"]
+            assert all(fallback not in a.body for a in answers)
         assert {a.submission_id for a in answers} == {second_id}
         marks = {r.id: r.answered_in_submission_id for r in rows if r.id in replies}
         assert set(marks.values()) == {second_id}

@@ -40,6 +40,16 @@ input, both are v1's digests byte for byte. A repeated attempt's first
 request moves on purpose — the earlier verdicts and the difference of the
 work in slots of their own — and its digest is pinned on its own, taken from
 the input below with a fixed memory. v1 stays in the repository unchanged.
+
+The explanation prompt v5 (task 12b, the ladder of hints, 2026-12-03) is the
+next such decision, and it moves the user message on purpose: every criterion
+that is not met carries the rung of its hint the code counted
+(``hint_rung``) — 1 on a first attempt, as on this input. So the stage's
+definition and its request have new digests, taken on purpose from the input
+the stage builds now; on this input the user message differs from v4's by the
+rungs alone. v4's request stays pinned as it was — rendered from the input
+without the rungs, as v4's stage sent it — and v4 stays in the repository
+unchanged.
 """
 
 from __future__ import annotations
@@ -68,8 +78,10 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 
 # sha256 of the stage's definition as the router is handed it, taken on main;
 # review_explanation's re-taken for prompt v3 (2026-11-13), its prompt_ref the
-# one field that changed, and again for prompt v4 (task 13, 2026-11-23), the
-# same field; criteria_evaluation's re-taken for prompt v2 (task 13, K4,
+# one field that changed, again for prompt v4 (task 13, 2026-11-23), the
+# same field, and again for prompt v5 (task 12b, 2026-12-03), the same field
+# (with v4: 84d198df8f758e473c789c0b4cd5bd20738549a0933dccb06126e9ab16bb23b8);
+# criteria_evaluation's re-taken for prompt v2 (task 13, K4,
 # 2026-11-23), its prompt_ref the one field that changed (on main, with v1:
 # 4eacfb9544225e13b807b6d95a4978c9317d64963283ee42739fd2f17a0adbc4).
 _STAGE_DIGESTS = {
@@ -77,7 +89,7 @@ _STAGE_DIGESTS = {
         "db5e138bf50b49537208ff1fe0485cef9f922634e5e7bbde62136e051de5b505"
     ),
     "review_explanation": (
-        "84d198df8f758e473c789c0b4cd5bd20738549a0933dccb06126e9ab16bb23b8"
+        "5a4fa6f4acc13292947ed24e3f539f52acac63ae08efe0bf46873e1046cd51bf"
     ),
 }
 # sha256 of the rendered request (system, NUL, user), taken on main; the three
@@ -105,10 +117,17 @@ _REQUEST_DIGESTS = {
     "review_explanation/v3": (
         "30afcd3f0ade9bbdd748222baf882c7f844f64a99aa83ccc8486699d17bd18cd"
     ),
-    # The stage's prompt since task 13 (2026-11-23): v4, rendered from the
-    # input the stage builds — with the limit of examples.
+    # The stage's prompt from task 13 (2026-11-23): v4, rendered from the
+    # input its stage built — with the limit of examples.
     "review_explanation/v4": (
         "2aa2896603c9b0857c3caa7cde413393107472582512c1528777a9f733269132"
+    ),
+    # The stage's prompt since task 12b (2026-12-03): v5, rendered from the
+    # input the stage builds — with the limit and the rungs of a first attempt.
+    # Re-taken the same day, on purpose: its rungs 2 and 3 sharpened after the
+    # paid measurement, the system message alone (before: 8a56a111…).
+    "review_explanation/v5": (
+        "eecee5a80b4d84ea3e1bff8c91ef1ba111af2ac28d9e96110e42412c304626d6"
     ),
 }
 # sha256 of the explanation's rendered USER message alone, taken on main from
@@ -258,12 +277,16 @@ def _evaluation_request(
     )
 
 
-def _explanation_context(*, task_13: bool = False) -> dict[str, object]:
+def _explanation_context(
+    *, task_13: bool = False, task_12b: bool = False
+) -> dict[str, object]:
     """The prompt's variables for the shared input.
 
     ``task_13``: as the stage builds the input since task 13 — with the limit
     of examples counted from the list (a first attempt: no remark made
-    before); otherwise as v2's and v3's stages built it.
+    before); otherwise as v2's and v3's stages built it. ``task_12b``: and
+    with the rung of each criterion not met, as the stage builds it since
+    task 12b — 1 on a first attempt.
     """
     facts = explanation_facts(_CRITERIA, _ROWS, layer=CriteriaLayer.MODEL)
     links = {
@@ -288,12 +311,15 @@ def _explanation_context(*, task_13: bool = False) -> dict[str, object]:
         language="Ukrainian",
         course_links=links,
         example_limits=example_limits(len(_CRITERIA)) if task_13 else None,
+        hint_rungs=dict.fromkeys(facts.unmet, 1) if task_12b else {},
     )
     return review_explainer.render_context(shown)
 
 
-def _explanation_request(ref: str, *, task_13: bool = False) -> str:
-    return _digest(ref, _explanation_context(task_13=task_13))
+def _explanation_request(
+    ref: str, *, task_13: bool = False, task_12b: bool = False
+) -> str:
+    return _digest(ref, _explanation_context(task_13=task_13, task_12b=task_12b))
 
 
 def _the_stages_prompt(name: str = "review_explanation") -> str:
@@ -387,13 +413,21 @@ def test_v3_renders_its_calibrated_request_byte_for_byte() -> None:
     )
 
 
-def test_the_stage_sends_v4s_request() -> None:
-    """The stage's own prompt, read from its definition, renders v4's request
-    from the input the stage builds (task 13)."""
-    assert _the_stages_prompt() == "review_explanation/v4.md"
+def test_v4_renders_its_request_byte_for_byte() -> None:
+    """v4 stays as its stage sent it: the limit of examples, no rung (task 13)."""
     assert (
-        _explanation_request(_the_stages_prompt(), task_13=True)
+        _explanation_request("review_explanation/v4.md", task_13=True)
         == _REQUEST_DIGESTS["review_explanation/v4"]
+    )
+
+
+def test_the_stage_sends_v5s_request() -> None:
+    """The stage's own prompt, read from its definition, renders v5's request
+    from the input the stage builds (task 12b)."""
+    assert _the_stages_prompt() == "review_explanation/v5.md"
+    assert (
+        _explanation_request(_the_stages_prompt(), task_13=True, task_12b=True)
+        == _REQUEST_DIGESTS["review_explanation/v5"]
     )
 
 
@@ -409,10 +443,12 @@ def test_v3s_user_message_is_v2s_byte_for_byte() -> None:
     assert system != v2_system
 
 
-def test_the_stages_user_message_is_v3s_and_the_limit_on_a_first_attempt() -> None:
+def test_v4s_user_message_is_v3s_and_the_limit_on_a_first_attempt() -> None:
     """Task 13 moves the user message by the limit of examples alone on a
     first attempt — four criteria, ``4 // 2`` — and nothing else in it."""
-    system, user = _rendered(_the_stages_prompt(), _explanation_context(task_13=True))
+    system, user = _rendered(
+        "review_explanation/v4.md", _explanation_context(task_13=True)
+    )
     v3_system, v3_user = _rendered("review_explanation/v3.md", _explanation_context())
 
     assert '"example_limit": 2' in user
@@ -422,3 +458,21 @@ def test_the_stages_user_message_is_v3s_and_the_limit_on_a_first_attempt() -> No
         '{"example_limit": 2, "passed": false, "score": 50}',
     )
     assert system != v3_system
+
+
+def test_the_stages_user_message_is_v4s_and_the_rungs_on_a_first_attempt() -> None:
+    """Task 12b moves the user message by the rungs alone on a first attempt:
+    rung 1 on each of the two criteria not met, on the criterion and never on
+    a point — and nothing else in it."""
+    system, user = _rendered(
+        _the_stages_prompt(), _explanation_context(task_13=True, task_12b=True)
+    )
+    v4_system, v4_user = _rendered(
+        "review_explanation/v4.md", _explanation_context(task_13=True)
+    )
+
+    assert user.count('"hint_rung": 1, "id": "c2"') == 1
+    assert user.count('"hint_rung": 1, "id": "c4"') == 1
+    assert user.count('"hint_rung"') == 2
+    assert user.replace('"hint_rung": 1, ', "") == v4_user
+    assert system != v4_system

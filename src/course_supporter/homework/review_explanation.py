@@ -57,6 +57,16 @@ The limits of examples and the remark made before (task 13, explanation side):
     the same attempt the evaluation stage counted the states against. The
     check of the answer is the same.
 
+The hint's rung (task 12b):
+    On the same two stages alone, each criterion that is not met is shown
+    the rung the evaluation stage wrote on its row (``hint_rung``, 1 to 3;
+    :func:`~course_supporter.homework.criteria_verdicts.with_hint_rungs`) —
+    beside ``previous_remark`` when its remark stayed open, alone when it is
+    new or broken. The prompts ``v5.md`` and ``v5_with_replies.md`` say what
+    each rung asks of the remark; the third allows one short example on
+    another case outside the limit of examples. The project's stage shows
+    none, and a row without a rung — written before it — shows none.
+
 The student's replies (task 12a, K4):
     On ``review_explanation_with_replies`` alone — the switch by the stage's
     name — the request also shows the threads under the remarks and asks an
@@ -64,10 +74,13 @@ The student's replies (task 12a, K4):
     (:func:`~course_supporter.homework.student_replies.plan_replies`): a reply
     on the topic is answered, the third round off the topic folds the
     conversation, a hostile reply is shown by its category and answered with
-    a joke in a style the code chose. The answer is checked as above and for
-    one answer per reply; a joke that fails its check is replaced by the
-    phrasebook's, and a reply from the fourth round off the topic is answered
-    by the phrasebook alone
+    a joke in a style the code chose — or, for a grade asked for without the
+    work and for no category, by the rule without a joke (DD-SP-DS,
+    :func:`~course_supporter.homework.student_replies.hostile_way`). The
+    answer is checked as above and for one answer per reply; the answer to a
+    hostile reply that fails its check is replaced by the phrasebook's, and a
+    reply from the fourth round off the topic is answered by the phrasebook
+    alone
     (:func:`~course_supporter.homework.verdict_explanation.settle_reply_answers`).
     The explanation is kept as on every stage; the answers go to
     :class:`~course_supporter.homework.reply_source.ReplySource`, in the same
@@ -105,6 +118,7 @@ from course_supporter.agents.review_explainer import (
     ReviewExplainerAgent,
     ShownLink,
 )
+from course_supporter.criteria_kinds import VerdictItemKind
 from course_supporter.homework.course_link_position import link_position
 from course_supporter.homework.course_links import FoundCourseLinks
 from course_supporter.homework.earlier_review import (
@@ -159,7 +173,8 @@ logger = structlog.get_logger(__name__)
 
 _TEXT_TYPE_STAGES = frozenset({REVIEW_EXPLANATION, REVIEW_EXPLANATION_WITH_REPLIES})
 """The text types' stages: their request shows the limits of examples and the
-remarks made before (task 13); the project's stage shows neither."""
+remarks made before (task 13), and the hints' rungs (task 12b); the project's
+stage shows none of them."""
 
 
 async def explain_verdicts(
@@ -347,12 +362,17 @@ def replies_plan(
 
 
 def _log_answers(log: Any, settled: Sequence[SettledReplyAnswer]) -> None:
-    """One event per joke replaced by the phrasebook's, then the summary."""
+    """One event per answer to a hostile reply replaced, then the summary.
+
+    The event keeps its name from the joke, the first way; ``way`` tells a
+    joke from the rule without a joke.
+    """
     for answer in settled:
         if answer.source is AnswerSource.FALLBACK:
             log.info(
                 "review_explanation_joke_replaced",
                 comment_id=answer.comment_id,
+                way=answer.way.value,
                 faults=[fault.value for fault in answer.faults],
             )
     ways = Counter(answer.way.value for answer in settled)
@@ -388,8 +408,8 @@ async def explanation_input(
             code; ``None`` takes the course root's.
         text_type: The stage of a ``task`` or a ``short_task``: the input
             also carries the limits of examples and the remarks made before
-            (task 13; see the module). ``False`` — the project's stage, whose
-            request stays what it was.
+            (task 13), and the hints' rungs (task 12b; see the module).
+            ``False`` — the project's stage, whose request stays what it was.
 
     Returns:
         The input of :class:`ReviewExplainerAgent`, and the language of the
@@ -441,6 +461,12 @@ async def explanation_input(
             previous_remarks=previous_remarks(
                 rows, await read_earlier_review(session, submission), language=code
             ),
+            hint_rungs={
+                row.item_id: row.hint_rung
+                for row in rows
+                if row.item_kind == VerdictItemKind.CRITERION
+                and row.hint_rung is not None
+            },
         )
     return shown, code
 

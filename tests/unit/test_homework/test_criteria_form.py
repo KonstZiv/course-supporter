@@ -1,13 +1,15 @@
-"""Unit tests for the criterion form (mentor-rebuild task 08, K2).
+"""Unit tests for the criterion form (mentor-rebuild task 08, K2; task 13b).
 
 Pure functions and models, no session and no model: the weight numbers, the
 identifiers code assigns, the filter that keeps only the input's concepts,
-the form's own consistency rules, and the stored document.
+the form's own consistency rules, the stored document, and the scope mark of
+form 3 (task 13b, step 1).
 """
 
 from __future__ import annotations
 
 import doctest
+import json
 from typing import Any
 
 import pytest
@@ -16,6 +18,7 @@ from pydantic import ValidationError
 from course_supporter.criteria_kinds import WeightCategory
 from course_supporter.homework import criteria_form
 from course_supporter.homework.criteria_form import (
+    CRITERIA_FORM_VERSION,
     MAX_CONCEPTS,
     MAX_CRITERIA,
     MAX_POINT_CHARS,
@@ -26,6 +29,8 @@ from course_supporter.homework.criteria_form import (
     Criterion,
     CriterionDraft,
     CriterionEdit,
+    ItemScope,
+    MandatoryPointEdit,
     author_criteria_from_document,
     author_musts,
     check_methods_for,
@@ -40,13 +45,26 @@ _INPUT_CONCEPTS = ["Recursion", "Base Case", "HTML Template"]
 
 
 def _draft(**overrides: Any) -> CriterionDraft:
+    """A form-3 draft: ``scope`` on the criterion, or on each of its points.
+
+    A point given as a bare text becomes ``{text, scope: place}``; a criterion
+    given points loses its own ``scope`` unless the test sends one.
+    """
     fields: dict[str, Any] = {
         "text": "Has a base case",
         "evidence": "an explicit if-return for the smallest input",
         "weight": "must",
         "check_method": "model_verdict",
+        "scope": "place",
     }
     fields.update(overrides)
+    points = fields.get("mandatory_points") or []
+    if points and "scope" not in overrides:
+        del fields["scope"]
+    fields["mandatory_points"] = [
+        {"text": point, "scope": "place"} if isinstance(point, str) else point
+        for point in points
+    ]
     return CriterionDraft.model_validate(fields)
 
 
@@ -127,11 +145,11 @@ class TestIdentifiers:
             _draft(id="c9")
 
     def test_a_draft_cannot_bring_a_point_identifier(self) -> None:
-        # A draft's points are bare texts: a point with an id is not one.
-        with pytest.raises(ValidationError, match="valid string"):
+        # A draft's point is its text and its scope: an id is an extra field.
+        with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
             _draft(
                 check_method="mandatory_points",
-                mandatory_points=[{"id": "c1.p1", "text": "a"}],
+                mandatory_points=[{"id": "c1.p1", "text": "a", "scope": "place"}],
             )
 
 
@@ -324,8 +342,8 @@ class TestDocument:
         composition = compose_criteria(drafts, [], input_concepts=_INPUT_CONCEPTS)
         document = criteria_to_document(composition.criteria)
         assert document[1]["mandatory_points"] == [
-            {"id": "c2.p1", "text": "a"},
-            {"id": "c2.p2", "text": "b"},
+            {"id": "c2.p1", "text": "a", "scope": "place"},
+            {"id": "c2.p2", "text": "b", "scope": "place"},
         ]
         assert criteria_from_document(document) == composition.criteria
 
@@ -370,7 +388,7 @@ class TestMustByAuthor:
             None,
         ]
         assert all("must_by_author" not in criterion for criterion in document)
-        assert set(document[0]) == set(_stored())
+        assert set(document[0]) == set(_stored()) | {"scope"}
 
     def test_the_authors_mark_is_stored_true_or_false(self) -> None:
         own = Criterion.model_validate(_stored(must_by_author=True))
@@ -426,6 +444,148 @@ class TestMustByAuthor:
             ).must_by_author
             is False
         )
+
+
+# A list stored in form 2 — before the scope mark — as the database holds it:
+# keys in the order the form writes them, a criterion checked by points, and
+# an author's edit with its must_by_author.
+_FORM_2_LIST: list[dict[str, Any]] = [
+    _stored(concepts=["Recursion"]),
+    _stored(
+        id="c2",
+        weight="should",
+        check_method="mandatory_points",
+        mandatory_points=[
+            {"id": "c2.p1", "text": "n = 0"},
+            {"id": "c2.p2", "text": "negative n"},
+        ],
+    ),
+    _stored(id="c3", weight="may", check_method="code_test", soft_descent=True),
+]
+_FORM_2_EDIT: list[dict[str, Any]] = [
+    _stored(must_by_author=True),
+    _stored(id="c2", weight="should", must_by_author=False),
+]
+
+
+class TestScope:
+    """The scope mark of form 3 (task 13b, step 1): where it goes, what it keeps."""
+
+    def test_the_form_is_version_3(self) -> None:
+        assert CRITERIA_FORM_VERSION == 3
+        assert {scope.value for scope in ItemScope} == {"place", "work"}
+
+    @pytest.mark.parametrize(
+        ("document", "read"),
+        [
+            (_FORM_2_LIST, criteria_from_document),
+            (_FORM_2_EDIT, author_criteria_from_document),
+        ],
+        ids=["model", "author"],
+    )
+    def test_a_form_2_list_reads_and_is_written_byte_for_byte(
+        self, document: list[dict[str, Any]], read: Any
+    ) -> None:
+        criteria = read(document)
+
+        assert all(criterion.scope is None for criterion in criteria)
+        assert all(
+            point.scope is None
+            for criterion in criteria
+            for point in criterion.mandatory_points
+        )
+        written = criteria_to_document(criteria)
+        assert json.dumps(written, ensure_ascii=False) == json.dumps(
+            document, ensure_ascii=False
+        )
+
+    def test_a_form_3_composition_keeps_each_mark_in_its_place(self) -> None:
+        drafts = [
+            _draft(scope="work"),
+            _draft(
+                check_method="mandatory_points",
+                mandatory_points=[
+                    {"text": "exactly three tasks", "scope": "work"},
+                    {"text": "the loop in task 1", "scope": "place"},
+                ],
+            ),
+            _draft(scope="place"),
+        ]
+
+        composition = compose_criteria(drafts, [], input_concepts=[])
+        document = criteria_to_document(composition.criteria)
+
+        first, second, third = composition.criteria
+        assert first.scope is ItemScope.WORK
+        assert second.scope is None
+        assert [point.scope for point in second.mandatory_points] == [
+            ItemScope.WORK,
+            ItemScope.PLACE,
+        ]
+        assert third.scope is ItemScope.PLACE
+        assert document[0]["scope"] == "work"
+        assert "scope" not in document[1]
+        assert document[1]["mandatory_points"] == [
+            {"id": "c2.p1", "text": "exactly three tasks", "scope": "work"},
+            {"id": "c2.p2", "text": "the loop in task 1", "scope": "place"},
+        ]
+        assert criteria_from_document(document) == composition.criteria
+
+    def test_a_criterion_with_points_carries_no_scope_of_its_own(self) -> None:
+        points = [{"id": "c1.p1", "text": "a", "scope": "place"}]
+        with pytest.raises(ValidationError, match="carries no scope of its own"):
+            Criterion.model_validate(
+                _stored(
+                    check_method="mandatory_points",
+                    mandatory_points=points,
+                    scope="work",
+                )
+            )
+        with pytest.raises(ValidationError, match="carries no scope of its own"):
+            _draft(
+                check_method="mandatory_points", mandatory_points=["a"], scope="work"
+            )
+        with pytest.raises(ValidationError, match="carries no scope of its own"):
+            CriterionEdit.model_validate(
+                {
+                    "text": "t",
+                    "evidence": "e",
+                    "weight": "must",
+                    "check_method": "mandatory_points",
+                    "mandatory_points": [{"text": "a"}],
+                    "scope": "work",
+                }
+            )
+
+    def test_a_draft_leaves_no_mark_out(self) -> None:
+        with pytest.raises(ValidationError, match="needs scope"):
+            _draft(scope=None)
+        with pytest.raises(ValidationError, match="Field required"):
+            _draft(check_method="mandatory_points", mandatory_points=[{"text": "a"}])
+
+    @pytest.mark.parametrize("value", ["file", "Place", "уся робота", ""])
+    def test_only_the_two_values_are_admitted(self, value: str) -> None:
+        with pytest.raises(ValidationError, match="'place' or 'work'"):
+            Criterion.model_validate(_stored(scope=value))
+        with pytest.raises(ValidationError, match="'place' or 'work'"):
+            _draft(scope=value)
+
+    def test_an_edit_may_send_it_or_leave_it_out(self) -> None:
+        sent = {
+            "text": "Has a base case",
+            "evidence": "an if-return",
+            "weight": "must",
+            "check_method": "model_verdict",
+        }
+
+        assert CriterionEdit.model_validate(sent).scope is None
+        assert CriterionEdit.model_validate({**sent, "scope": "work"}).scope is (
+            ItemScope.WORK
+        )
+        assert MandatoryPointEdit.model_validate({"text": "a"}).scope is None
+        assert MandatoryPointEdit.model_validate(
+            {"text": "a", "scope": "place"}
+        ).scope is (ItemScope.PLACE)
 
 
 def test_the_module_examples_are_executed() -> None:

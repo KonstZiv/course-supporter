@@ -25,11 +25,18 @@ it has grown since:
   author's request, before any student's submission (DD-SP-DR). Same subject
   as ``document_processing``: the list is composed for the TASK's current
   version, and ``uq_jobs_subject_in_flight`` keeps it to one at a time.
+* ``criteria_scope_marking`` — one model call that writes the scope marks
+  into a criteria list stored before them (task 13b, step 1), run by the
+  administrator's command ``scripts/criteria_admin.py mark-scope``. Subject =
+  the task whose list it marks. The platform's own spend: no payer, no
+  movement of the billing journal; the job exists so that every call has its
+  register row (KD5).
 
 The DB-level CHECK constraint ``ck_jobs_job_type`` (L1a, widened by
 n21_prep_jobtype for ``document_preparation``, by task_reference_key
-for ``key_explanation`` and by criteria_composition_jobtype for
-``criteria_composition``) enforces exactly this set
+for ``key_explanation``, by criteria_composition_jobtype for
+``criteria_composition`` and by criteria_scope_marking_jobtype for
+``criteria_scope_marking``) enforces exactly this set
 at the storage layer. :func:`validate_job_type`
 is the application-level mirror: it gives a clean ``ValueError`` at the
 call site before the INSERT rather than an opaque ``IntegrityError`` from
@@ -73,6 +80,10 @@ class JobType(StrEnum):
     # before the first submission does. Subject = the task (authored_document);
     # added to both DB CHECKs by criteria_composition_jobtype.
     CRITERIA_COMPOSITION = "criteria_composition"
+    # Task 13b, step 1: the administrator's marking of a stored criteria list
+    # with scope marks. Subject = the task (authored_document); added to both
+    # DB CHECKs by criteria_scope_marking_jobtype.
+    CRITERIA_SCOPE_MARKING = "criteria_scope_marking"
 
 
 _CANONICAL_VALUES: frozenset[str] = frozenset(jt.value for jt in JobType)
@@ -95,6 +106,7 @@ JOB_SUBJECT_TYPE: dict[JobType, str | None] = {
     JobType.BASE_NORMALIZE: "project_base",
     JobType.KEY_EXPLANATION: "authored_document",
     JobType.CRITERIA_COMPOSITION: "authored_document",
+    JobType.CRITERIA_SCOPE_MARKING: "authored_document",
     JobType.S3_CLEANUP: None,
 }
 

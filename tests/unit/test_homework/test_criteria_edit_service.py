@@ -661,3 +661,225 @@ class TestTheServiceCarriesTheMarks:
         assert _marks(first.author) == {"c1": True, "c2": False}
         assert _marks(second.author) == {"c1": True, "c2": False}
         assert author_musts(second.author) == frozenset({"c1"})
+
+
+# A form-3 list: c1 and c3 judged on their own, c2 by its points, each item
+# with its scope mark (task 13b, step 1).
+_MARKED = criteria_from_document(
+    [
+        {**_C1.model_dump(mode="json"), "scope": "work"},
+        {
+            **_C2.model_dump(mode="json"),
+            "mandatory_points": [
+                {"id": "c2.p1", "text": "a recursive call", "scope": "place"},
+                {
+                    "id": "c2.p2",
+                    "text": "a smaller argument each time",
+                    "scope": "work",
+                },
+            ],
+        },
+        {**_C3.model_dump(mode="json"), "scope": "place"},
+    ]
+)
+
+
+def _unmarked(criterion: Criterion, **changes: Any) -> CriterionEdit:
+    """A criterion of the list sent back with no ``scope`` on it or its points."""
+    values = criterion.model_dump(mode="json", exclude={"soft_descent", "scope"})
+    values["mandatory_points"] = [
+        {key: value for key, value in point.items() if key != "scope"}
+        for point in values["mandatory_points"]
+    ]
+    values.update(changes)
+    return CriterionEdit.model_validate(values)
+
+
+def _scopes(criteria: tuple[Criterion, ...]) -> dict[str, str | None]:
+    marks: dict[str, str | None] = {}
+    for criterion in criteria:
+        marks[criterion.id] = criterion.scope
+        for point in criterion.mandatory_points:
+            marks[point.id] = point.scope
+    return marks
+
+
+class TestScope:
+    """The scope mark in the author's edit (task 13b, step 1).
+
+    Not sent for a kept item — the mark of the list being edited stays, as
+    ``must_by_author``; not sent for a new item — none; sent — written.
+    """
+
+    def test_a_kept_item_sent_without_its_mark_keeps_the_lists(self) -> None:
+        result = _apply(
+            [
+                _unmarked(_MARKED[0], text="Handles n = 0 and n = 1"),
+                _unmarked(_MARKED[1]),
+                _unmarked(_MARKED[2]),
+            ],
+            base=_MARKED,
+        )
+
+        assert _scopes(result) == {
+            "c1": "work",
+            "c2": None,
+            "c2.p1": "place",
+            "c2.p2": "work",
+            "c3": "place",
+        }
+
+    def test_a_new_item_sent_without_a_mark_has_none(self) -> None:
+        result = _apply(
+            [
+                _unmarked(
+                    _MARKED[1],
+                    mandatory_points=[
+                        {"id": "c2.p1", "text": "a recursive call"},
+                        {"text": "no loop"},
+                    ],
+                ),
+                _edit(),
+            ],
+            base=_MARKED,
+        )
+
+        assert _scopes(result) == {
+            "c2": None,
+            "c2.p1": "place",
+            "c2.p3": None,
+            "c4": None,
+        }
+
+    def test_a_mark_the_author_sends_is_written(self) -> None:
+        result = _apply(
+            [
+                _unmarked(_MARKED[0], scope="place"),
+                _unmarked(
+                    _MARKED[1],
+                    mandatory_points=[
+                        {"id": "c2.p1", "text": "a recursive call", "scope": "work"},
+                        {"text": "no loop", "scope": "work"},
+                    ],
+                ),
+                _edit(scope="work"),
+            ],
+            base=_MARKED,
+        )
+
+        assert _scopes(result) == {
+            "c1": "place",
+            "c2": None,
+            "c2.p1": "work",
+            "c2.p3": "work",
+            "c4": "work",
+        }
+
+    def test_a_criterion_that_gains_points_carries_none_of_its_own(self) -> None:
+        [criterion] = _apply(
+            [
+                _unmarked(
+                    _MARKED[0],
+                    check_method="mandatory_points",
+                    mandatory_points=[{"text": "factorial(0) is 1", "scope": "place"}],
+                )
+            ],
+            base=_MARKED,
+        )
+
+        assert criterion.scope is None
+        assert [point.scope for point in criterion.mandatory_points] == ["place"]
+
+    def test_a_list_without_marks_stays_without_them(self) -> None:
+        result = _apply([_kept(_C1), _kept(_C2), _edit()])
+
+        assert set(_scopes(result).values()) == {None}
+        assert all(
+            "scope" not in criterion
+            and all("scope" not in point for point in criterion["mandatory_points"])
+            for criterion in criteria_to_document(result)
+        )
+
+    def test_the_request_takes_the_mark_and_refuses_it_on_a_criterion_with_points(
+        self,
+    ) -> None:
+        body = {
+            "criteria": [
+                {
+                    "id": "c1",
+                    "text": "Handles n = 0",
+                    "evidence": "factorial(0) returns 1",
+                    "weight": "must",
+                    "check_method": "model_verdict",
+                    "scope": "work",
+                }
+            ]
+        }
+        assert CriteriaOverrideRequest.model_validate(body).criteria[0].scope == "work"
+
+        body["criteria"][0] |= {
+            "check_method": "mandatory_points",
+            "mandatory_points": [{"text": "a", "scope": "place"}],
+        }
+        with pytest.raises(ValidationError, match="carries no scope of its own"):
+            CriteriaOverrideRequest.model_validate(body)
+
+    async def test_the_service_keeps_a_mark_a_second_edit_does_not_send(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        stored: list[list[dict[str, Any]]] = []
+
+        class _Overrides:
+            def __init__(self, session: object) -> None:
+                del session
+
+            async def replace(
+                self, *, criteria: list[dict[str, Any]], **_: Any
+            ) -> None:
+                stored.append(criteria)
+
+        async def view(_: object) -> CriteriaView:
+            author = author_criteria_from_document(stored[-1]) if stored else None
+            return CriteriaView(
+                status=CriteriaStatus.READY,
+                reason_code=None,
+                waiting_submissions=0,
+                message=None,
+                model=_MODEL,
+                author=author,
+                in_force=CriteriaInForce(
+                    criteria=author or _MODEL,
+                    layer=CriteriaLayer.AUTHOR if author else CriteriaLayer.MODEL,
+                    source_id=uuid.uuid4(),
+                ),
+                contradictions=(),
+                concepts=tuple(_CONCEPTS),
+            )
+
+        async def text_task(task_id: uuid.UUID) -> SimpleNamespace:
+            return SimpleNamespace(
+                document=SimpleNamespace(id=task_id),
+                content_hash="h1",
+                task_type="task",
+            )
+
+        monkeypatch.setattr(
+            criteria_edit_service, "TaskCriteriaOverrideRepository", _Overrides
+        )
+        service = CriteriaEditService(session=None)  # type: ignore[arg-type]
+        monkeypatch.setattr(service, "_require_text_task", text_task)
+        monkeypatch.setattr(service, "_view", view)
+        task_id = uuid.uuid4()
+
+        first = await service.replace(
+            task_id, [_unmarked(_C1, scope="work"), _unmarked(_C3)]
+        )
+        second = await service.replace(
+            task_id, [_unmarked(_C1, text="Handles n = 0 and n = 1"), _unmarked(_C3)]
+        )
+
+        assert first.author is not None and second.author is not None
+        assert _scopes(first.author) == {"c1": "work", "c3": None}
+        assert _scopes(second.author) == {"c1": "work", "c3": None}
+        assert stored[-1][0]["scope"] == "work"
+        assert "scope" not in stored[-1][1]

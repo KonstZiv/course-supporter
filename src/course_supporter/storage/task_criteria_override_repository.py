@@ -103,6 +103,40 @@ class TaskCriteriaOverrideRepository:
         )
         raise RuntimeError(msg)
 
+    async def write_scopes(
+        self,
+        override_id: uuid.UUID,
+        *,
+        seen: list[dict[str, Any]],
+        marked: list[dict[str, Any]],
+    ) -> bool:
+        """Put the scope-marked document in place of the one the caller read.
+
+        Task 13b, step 1: the one write that changes an edit in place rather
+        than replacing it — the administrator's marking adds the scope marks
+        to the SAME row, so every verdict that points at the edit keeps its
+        address. Conditional on what the caller read — the edit still live
+        and still holding ``seen`` — so an edit the author replaced or reset
+        meanwhile is left alone. Only ``criteria`` changes.
+
+        Returns:
+            True if the row now holds ``marked``.
+        """
+        stmt = (
+            update(TaskCriteriaOverride)
+            .where(
+                TaskCriteriaOverride.id == override_id,
+                TaskCriteriaOverride.deleted_at.is_(None),
+                TaskCriteriaOverride.criteria == seen,
+            )
+            .values(criteria=marked)
+            .returning(TaskCriteriaOverride.id)
+            .execution_options(synchronize_session=False)
+        )
+        written = (await self._session.execute(stmt)).scalar_one_or_none()
+        await self._session.flush()
+        return written is not None
+
     async def reset(
         self, authored_document_id: uuid.UUID, *, now: datetime | None = None
     ) -> bool:

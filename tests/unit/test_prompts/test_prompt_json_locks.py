@@ -510,7 +510,7 @@ async def test_video_pass_2c_prompt() -> None:
     _assert_denoise_prompt(_render(stage, context))
 
 
-# ── Dynamic lock: criteria decomposition v2 (tojson_unicode in the template) ──
+# ── Dynamic lock: criteria decomposition v3 (tojson_unicode in the template) ──
 
 _CRITERIA_REPLY = json.dumps(
     {
@@ -520,6 +520,7 @@ _CRITERIA_REPLY = json.dumps(
                 "evidence": "Явне повернення для найменшого входу.",
                 "weight": "must",
                 "check_method": "model_verdict",
+                "scope": "place",
             }
         ]
     },

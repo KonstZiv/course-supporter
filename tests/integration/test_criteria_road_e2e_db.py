@@ -101,13 +101,17 @@ _ANSWERS: dict[str, str] = {
                     "evidence": "returns 1 for n = 0",
                     "weight": "must",
                     "check_method": "mandatory_points",
-                    "mandatory_points": ["returns 1 for 0", "no recursion error"],
+                    "mandatory_points": [
+                        {"text": "returns 1 for 0", "scope": "place"},
+                        {"text": "no recursion error", "scope": "place"},
+                    ],
                 },
                 {
                     "text": "Recurses toward the base case",
                     "evidence": "the argument shrinks",
                     "weight": "should",
                     "check_method": "model_verdict",
+                    "scope": "place",
                 },
             ],
             "contradictions": [],
@@ -359,8 +363,9 @@ class TestTheRoad:
 
         # One decomposition, for the first submission only.
         assert len(model.prompts[STAGE_NAME]) == 1
-        # The decomposition read the v2 prompt — the ladder's since K4.
+        # The decomposition read the v3 prompt — the ladder's since task 13b.
         assert "`check_method`" in model.prompts[STAGE_NAME][0]
+        assert "`scope`" in model.prompts[STAGE_NAME][0]
         [listed] = await _lists(session_factory, course.ids["task_id"])
         assert listed.state == CriteriaListState.READY.value
         assert listed.deleted_at is None

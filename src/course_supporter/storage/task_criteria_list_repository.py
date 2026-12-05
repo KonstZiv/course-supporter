@@ -332,3 +332,39 @@ class TaskCriteriaListRepository:
         marked = (await self._session.execute(stmt)).scalar_one_or_none()
         await self._session.flush()
         return marked is not None
+
+    async def write_scopes(
+        self,
+        list_id: uuid.UUID,
+        *,
+        seen: list[dict[str, Any]],
+        marked: list[dict[str, Any]],
+    ) -> bool:
+        """Put the scope-marked document in place of the one the caller read.
+
+        Task 13b, step 1: the administrator's marking writes the marks into
+        the SAME row, so every verdict that points at the list keeps its
+        address. Conditional on what the caller read — the row still live,
+        still ready and still holding ``seen`` — so a list recomposed or
+        released while its marks were being asked for is left alone. Only
+        ``criteria`` changes: ids, texts, ``form_version`` and the version
+        keys stay as they are.
+
+        Returns:
+            True if the row now holds ``marked``.
+        """
+        stmt = (
+            update(TaskCriteriaList)
+            .where(
+                TaskCriteriaList.id == list_id,
+                TaskCriteriaList.deleted_at.is_(None),
+                TaskCriteriaList.state == CriteriaListState.READY.value,
+                TaskCriteriaList.criteria == seen,
+            )
+            .values(criteria=marked)
+            .returning(TaskCriteriaList.id)
+            .execution_options(synchronize_session=False)
+        )
+        written = (await self._session.execute(stmt)).scalar_one_or_none()
+        await self._session.flush()
+        return written is not None

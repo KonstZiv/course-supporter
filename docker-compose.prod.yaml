@@ -83,7 +83,11 @@ services:
     # No ports — worker processes jobs from Redis queue
 
   postgres-cs:
-    image: pgvector/pgvector:pg17
+    # Pinned by digest: the pg17 tag moves on its own, so the repo, not the pull date,
+    # decides the DB version. This digest is PostgreSQL 17.12 (pgvector 0.8.7), the
+    # version on prod since 2026-12-05. Upgrade the DB in a separate maintenance window
+    # by changing this line, never as a side effect of a deploy.
+    image: pgvector/pgvector:pg17@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
     container_name: course-supporter-db
     restart: unless-stopped
     environment:

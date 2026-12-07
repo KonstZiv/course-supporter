@@ -1173,7 +1173,12 @@ class CriteriaOverrideRequest(BaseModel):
             "weigh in the score; omitted, a ``must`` of the edit this one "
             "replaces keeps its value there, one raised to ``must`` and a new one "
             "are mandatory, and a ``must`` of the model's list is not. "
-            "``soft_descent`` is the code's and is not sent."
+            "``scope`` — what the verdict of an item depends on, ``place`` (one "
+            "place of the work) or ``work`` (the whole work) — goes on a "
+            "criterion without mandatory points and on each mandatory point; a "
+            "criterion with points that sends its own is refused. Omitted, an "
+            "item kept by its ``id`` keeps its mark in the list being edited, and "
+            "a new one has none. ``soft_descent`` is the code's and is not sent."
         ),
     )
 

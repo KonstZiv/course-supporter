@@ -1074,7 +1074,7 @@ class Job(SoftDeleteMixin, Base):
             "job_type IN ('document_processing', 'node_summary_regeneration', "
             "'homework_processing', 's3_cleanup', 'base_normalize', "
             "'document_preparation', 'key_explanation', "
-            "'criteria_composition')",
+            "'criteria_composition', 'criteria_scope_marking')",
             name="ck_jobs_job_type",
         ),
         CheckConstraint(
@@ -1105,6 +1105,8 @@ class Job(SoftDeleteMixin, Base):
             "OR (job_type = 'key_explanation' "
             "AND subject_type = 'authored_document') "
             "OR (job_type = 'criteria_composition' "
+            "AND subject_type = 'authored_document') "
+            "OR (job_type = 'criteria_scope_marking' "
             "AND subject_type = 'authored_document') "
             "OR subject_type IS NULL",
             name="ck_jobs_subject_type_legal",

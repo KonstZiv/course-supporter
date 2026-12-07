@@ -207,6 +207,7 @@ class _PaidComposer:
                     evidence="an explicit if-return for n = 0",
                     weight="must",
                     check_method="model_verdict",
+                    scope="place",
                     concepts=(),
                 )
             ],

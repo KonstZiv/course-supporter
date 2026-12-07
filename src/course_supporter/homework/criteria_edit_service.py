@@ -72,6 +72,7 @@ from course_supporter.homework.criteria_form import (
     CheckMethod,
     Criterion,
     CriterionEdit,
+    ItemScope,
     MandatoryPoint,
     check_methods_for,
     criteria_to_document,
@@ -711,6 +712,10 @@ def apply_edit(
       in that list's spelling, as a composition keeps it. One from anywhere
       else is refused, not dropped — the author wrote it and should learn
       that it is not kept.
+    * ``scope`` (task 13b, step 1) as the author sends it; not sent, a kept
+      item — a criterion without points, or a point — keeps the mark
+      ``base`` gives it, and a new item has none. A criterion with points has
+      none of its own: its points carry theirs.
 
     Args:
         edits: The author's criteria, in the author's order.
@@ -763,6 +768,7 @@ def apply_edit(
         )
 
     taken = (*base, *also_taken)
+    marks = _scopes(base)
     next_number = 1 + max((_criterion_number(c.id) for c in taken), default=0)
     criteria: list[Criterion] = []
     for edit in edits:
@@ -784,11 +790,21 @@ def apply_edit(
         for point in edit.mandatory_points:
             if point.id is None:
                 points.append(
-                    MandatoryPoint(id=point_id(identifier, next_point), text=point.text)
+                    MandatoryPoint(
+                        id=point_id(identifier, next_point),
+                        text=point.text,
+                        scope=point.scope,
+                    )
                 )
                 next_point += 1
             else:
-                points.append(MandatoryPoint(id=point.id, text=point.text))
+                points.append(
+                    MandatoryPoint(
+                        id=point.id,
+                        text=point.text,
+                        scope=_scope(point.scope, marks.get(point.id)),
+                    )
+                )
         kept, _ = keep_input_concepts(edit.concepts, concepts)
         criteria.append(
             Criterion(
@@ -800,9 +816,34 @@ def apply_edit(
                 soft_descent=edit.check_method is CheckMethod.CODE_TEST,
                 concepts=kept,
                 mandatory_points=tuple(points),
+                # A criterion with points carries no mark: its points do.
+                scope=None
+                if points
+                else _scope(edit.scope, marks.get(edit.id) if edit.id else None),
             )
         )
     return tuple(criteria)
+
+
+def _scopes(base: Sequence[Criterion]) -> dict[str, ItemScope]:
+    """The marks the list being edited gives its items, by item id."""
+    marks: dict[str, ItemScope] = {}
+    for criterion in base:
+        if criterion.scope is not None:
+            marks[criterion.id] = criterion.scope
+        for point in criterion.mandatory_points:
+            if point.scope is not None:
+                marks[point.id] = point.scope
+    return marks
+
+
+def _scope(sent: ItemScope | None, kept: ItemScope | None) -> ItemScope | None:
+    """The mark of an item of the edit: the author's word, else the list's.
+
+    ``kept`` is the mark the list being edited gives the item, ``None`` for a
+    new item — so a new item the author does not mark has none.
+    """
+    return sent if sent is not None else kept
 
 
 def mark_must_by_author(

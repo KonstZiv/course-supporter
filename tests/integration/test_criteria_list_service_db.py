@@ -259,6 +259,7 @@ class _FakeComposer:
                 evidence="an explicit if-return for n = 0",
                 weight="must",
                 check_method="model_verdict",
+                scope="place",
                 concepts=("Recursion", "Monads"),
             )
         ]
@@ -341,7 +342,9 @@ class TestComposedOnce:
         assert row.state == CriteriaListState.READY.value
         assert row.deleted_at is None
         assert row.criteria is not None and row.criteria[0]["id"] == "c1"
-        assert row.form_version == 2
+        # Form 3 since task 13b: the scope mark, stored where the draft put it.
+        assert row.form_version == 3
+        assert row.criteria[0]["scope"] == "place"
         assert row.contradictions == ["The node says recursion is not covered."]
         # No summary anywhere: no concepts in the input, both named ones dropped.
         assert row.concepts_in_input is False

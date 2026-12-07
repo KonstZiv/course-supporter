@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -59,6 +59,7 @@ from course_supporter.billing.kinds import ActionKind, PayerSource
 from course_supporter.billing.owner_page import earnings_marks
 from course_supporter.billing.payments.catalog import FeeTariff
 from course_supporter.billing.payments.creem import CREEM
+from course_supporter.call_outcome import RequestKind
 from course_supporter.cost_kinds import CostKind, TariffWindow
 from course_supporter.jobs.job_type import JOB_SUBJECT_TYPE, JobType
 from course_supporter.storage.orm import (
@@ -366,13 +367,18 @@ async def _processing(
 async def _calls(
     factory: Factory,
     job: uuid.UUID,
-    calls: list[tuple[str, CostKind, str | None]],
+    calls: Sequence[
+        tuple[str, CostKind, str | None]
+        | tuple[str, CostKind, str | None, RequestKind | None]
+    ],
     *,
     at: datetime = IN_OCT,
 ) -> None:
-    """Calls of the job: ``(action, kind, usd)``."""
+    """Calls of the job: ``(action, kind, usd)`` or with ``request_kind``."""
     async with factory() as session:
-        for action, kind, usd in calls:
+        for item in calls:
+            action, kind, usd = item[:3]
+            request_kind = item[3] if len(item) == 4 else None
             exact = kind == CostKind.EXACT
             session.add(
                 ExternalServiceCall(
@@ -381,6 +387,7 @@ async def _calls(
                     provider="gemini",
                     model_id="gemini-2.5-flash",
                     success=True,
+                    request_kind=None if request_kind is None else request_kind.value,
                     cost_usd=Decimal(usd) if usd is not None else None,
                     cost_kind=kind.value,
                     catalog_version="test-catalog" if exact else None,
@@ -397,7 +404,10 @@ async def _review_calls(
     school: School,
     course: str,
     submission: uuid.UUID,
-    calls: list[tuple[str, CostKind, str | None]],
+    calls: Sequence[
+        tuple[str, CostKind, str | None]
+        | tuple[str, CostKind, str | None, RequestKind | None]
+    ],
 ) -> None:
     job = await _job(factory, school, course, JobType.HOMEWORK_PROCESSING, submission)
     await _calls(factory, job, calls)
@@ -609,6 +619,42 @@ async def test_v_the_earnings_are_after_tax_and_fee_minus_dollars_in_euro(
     assert row.figures.earnings_minor == 358  # round_half_up(458 - 100.5)
     assert row.figures.no_rate == () and not row.figures.tax_unknown
     for level in (row.courses[0].figures, row.students[0].figures):
+        assert level.earnings_minor == 358
+
+
+async def test_v_the_platform_share_of_the_cost_is_subtracted_from_the_earnings(
+    session_factory: Factory, schools: list[School]
+) -> None:
+    """(в) The platform's own share (``platform_usd``, e.g. an infra retry)
+    is part of ``known_usd`` and is real platform spend, so the earnings
+    subtract all of ``known_usd`` ÷ 1.0907, not just ``known_usd - platform_usd``."""
+    school = await _school(session_factory, schools, ["Python"], {"ann": False})
+    await _buy(session_factory, school.accounts["ann"], units=100, paid=1210, tax=210)
+    sub = await _review(session_factory, school, "ann", "Python", 50)
+    # 50.00 euro cents (payer's) + 50.00 euro cents (infra retry, platform's) = 1.00 €
+    await _review_calls(
+        session_factory,
+        school,
+        "Python",
+        sub,
+        [
+            ("review", CostKind.EXACT, "0.54535", RequestKind.FIRST),
+            ("review", CostKind.EXACT, "0.54535", RequestKind.INFRA_RETRY),
+        ],
+    )
+    report = await _report(session_factory, school)
+    row = _only(report)
+    line = _eur(row.figures)
+    assert line.total.net_minor == 458
+    assert row.figures.cost_usd == Decimal("1.09070")
+    assert row.figures.platform_usd == Decimal("0.54535")
+    assert row.figures.earnings_minor == 358  # 458 - 100, not 458 - 50
+    for level in (
+        report.months[0].totals,
+        row.courses[0].figures,
+        row.students[0].figures,
+    ):
+        assert level.platform_usd == Decimal("0.54535")
         assert level.earnings_minor == 358
 
 

@@ -75,5 +75,7 @@ nav:
       - Курс у порталі: uk/students/course.md
       - Здача роботи: uk/students/submission.md
       - Рецензія Ментора: uk/students/review.md
+      - Якщо щось пішло не так: uk/students/troubleshooting.md
+      - Чим це краще, ніж питати AI-чат: uk/students/ai-chat.md
   - Коди помилок: uk/errors/index.md
   - API: uk/api/index.md

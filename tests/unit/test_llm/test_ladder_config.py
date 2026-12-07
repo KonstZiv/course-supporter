@@ -1122,8 +1122,11 @@ LADDER_MODEL_TABLE: dict[str, list[tuple[str, str]]] = {
         ("deepseek", "deepseek-flash"),
     ],
     # task 13b, step 1: two labels per item of a stored list, the cheap tier
-    # of the classifier stages (safety_check, sanity_check).
+    # of the classifier stages (safety_check, sanity_check). Addendum 3 of
+    # step 2 (2026-12-07): the composer's first rung on top, the cheap tier
+    # below — mistral-small marked "each of the three tasks" `place` on prod.
     "criteria_scope_marking": [
+        ("deepseek_thinking", "deepseek-v4-pro"),
         ("mistral", "mistral-small-latest"),
         ("deepseek", "deepseek-flash"),
         ("gemini", "gemini-3.5-flash-lite"),

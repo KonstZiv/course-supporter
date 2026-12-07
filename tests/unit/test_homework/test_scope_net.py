@@ -1,0 +1,377 @@
+"""The safety net under a ``place`` mark (task 13b, step 2, addendum 3).
+
+The marking of the stored lists on prod (2026-12-07) put ``place`` on items of
+the whole work of the list ``02-hw-base`` — "each of the three tasks has a
+section …" among them, the very case of 2026-12-04. With such a mark the rule
+by blocks would keep the "met" again. So an item marked ``place`` whose text
+has a sign of the whole work (``WHOLE_WORK_SIGNS``) is read as ``work``; the
+log line of a declined "met" says when the net, not the mark, did it.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from dataclasses import dataclass
+from typing import Any
+
+import pytest
+from tests._helpers.safeguard_origins import Origin, origin_of
+
+from course_supporter.criteria_kinds import (
+    CriteriaLayer,
+    SafeguardDecline,
+    VerdictValue,
+)
+from course_supporter.homework import criteria_evaluation
+from course_supporter.homework.criteria_form import Criterion, ItemScope
+from course_supporter.homework.criteria_list_service import CriteriaInForce
+from course_supporter.homework.criteria_verdicts import (
+    WHOLE_WORK_SIGNS,
+    SafeguardOrigin,
+    SubmittedWork,
+    WorkFile,
+    has_whole_work_sign,
+    item_scopes,
+    judged_items,
+    places_read_as_work,
+    read_answer,
+    settle_verdicts,
+)
+from course_supporter.storage.submission_verdict_repository import VerdictRecord
+
+PLACE = ItemScope.PLACE
+WORK = ItemScope.WORK
+
+_LIST_ID = uuid.UUID("01999999-0000-7000-8000-0000000013b3")
+_ORIGIN = uuid.UUID("01999999-0000-7000-8000-0000000000b1")
+
+# The texts of 02-hw-base the operator named (addendum 3); the sections of
+# c4's points and the endings after "…" are the test's.
+_SECTIONS = ("Goal", "Context", "Steps", "Done when")
+C4_POINTS = {
+    f"c4.p{n}": f"У кожній із трьох задач присутня секція {section}."
+    for n, section in enumerate(_SECTIONS, start=1)
+}
+C5 = (
+    "Кожна секція кожної задачі заповнена змістовно: без порожніх заглушок "
+    "на кшталт TODO."
+)
+C6 = "Кожен критерій у секції Done when кожної задачі можна перевірити."
+C2 = "Робота містить рівно три окремі задачі."
+C3_P1 = "Задача для побажання 1 стосується обчислення площі кола."
+
+
+def _criterion(
+    cid: str,
+    text: str,
+    scope: str | None = None,
+    points: dict[str, tuple[str, str | None]] | None = None,
+) -> Criterion:
+    return Criterion.model_validate(
+        {
+            "id": cid,
+            "text": text,
+            "evidence": f"What shows {cid}",
+            "weight": "must",
+            "check_method": "mandatory_points" if points else "model_verdict",
+            "soft_descent": False,
+            "concepts": [],
+            "mandatory_points": [
+                {"id": pid, "text": ptext, **({"scope": ps} if ps else {})}
+                for pid, (ptext, ps) in (points or {}).items()
+            ],
+            **({"scope": scope} if scope is not None else {}),
+        }
+    )
+
+
+def _hw_base(scopes: dict[str, str | None]) -> CriteriaInForce:
+    """The items of 02-hw-base with the marks given, ``place`` by default."""
+    return CriteriaInForce(
+        criteria=(
+            _criterion("c2", C2, scopes.get("c2", "work")),
+            _criterion(
+                "c3",
+                "Кожна задача стосується одного з побажань.",
+                points={"c3.p1": (C3_P1, scopes.get("c3.p1", "place"))},
+            ),
+            _criterion(
+                "c4",
+                "Задачі мають усі секції шаблону.",
+                points={
+                    pid: (text, scopes.get(pid, "place"))
+                    for pid, text in C4_POINTS.items()
+                },
+            ),
+            _criterion("c5", C5, scopes.get("c5", "place")),
+            _criterion("c6", C6, scopes.get("c6", "place")),
+        ),
+        layer=CriteriaLayer.MODEL,
+        source_id=_LIST_ID,
+    )
+
+
+_AS_MARKED_ON_PROD = _hw_base({})
+"""The marks of 2026-12-07: c2 ``work``, every other item ``place``."""
+
+
+class TestTheTextsOf02HwBase:
+    def test_the_items_of_the_whole_work_marked_place_are_read_as_work(
+        self,
+    ) -> None:
+        scopes = item_scopes(_AS_MARKED_ON_PROD.criteria)
+        assert {item: scopes[item] for item in [*C4_POINTS, "c5", "c6"]} == {
+            item: WORK for item in [*C4_POINTS, "c5", "c6"]
+        }
+
+    def test_the_count_marked_work_stays_work(self) -> None:
+        assert item_scopes(_AS_MARKED_ON_PROD.criteria)["c2"] is WORK
+
+    def test_the_item_of_one_task_stays_place(self) -> None:
+        assert item_scopes(_AS_MARKED_ON_PROD.criteria)["c3.p1"] is PLACE
+
+    def test_the_items_the_net_widened_are_named(self) -> None:
+        assert places_read_as_work(_AS_MARKED_ON_PROD.criteria) == frozenset(
+            [*C4_POINTS, "c5", "c6"]
+        )
+
+
+class TestTheSigns:
+    @pytest.mark.parametrize(
+        "text",
+        [
+            # a count
+            "Рівно три задачі.",
+            "Щонайменше два тести.",
+            "Не менше  двох прикладів.",
+            "Не більше п'яти функцій.",
+            "Exactly three tasks.",
+            "At least two tests.",
+            "At most five functions.",
+            "No more than\nten lines.",
+            # each of / all
+            "У кожній задачі є Goal.",
+            "Кожен тест проходить.",
+            "Усі функції мають docstring.",
+            "Для всіх задач є тести.",
+            "Будь-яка функція має тип.",
+            "Each task has a Goal.",
+            "Every function is typed.",
+            "All tests pass.",
+            "Any input is checked.",
+            # an absence
+            "Код без print.",
+            "У коді немає глобальних змінних.",
+            "Жодна функція не довша за 30 рядків.",
+            "Відсутні порожні заглушки.",
+            "No global state.",
+            "None of the functions prints.",
+            "Works without globals.",
+            "Never uses eval.",
+            # the agreement of two places
+            "Назви узгоджені між задачами.",
+            "Done when відповідає Goal.",
+            "Відповідь збігається з умовою.",
+            "Names are consistent across files.",
+            "The output matches the README.",
+        ],
+    )
+    def test_a_sign_makes_a_place_the_whole_work(self, text: str) -> None:
+        assert has_whole_work_sign(text)
+        assert item_scopes([_criterion("c1", text, "place")]) == {"c1": WORK}
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            C3_P1,
+            "Функція area повертає площу кола.",
+            "Безпечно читає файл.",  # «без » is a whole word
+            "Install the package with a small call.",  # «all » is a whole word
+            "Many a company uses it.",  # «any » is a whole word
+            "The node notes its piano.",  # «no » is a whole word
+            "Teach and reach the goal.",  # «each» begins a word
+        ],
+    )
+    def test_a_place_without_a_sign_stays_place(self, text: str) -> None:
+        assert not has_whole_work_sign(text)
+        assert item_scopes([_criterion("c1", text, "place")]) == {"c1": PLACE}
+
+    def test_the_net_never_narrows(self) -> None:
+        texts = {"c1": C3_P1, "c2": C2}
+        scopes = item_scopes(
+            [
+                _criterion("c1", texts["c1"], "work"),
+                _criterion("c2", texts["c2"], None),
+            ]
+        )
+        assert scopes == {"c1": WORK, "c2": None}
+
+    def test_the_signs_are_lower_case(self) -> None:
+        assert all(sign == sign.lower() for sign in WHOLE_WORK_SIGNS)
+
+
+# ── The scenario of 2026-12-04, with the marks of 2026-12-07 ──
+
+
+def _task(n: int) -> str:
+    return (
+        f"## Задача {n}\n"
+        f"### Goal\nОбчислити площу фігури {n}.\n"
+        f"### Context\nФігура {n} задана радіусом.\n"
+        f"### Steps\nПрочитати радіус {n}, порахувати площу.\n"
+        f"### Done when\nФункція {n} повертає площу.\n"
+    )
+
+
+def _work(*numbers: int) -> SubmittedWork:
+    text = "# Домашня робота 2\n" + "".join(_task(n) for n in numbers)
+    return SubmittedWork([WorkFile("hw.md", text, True)])
+
+
+_THREE = _work(1, 2, 3)
+_TWO = _work(1, 2)
+
+# Every quote of the origin stands in task 1, which the student did not touch.
+_QUOTES = {
+    "c3.p1": "Обчислити площу фігури 1.",
+    "c4.p1": "Обчислити площу фігури 1.",
+    "c4.p2": "Фігура 1 задана радіусом.",
+    "c4.p3": "Прочитати радіус 1, порахувати площу.",
+    "c4.p4": "Функція 1 повертає площу.",
+    "c5": "Фігура 1 задана радіусом.",
+    "c6": "Функція 1 повертає площу.",
+}
+
+
+@dataclass(frozen=True)
+class _Latest:
+    """The latest earlier verdict (``previous_verdicts``): "met"."""
+
+    quote: str
+    submission_id: uuid.UUID = _ORIGIN
+    criteria_layer: str = "model"
+    criteria_source_id: uuid.UUID = _LIST_ID
+    verdict: str = "met"
+
+
+def _origin(quote: str) -> SafeguardOrigin:
+    row = Origin(
+        submission_id=_ORIGIN,
+        criteria_layer="model",
+        criteria_source_id=_LIST_ID,
+        quote=quote,
+    )
+    return origin_of(row, _THREE)
+
+
+def _settle_the_scenario(
+    criteria: CriteriaInForce,
+) -> tuple[dict[str, VerdictRecord], dict[str, SafeguardOrigin]]:
+    """Two tasks now; the model says "not met" on every item, each of which
+    the model itself said "met" on when there were three."""
+    ids = judged_items(criteria.criteria)
+    answer = read_answer(
+        json.dumps(
+            {
+                "verdicts": [
+                    {
+                        "id": item,
+                        "verdict": "not_met",
+                        "quote": None,
+                        "missing": "Лише дві задачі.",
+                    }
+                    for item in ids
+                ]
+            }
+        ),
+        ids,
+    )
+    origins = {item: _origin(quote) for item, quote in _QUOTES.items()}
+    earlier = {item: _Latest(quote=quote) for item, quote in _QUOTES.items()}
+    records = settle_verdicts(
+        criteria, answer, None, work=_TWO, earlier=earlier, origins=origins
+    )
+    return {record.item_id: record for record in records}, origins
+
+
+class TestTheScenarioOf20261204MarkedPlace:
+    """The student removed a task. The items of the whole work marked
+    ``place`` are not kept: the model's "no" stands. The item of the task left
+    as it was is kept."""
+
+    def test_the_items_of_each_task_are_not_kept(self) -> None:
+        settled, _ = _settle_the_scenario(_AS_MARKED_ON_PROD)
+        for item in [*C4_POINTS, "c5", "c6"]:
+            record = settled[item]
+            assert (record.verdict, record.safeguard_submission_id) == (
+                VerdictValue.NOT_MET,
+                None,
+            ), item
+            assert record.safeguard_declined is SafeguardDecline.WORK_CHANGED, item
+        assert settled["c4"].verdict is VerdictValue.NOT_MET
+
+    def test_the_item_of_the_task_left_as_it_was_is_kept(self) -> None:
+        settled, _ = _settle_the_scenario(_AS_MARKED_ON_PROD)
+        c3_p1 = settled["c3.p1"]
+        assert c3_p1.verdict is VerdictValue.MET
+        assert c3_p1.safeguard_submission_id == _ORIGIN
+
+    def test_the_log_says_the_net_read_them_as_the_whole_work(self) -> None:
+        settled, origins = _settle_the_scenario(_AS_MARKED_ON_PROD)
+        log = _Log()
+
+        criteria_evaluation._log_settled(
+            log,
+            tuple(settled.values()),
+            _First(),
+            listed=_AS_MARKED_ON_PROD,
+            origins=origins,
+        )
+
+        declined = {
+            str(fields["item_id"]): (
+                fields["reason"],
+                fields["scope"],
+                fields["place_read_as_work"],
+            )
+            for event, fields in log.events
+            if event == "criteria_evaluation_safeguard_declined"
+        }
+        assert declined == {
+            item: ("work_changed", "work", True) for item in [*C4_POINTS, "c5", "c6"]
+        }
+
+    def test_a_work_mark_declines_without_the_flag(self) -> None:
+        criteria = _hw_base(dict.fromkeys(C4_POINTS, "work"))
+        settled, origins = _settle_the_scenario(criteria)
+        log = _Log()
+
+        criteria_evaluation._log_settled(
+            log, tuple(settled.values()), _First(), listed=criteria, origins=origins
+        )
+
+        flags = {
+            str(fields["item_id"]): fields["place_read_as_work"]
+            for event, fields in log.events
+            if event == "criteria_evaluation_safeguard_declined"
+        }
+        assert {item: flags[item] for item in C4_POINTS} == dict.fromkeys(
+            C4_POINTS, False
+        )
+
+
+class _Log:
+    """A logger that keeps what it was told."""
+
+    def __init__(self) -> None:
+        self.events: list[tuple[str, dict[str, Any]]] = []
+
+    def info(self, event: str, **fields: Any) -> None:
+        self.events.append((event, fields))
+
+
+@dataclass(frozen=True)
+class _First:
+    provider: str = "p"
+    model: str = "m"

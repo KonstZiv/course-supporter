@@ -173,6 +173,7 @@ from course_supporter.homework.criteria_verdicts import (
     item_scopes,
     items_to_ask_again,
     judged_items,
+    places_read_as_work,
     safeguard_candidates,
     settle_verdicts,
     with_hint_rungs,
@@ -835,11 +836,14 @@ def _log_settled(
     that can hide a real decline, and the log is where that shows. So is every
     earlier "met" it did not keep, with the reason (task 13b): ``no_origin``,
     ``origin_unreadable``, ``block_changed``, ``work_changed`` — and whether
-    the item had no ``scope`` mark, read as the whole work. So is every quote
+    the item had no ``scope`` mark, read as the whole work, or a ``place``
+    mark the net read as the whole work by a sign in its text
+    (``place_read_as_work``, addendum 3). So is every quote
     that did not stand after the repeat, and every item that fell for a quote
     of the project's base — the flags for the author.
     """
     scopes = item_scopes(listed.criteria)
+    widened = places_read_as_work(listed.criteria)
     for record in records:
         if record.safeguard_declined is not None:
             origin = origins.get(record.item_id)
@@ -850,6 +854,7 @@ def _log_settled(
                 reason=record.safeguard_declined.value,
                 scope=None if scope is None else scope.value,
                 unscoped=scope is None,
+                place_read_as_work=record.item_id in widened,
                 origin_submission_id=(
                     None if origin is None else str(origin.verdict.submission_id)
                 ),

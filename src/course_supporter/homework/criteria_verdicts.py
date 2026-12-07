@@ -26,8 +26,10 @@ Interface:
     verdict on an earlier submission; :class:`OriginVerdict`,
     :class:`SafeguardOrigin` — the submission it may keep a "met" from, with
     its work cut into blocks (task 13b); :func:`item_scopes` — what each
-    item depends on; :func:`safeguard_candidates` — the items whose origin
-    is worth reading.
+    item depends on, its ``place`` mark checked against
+    :data:`WHOLE_WORK_SIGNS`; :func:`places_read_as_work` — the items that
+    check widened; :func:`safeguard_candidates` — the items whose origin is
+    worth reading.
     :func:`settle_verdicts` — the verdict rows to store.
     :class:`ScoredItem`, :func:`score_percent`, :func:`is_passed` — the score
     and the pass, from rows; :func:`pass_decision`, :class:`PassDecision` —
@@ -109,9 +111,13 @@ The rules (``PRE-PLAN.md`` decisions 2, 3, 4, 7, 11; ``PRE-FLIGHT.md`` 9.4,
   (``scope`` ``place``) depends on the blocks that held the origin's quote —
   found by the file and the lines of the origin's row, never by a search for
   its text; an item of the whole work (``work``), and one without the mark,
-  on the whole work. The origin's work is read as the earlier attempt's is;
-  no origin, a work that cannot be read, a block or a work changed — the
-  model's answer stands, and the log says why
+  on the whole work. A ``place`` mark holds only while the item's text has no
+  sign of the whole work (:data:`WHOLE_WORK_SIGNS`): a mark is a model's word,
+  and a ``place`` written on "each of the three tasks" would keep what the
+  rule exists to drop; with a sign the item is of the whole work. The
+  origin's work is read as the earlier attempt's is; no origin, a work that
+  cannot be read, a block or a work changed — the model's answer stands, and
+  the log says why
   (:class:`~course_supporter.criteria_kinds.SafeguardDecline`). A kept
   "met" stands on the origin's quote, placed in the same block of this work.
 * A quote of the author's code is not the student's (project chain K3): a
@@ -185,6 +191,7 @@ Replacing:
 from __future__ import annotations
 
 import bisect
+import re
 import unicodedata
 import uuid
 from collections import Counter
@@ -306,8 +313,10 @@ safeguard by the blocks of the work (the operator's rule of 2026-12-05, task
 on — the blocks of its quote for ``place``, the whole work for ``work`` and
 for an item without the mark — changed since its origin, the latest earlier
 submission where the model itself said "met" (``_kept_by_safeguard``,
-``homework/work_blocks.py``); a kept row names the origin. It enters
-the evaluator's
+``homework/work_blocks.py``); a kept row names the origin; an item marked
+``place`` whose text has a sign of the whole work is read as ``work``
+(:data:`WHOLE_WORK_SIGNS`, addendum 3 of 2026-12-07, inside 13, never released
+before it). It enters the evaluator's
 version (:func:`~course_supporter.homework.evaluator_version.evaluator_version`):
 prompts and models the version sees itself, the code only through this number,
 so a review written by other code is never given again as a copy of unchanged
@@ -885,22 +894,125 @@ class SafeguardOrigin:
 _NO_ORIGINS: Final[Mapping[str, SafeguardOrigin]] = MappingProxyType({})
 
 
+WHOLE_WORK_SIGNS: Final[tuple[str, ...]] = (
+    # a count
+    "рівно",
+    "щонайменше",
+    "не менше",
+    "не більше",
+    "exactly",
+    "at least",
+    "at most",
+    "no more than",
+    # each of / all
+    "кожн",
+    "кожен",
+    "усі",
+    "усіх",
+    "всі",
+    "всіх",
+    "будь-як",
+    "each",
+    "every",
+    "all ",
+    "any ",
+    # an absence
+    "без ",
+    "немає",
+    "жодн",
+    "відсутн",
+    "no ",
+    "none",
+    "without",
+    "never",
+    # the agreement of two places
+    "узгоджен",
+    "відповідає",
+    "збігає",
+    "consistent",
+    "match",
+)
+"""The signs of an item of the whole work in its text (addendum 3, 2026-12-07).
+
+The safety net under a ``place`` mark, which a model wrote: the marking of the
+stored lists on prod (2026-12-07) put ``place`` on "each of the three tasks
+has a section" — the very case of 2026-12-04 the safeguard by blocks exists
+for. An item marked ``place`` whose text has one of these is read as
+``work`` (:func:`item_scopes`); a ``work`` mark and a missing one are never
+narrowed. The four kinds of the composer's rule
+(``prompts/criteria_decomposition/v3.md``): a count, "each of" / "all", an
+absence, the agreement of two places — in Ukrainian and English.
+
+Each sign is a word's beginning, read in lower case: it matches a word that
+starts with it, whatever its ending (``кожн`` — ``кожній``, ``кожного``), and
+never inside a word (``each`` is not in ``reach``). A sign that ends with a
+space is a whole word (``all`` — not ``allows``; ``без`` — not
+``безпечно``); one of two words matches across any whitespace. The net only
+ever widens: a sign read where none was meant costs a kept "met", never a
+wrong one.
+"""
+
+
+def _sign_pattern(sign: str) -> str:
+    """One sign as a pattern: a word's beginning, a whole word with a space."""
+    body = r"\s+".join(re.escape(word) for word in sign.split())
+    return rf"(?<!\w){body}" + (r"(?!\w)" if sign.endswith(" ") else "")
+
+
+_WHOLE_WORK: Final = re.compile(
+    "|".join(_sign_pattern(sign) for sign in WHOLE_WORK_SIGNS)
+)
+
+
+def has_whole_work_sign(text: str) -> bool:
+    """Whether ``text`` has a sign of the whole work (:data:`WHOLE_WORK_SIGNS`)."""
+    return _WHOLE_WORK.search(text.lower()) is not None
+
+
+def _judged_marks(
+    criteria: Sequence[Criterion],
+) -> Iterator[tuple[str, str, ItemScope | None]]:
+    """Each judged item's id, text and mark (:func:`judged_items`'s order)."""
+    for criterion in criteria:
+        if criterion.check_method is CheckMethod.MANDATORY_POINTS:
+            for point in criterion.mandatory_points:
+                yield point.id, point.text, point.scope
+        else:
+            yield criterion.id, criterion.text, criterion.scope
+
+
 def item_scopes(criteria: Sequence[Criterion]) -> dict[str, ItemScope | None]:
     """What each judged item depends on, by item id (task 13b).
 
     The mark of the item that gets a verdict
     (:func:`judged_items`): a criterion without mandatory points carries its
     own, each point of one with points its own; ``None`` — a list stored
-    without the mark, which the safeguard reads as the whole work.
+    without the mark, which the safeguard reads as the whole work. A
+    ``place`` mark on a text with a sign of the whole work
+    (:data:`WHOLE_WORK_SIGNS`) is read as ``work`` — the safety net under a
+    model's mark (addendum 3).
     """
-    scopes: dict[str, ItemScope | None] = {}
-    for criterion in criteria:
-        if criterion.check_method is CheckMethod.MANDATORY_POINTS:
-            for point in criterion.mandatory_points:
-                scopes[point.id] = point.scope
-        else:
-            scopes[criterion.id] = criterion.scope
-    return scopes
+    return {
+        item_id: (
+            ItemScope.WORK
+            if scope is ItemScope.PLACE and has_whole_work_sign(text)
+            else scope
+        )
+        for item_id, text, scope in _judged_marks(criteria)
+    }
+
+
+def places_read_as_work(criteria: Sequence[Criterion]) -> frozenset[str]:
+    """The items marked ``place`` that :func:`item_scopes` reads as ``work``.
+
+    For the log alone: the line of a declined "met" says when the net, not the
+    mark, made the item one of the whole work.
+    """
+    return frozenset(
+        item_id
+        for item_id, text, scope in _judged_marks(criteria)
+        if scope is ItemScope.PLACE and has_whole_work_sign(text)
+    )
 
 
 def safeguard_candidates(

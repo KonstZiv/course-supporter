@@ -11,6 +11,9 @@ the double, answering what a recorded model would.
   row is not touched.
 * A dry run calls nothing and writes nothing, not even a job.
 * A second run finds nothing and calls nothing.
+* ``--remark`` (addendum 3, 2026-12-07) asks about every judged item again and
+  writes the new marks over the old ones — the same rows, ids and texts;
+  without it a marked item is never asked about or touched.
 * An author's edit keeps its row — the address its verdicts point at.
 * ``write_scopes`` of both repositories writes over what the caller read and
   nothing else: a document changed between the read and the write, a row
@@ -213,8 +216,8 @@ def _answering(*answers: dict[str, str]) -> AsyncMock:
         side_effect=[
             LLMResponse(
                 content=json.dumps(answer),
-                provider="mistral",
-                model_id="mistral-small-latest",
+                provider="deepseek_thinking",
+                model_id="deepseek-v4-pro",
                 tokens_in=400,
                 tokens_out=30,
                 finish_reason=FinishReason.STOP,
@@ -231,7 +234,7 @@ def _router(
     """The shipped ladder, registry and prompt; only the model is a double."""
     return StageRouter(
         load_ladder_config(_CONFIG),
-        {"mistral": provider},
+        {"deepseek_thinking": provider},
         registry=load_registry(_CONFIG / "external_services.yaml"),
         session_factory=session_factory,
     )
@@ -307,9 +310,14 @@ async def _run(
     world: dict[str, Any],
     *,
     dry_run: bool = False,
+    remark: bool = False,
 ) -> Any:
     return await mark_scope(
-        session_factory, router, tenant_id=world["tenant"], dry_run=dry_run
+        session_factory,
+        router,
+        tenant_id=world["tenant"],
+        dry_run=dry_run,
+        remark=remark,
     )
 
 
@@ -387,7 +395,7 @@ class TestFullCoverage:
         ):
             assert call.id == entry.call_id
             assert call.action == STAGE_NAME
-            assert call.prompt_ref == "prompts/criteria_scope_marking/v1.md"
+            assert call.prompt_ref == "prompts/criteria_scope_marking/v2.md"
             assert call.cost_usd is not None and call.cost_usd > 0
             assert entry.cost_usd == call.cost_usd
             assert job.job_type == JobType.CRITERIA_SCOPE_MARKING.value
@@ -506,6 +514,123 @@ class TestRerun:
         assert (report.found_lists, report.lists) == (0, [])
         assert provider.complete.await_count == 2
         assert await _count(session_factory, world["tenant"]) == (2, 2)
+
+
+# The marks of a second opinion: every item of the model's list the other way.
+_MODEL_REMARK = {"c1": "work", "c2.p1": "work", "c2.p2": "place"}
+_AUTHOR_REMARK = {"c1": "place"}
+
+
+def _asked(provider: AsyncMock, call: int) -> list[str]:
+    """The ids of the items the ``call``-th request showed the model."""
+    request: LLMRequest = provider.complete.await_args_list[call].args[0]
+    shown = request.prompt.split("<items>\n", 1)[1].split("\n</items>", 1)[0]
+    return [item["id"] for item in json.loads(shown)]
+
+
+class TestRemark:
+    """``mark-scope --remark``: the marks of an earlier run written over."""
+
+    async def test_remark_writes_over_the_marks_and_keeps_texts_and_address(
+        self, session_factory: async_sessionmaker[AsyncSession], world: dict[str, Any]
+    ) -> None:
+        first = _answering(_MODEL_ANSWER, _AUTHOR_ANSWER)
+        await _run(session_factory, _router(session_factory, first), world)
+        before = await _model_row(session_factory, world["model_task"])
+        again = _answering(_MODEL_REMARK, _AUTHOR_REMARK)
+
+        report = await _run(
+            session_factory, _router(session_factory, again), world, remark=True
+        )
+
+        assert [(r.list_id, r.outcome, r.place, r.work) for r in report.lists] == [
+            (world["model_list"], Outcome.MARKED, 1, 2),
+            (world["edit"], Outcome.MARKED, 1, 0),
+        ]
+        assert _asked(again, 0) == ["c1", "c2.p1", "c2.p2"]
+        assert _asked(again, 1) == ["c1"]
+        after = await _model_row(session_factory, world["model_task"])
+        assert after.id == before.id, "the address the verdicts point at"
+        assert after.criteria == _marked(_MODEL_LIST, _MODEL_REMARK)
+        assert (
+            after.form_version,
+            after.source_content_hash,
+            after.state,
+            after.input_fingerprint,
+        ) == (
+            before.form_version,
+            before.source_content_hash,
+            before.state,
+            before.input_fingerprint,
+        )
+        [edit] = await _edit_rows(session_factory, world["author_task"])
+        assert edit.id == world["edit"]
+        assert edit.criteria == _marked(_AUTHOR_EDIT, _AUTHOR_REMARK)
+        assert await _count(session_factory, world["tenant"]) == (4, 4)
+
+    async def test_without_remark_a_marked_item_is_not_touched(
+        self, session_factory: async_sessionmaker[AsyncSession], world: dict[str, Any]
+    ) -> None:
+        """The prod run's mark on ``c1`` stays; only the unmarked are asked."""
+        partly = _marked(_MODEL_LIST, {"c1": "place"})
+        async with session_factory() as session:
+            await session.execute(
+                update(TaskCriteriaList)
+                .where(TaskCriteriaList.id == world["model_list"])
+                .values(criteria=partly)
+            )
+            await session.commit()
+        provider = _answering({"c2.p1": "work", "c2.p2": "work"}, _AUTHOR_ANSWER)
+
+        await _run(session_factory, _router(session_factory, provider), world)
+
+        assert _asked(provider, 0) == ["c2.p1", "c2.p2"]
+        after = await _model_row(session_factory, world["model_task"])
+        assert after.criteria == _marked(
+            _MODEL_LIST, {"c1": "place", "c2.p1": "work", "c2.p2": "work"}
+        )
+
+    async def test_a_dry_remark_counts_and_prices_every_item_and_sends_nothing(
+        self, session_factory: async_sessionmaker[AsyncSession], world: dict[str, Any]
+    ) -> None:
+        first = _answering(_MODEL_ANSWER, _AUTHOR_ANSWER)
+        await _run(session_factory, _router(session_factory, first), world)
+        again = _answering()
+
+        report = await mark_scope(
+            session_factory,
+            _router(session_factory, again),
+            tenant_id=world["tenant"],
+            dry_run=True,
+            remark=True,
+            stage=load_ladder_config(_CONFIG).get_stage(STAGE_NAME),
+            registry=load_registry(_CONFIG / "external_services.yaml"),
+        )
+
+        again.complete.assert_not_awaited()
+        assert (report.found_lists, report.found_items, report.lists) == (2, 4, [])
+        assert report.estimate_usd is not None and report.estimate_usd > 0
+        assert await _count(session_factory, world["tenant"]) == (2, 2)
+
+    async def test_the_command_line_takes_remark(
+        self, session_factory: async_sessionmaker[AsyncSession], world: dict[str, Any]
+    ) -> None:
+        first = _answering(_MODEL_ANSWER, _AUTHOR_ANSWER)
+        await _run(session_factory, _router(session_factory, first), world)
+
+        def dry(*flags: str) -> tuple[str, int]:
+            args = criteria_admin.build_parser().parse_args(
+                ["mark-scope", "--tenant", world["tenant_name"], *flags, "--dry-run"]
+            )
+            return asyncio.run(criteria_admin.run(args))
+
+        plain, _ = await asyncio.to_thread(dry)
+        remark, code = await asyncio.to_thread(dry, "--remark")
+
+        assert "lists to mark: 0" in plain and "items to mark: 0" in plain
+        assert code == 0
+        assert "lists to mark: 2" in remark and "items to mark: 4" in remark
+        assert not any(text in remark for text in _TEXTS)
 
 
 class TestSelection:
@@ -777,8 +902,8 @@ class TestChangedMeanwhile:
             await next(changes)  # the author recomposes while the model answers
             return LLMResponse(
                 content=json.dumps(next(answers)),
-                provider="mistral",
-                model_id="mistral-small-latest",
+                provider="deepseek_thinking",
+                model_id="deepseek-v4-pro",
                 tokens_in=400,
                 tokens_out=30,
                 finish_reason=FinishReason.STOP,

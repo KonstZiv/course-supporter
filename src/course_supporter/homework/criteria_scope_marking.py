@@ -12,22 +12,31 @@ Interface:
     :func:`find_unmarked` — the live ready lists of the model
     (``task_criteria_lists``) and the live edits of the authors
     (``task_criteria_overrides``) in which an item that gets a verdict has no
-    mark, with the items to ask about.
+    mark, with the items to ask about; with ``remark``, every live list, with
+    all its judged items, marked or not.
     :func:`items_to_mark` — those items of one list, as the model is shown
     them: a criterion judged on its own with ``text`` and ``evidence``, a
     mandatory point with its ``text``.
     :func:`read_answer` — the model's answer, or :class:`AnswerRefusedError` with
     the reason: every item asked about marked, each value ``place`` or
     ``work``, no other key.
-    :func:`with_scopes` — the stored document with the marks added and
-    nothing else changed.
-    :func:`estimate_usd` — what a run would cost on the stage's first rung.
+    :func:`with_scopes` — the stored document with the marks set (added, or
+    replaced with ``remark``) and nothing else changed.
+    :func:`estimate_usd` — what a run would cost on the stage's first rung,
+    its output at the rung's ceiling.
     :func:`mark_scope` — the run: a report of every list, the dry run included.
 
 The rules:
     * Only the items without a mark are asked about and written: a mark the
       author set, or the composer wrote, is never replaced. A list whose every
       item is marked is not found again, so a second run calls nothing.
+    * Except with ``remark`` (the command's ``--remark``, addendum 3 of
+      2026-12-07): every item that gets a verdict is asked about again,
+      marked or not, and its mark is replaced by the answer — the way to
+      write over the marks of an earlier run. A mark carries no record of
+      who wrote it, so an author's own is replaced too. Everything else is
+      the same: the whole answer is checked, the write is conditional, the
+      dry run counts and prices what would be asked.
     * The answer is checked whole. One item missing, one key the list does
       not have, one value that is neither ``place`` nor ``work`` — the list is
       skipped whole, a log line says why, and nothing is written. There is no
@@ -46,8 +55,11 @@ The rules:
     * Nothing printed or logged carries a criterion's text.
 
 The rule for ``place`` and ``work`` is the composer's
-(``prompts/criteria_decomposition/v3.md``), repeated in the stage's prompt
-``prompts/criteria_scope_marking/v1.md``. No review reads the marks yet.
+(``prompts/criteria_decomposition/v4.md``), repeated in the stage's prompt
+``prompts/criteria_scope_marking/v2.md`` with the same block of examples. The
+safeguard reads the marks through a net
+(``criteria_verdicts.WHOLE_WORK_SIGNS``): a ``place`` on a text with a sign of
+the whole work is read as ``work``.
 """
 
 from __future__ import annotations
@@ -200,17 +212,20 @@ class AnswerRefusedError(Exception):
 # ── Pure parts ──────────────────────────────────────────────────────
 
 
-def items_to_mark(criteria: Sequence[Criterion]) -> tuple[dict[str, str], ...]:
+def items_to_mark(
+    criteria: Sequence[Criterion], *, remark: bool = False
+) -> tuple[dict[str, str], ...]:
     """The items of a list that get a verdict and have no mark, in list order.
 
     A criterion without mandatory points is judged on its own and is shown
     with ``text`` and ``evidence``; a criterion with points is not an item —
-    each of its points is, shown with its ``text``.
+    each of its points is, shown with its ``text``. With ``remark``, the
+    items that have a mark too.
     """
     items: list[dict[str, str]] = []
     for criterion in criteria:
         if not criterion.mandatory_points:
-            if criterion.scope is None:
+            if remark or criterion.scope is None:
                 items.append(
                     {
                         "id": criterion.id,
@@ -222,7 +237,7 @@ def items_to_mark(criteria: Sequence[Criterion]) -> tuple[dict[str, str], ...]:
         items.extend(
             {"id": point.id, "text": point.text}
             for point in criterion.mandatory_points
-            if point.scope is None
+            if remark or point.scope is None
         )
     return tuple(items)
 
@@ -259,12 +274,13 @@ def read_answer(content: str, expected: Sequence[str]) -> dict[str, ItemScope]:
 def with_scopes(
     document: Sequence[Mapping[str, Any]], scopes: Mapping[str, ItemScope]
 ) -> list[dict[str, Any]]:
-    """The stored document with ``scopes`` added — and nothing else changed.
+    """The stored document with ``scopes`` set — and nothing else changed.
 
     Each mark goes on the criterion or the point whose ``id`` it names, as a
-    ``scope`` key after the item's own keys; every other key, value and order
-    stays. The result is read back by the form, so a mark on a criterion with
-    points, or an unknown id, is refused here and never stored.
+    ``scope`` key after the item's own keys, or in place of the mark it had
+    (``remark``); every other key, value and order stays. The result is read
+    back by the form, so a mark on a criterion with points, or an unknown id,
+    is refused here and never stored.
 
     Raises:
         ValueError: A mark names an item the document does not have.
@@ -297,11 +313,15 @@ def estimate_usd(
     """What the run would cost if the stage's first rung answered every list.
 
     Input: each list's request rendered by the stage's own prompt and counted
-    by the router's estimator; output: :data:`OUTPUT_TOKENS_PER_ITEM` an item
-    and :data:`OUTPUT_TOKENS_PER_CALL` a call. ``None`` when the rung has no
-    price in the registry.
+    by the router's estimator. Output: the rung's output ceiling when it pins
+    one — the first rung reasons, and its reasoning is billed as output inside
+    that ceiling (``config/ladders_mentor.yaml``), so the labels alone would
+    price a fraction of the answer; otherwise :data:`OUTPUT_TOKENS_PER_ITEM`
+    an item and :data:`OUTPUT_TOKENS_PER_CALL` a call. ``None`` when the rung
+    has no price in the registry.
     """
-    model = registry.models.get(stage.ladder[0].model)
+    rung = stage.ladder[0]
+    model = registry.models.get(rung.model)
     if model is None:
         return None
     prompt = load_prompt(stage.prompt_ref)
@@ -309,8 +329,10 @@ def estimate_usd(
     for unmarked in lists:
         rendered = prompt.render(items=list(unmarked.items))
         tokens_in = estimate_tokens(rendered.user or "", rendered.system)
-        tokens_out = OUTPUT_TOKENS_PER_CALL + OUTPUT_TOKENS_PER_ITEM * len(
-            unmarked.items
+        tokens_out = (
+            rung.max_output_tokens
+            if rung.max_output_tokens is not None
+            else OUTPUT_TOKENS_PER_CALL + OUTPUT_TOKENS_PER_ITEM * len(unmarked.items)
         )
         cost = model.estimate_cost(tokens_in, tokens_out)
         if cost is None:
@@ -327,6 +349,7 @@ async def find_unmarked(
     *,
     tenant_id: uuid.UUID | None = None,
     limit: int | None = None,
+    remark: bool = False,
 ) -> list[UnmarkedList]:
     """The live lists with an item to mark, the model's first, oldest first.
 
@@ -339,6 +362,8 @@ async def find_unmarked(
         session: Reads only.
         tenant_id: Only the lists of this tenant's tasks.
         limit: At most this many lists.
+        remark: Every judged item is to mark, marked or not
+            (:func:`items_to_mark`).
     """
     found: list[UnmarkedList] = []
     for layer, model, ready in (
@@ -382,7 +407,7 @@ async def find_unmarked(
                     list_id=str(list_id),
                 )
                 continue
-            items = items_to_mark(criteria)
+            items = items_to_mark(criteria, remark=remark)
             if not items:
                 continue
             found.append(
@@ -411,6 +436,7 @@ async def mark_scope(
     tenant_id: uuid.UUID | None = None,
     limit: int | None = None,
     dry_run: bool,
+    remark: bool = False,
     stage: StageConfig | None = None,
     registry: ModelRegistryConfig | None = None,
 ) -> RunReport:
@@ -425,11 +451,15 @@ async def mark_scope(
         limit: At most this many lists.
         dry_run: Count the lists and items and estimate the price; call
             nothing, write nothing.
+        remark: Ask about the marked items too and replace their marks
+            (the module's rules).
         stage: The stage, for the estimate (a dry run only).
         registry: The model registry, for the estimate (a dry run only).
     """
     async with session_factory() as session:
-        found = await find_unmarked(session, tenant_id=tenant_id, limit=limit)
+        found = await find_unmarked(
+            session, tenant_id=tenant_id, limit=limit, remark=remark
+        )
     report = RunReport(
         dry_run=dry_run,
         found_lists=len(found),

@@ -15,7 +15,15 @@ Usage::
 On production ALWAYS first ``--dry-run`` (counts and the price only); the real
 run is a separate decision of the administrator:
 
-    mark-scope [--tenant <id|name>] [--limit N] [--dry-run]
+    mark-scope [--tenant <id|name>] [--limit N] [--remark] [--dry-run]
+
+Without ``--remark`` only the items without a mark are asked about and written,
+so a second run calls nothing. ``--remark`` asks about every item that gets a
+verdict again, marked or not, and replaces its mark (addendum 3, 2026-12-07:
+the marks of the first run on prod); the same conditional write, the same
+check of the whole answer. With ``--dry-run`` it counts and prices what it
+would ask. The price is the first rung's, its output at the rung's ceiling: a
+reasoning rung bills its reasoning as output.
 
 Every call writes its register row under a ``criteria_scope_marking`` job; no
 movement of the billing journal is written — the spend is the platform's. The
@@ -75,8 +83,8 @@ def render(report: RunReport) -> str:
                 "dry run: nothing sent, nothing written",
                 f"lists to mark: {report.found_lists}",
                 f"items to mark: {report.found_items}",
-                f"estimate (stage {STAGE_NAME}, first rung): "
-                f"{_usd(report.estimate_usd)}",
+                f"estimate (stage {STAGE_NAME}, first rung, output at its "
+                f"ceiling): {_usd(report.estimate_usd)}",
             )
         )
     lines = [f"lists found: {report.found_lists}  items: {report.found_items}"]
@@ -142,6 +150,7 @@ async def run_mark_scope(
             tenant_id=tenant_id,
             limit=args.limit,
             dry_run=True,
+            remark=args.remark,
             stage=ladder_config.get_stage(STAGE_NAME),
             registry=registry,
         )
@@ -158,6 +167,7 @@ async def run_mark_scope(
         tenant_id=tenant_id,
         limit=args.limit,
         dry_run=False,
+        remark=args.remark,
     )
 
 
@@ -191,6 +201,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--tenant", help="tenant id or name; all tenants when omitted")
     p.add_argument("--limit", type=_positive, help="at most this many lists")
+    p.add_argument(
+        "--remark",
+        action="store_true",
+        help="ask about the items that have a mark too, and replace their marks",
+    )
     p.add_argument(
         "--dry-run",
         action="store_true",

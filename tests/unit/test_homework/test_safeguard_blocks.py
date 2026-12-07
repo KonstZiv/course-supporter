@@ -532,6 +532,7 @@ class TestTheLogLine:
                 "reason": "block_changed",
                 "scope": "place",
                 "unscoped": False,
+                "place_read_as_work": False,
                 "origin_submission_id": str(_ORIGIN),
             },
             {
@@ -539,6 +540,7 @@ class TestTheLogLine:
                 "reason": "work_changed",
                 "scope": None,
                 "unscoped": True,
+                "place_read_as_work": False,
                 "origin_submission_id": str(_ORIGIN),
             },
             {
@@ -546,6 +548,7 @@ class TestTheLogLine:
                 "reason": "origin_unreadable",
                 "scope": "work",
                 "unscoped": False,
+                "place_read_as_work": False,
                 "origin_submission_id": str(_ORIGIN),
             },
         ]

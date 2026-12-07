@@ -10,7 +10,7 @@ keywords:
   - methodological material
   - processing states
   - upload errors
-last_updated: 2026-12-03
+last_updated: 2026-12-07
 ---
 
 # Materials
@@ -37,6 +37,8 @@ The platform processes a PDF as a presentation — page by page. Split a PDF lon
 Split a video or audio longer than 150 minutes into parts as well.
 
 Links to videos on other sites, apart from YouTube and Vimeo, the platform processes as an ordinary web page: it reads the text of the page, not the video itself. Upload such a video as a file.
+
+In the portal, a student sees a text in md format formatted, and the Mermaid diagrams in it — code blocks marked `mermaid` — drawn; if a diagram has an error, the text of the diagram is shown in its place.
 
 The app checks some of the limits before sending and tells you straight away if a file is too large or a video is too long.
 

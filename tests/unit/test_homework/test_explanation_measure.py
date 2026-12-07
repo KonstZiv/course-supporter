@@ -185,6 +185,24 @@ class TestTheRecord:
         assert with_rungs["input"]["hint_rungs"] == {"c2": 1, "c4": 3}
         assert measure.input_of(with_rungs).hint_rungs == {"c2": 1, "c4": 3}
 
+    def test_the_changes_of_the_work_are_kept_and_read_back(
+        self, record: dict[str, Any]
+    ) -> None:
+        """Task 13b, step 2: only when there are some — a record without them
+        reads as the empty list v6 is shown on a first attempt."""
+        shown = measure.input_of(record)
+        assert shown.work_changes == ()
+        assert "work_changes" not in measure.record_of(shown)["input"]
+        lines = ("removed: w.md :: Задача 3", "changed: w.md :: Задача 2")
+        with_changes = measure.record_of(
+            replace(shown, work_changes=lines),
+            submission_id=record["submission_id"],
+            provenance=record["provenance"],
+        )
+
+        assert with_changes["input"]["work_changes"] == list(lines)
+        assert measure.input_of(with_changes).work_changes == lines
+
     def test_a_prompt_before_task_12b_reads_no_rung(
         self, record: dict[str, Any]
     ) -> None:

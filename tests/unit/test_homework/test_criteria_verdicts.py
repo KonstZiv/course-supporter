@@ -20,10 +20,12 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 import pytest
+from tests._helpers.safeguard_origins import origin_of, unchanged_origins
 
 from course_supporter.criteria_kinds import (
     CriteriaLayer,
     RepeatReason,
+    SafeguardDecline,
     VerdictItemKind,
     VerdictValue,
     WeightCategory,
@@ -38,6 +40,7 @@ from course_supporter.homework.criteria_verdicts import (
     PassDecision,
     QuotePlace,
     RepeatItem,
+    SafeguardOrigin,
     SubmittedWork,
     WorkFile,
     is_passed,
@@ -164,9 +167,18 @@ def _settle(
     criteria: CriteriaInForce = _LIST,
     work: SubmittedWork = _WORK,
     earlier: dict[str, Any] | None = None,
+    origins: dict[str, SafeguardOrigin] | None = None,
 ) -> dict[str, VerdictRecord]:
+    """Settled rows by item id. Without ``origins``, each earlier row is its
+    own origin, of a work the same as ``work`` (``unchanged_origins``)."""
+    earlier = earlier or {}
     records = settle_verdicts(
-        criteria, answer, repeat, work=work, earlier=earlier or {}
+        criteria,
+        answer,
+        repeat,
+        work=work,
+        earlier=earlier,
+        origins=unchanged_origins(earlier, work) if origins is None else origins,
     )
     return {record.item_id: record for record in records}
 
@@ -1163,10 +1175,21 @@ class TestSafeguard:
         assert c2p1.safeguard_submission_id is None
 
     def test_an_earlier_quote_gone_from_the_work_keeps_nothing(self) -> None:
+        """The origin's work had the quote; this one changed it (task 13b:
+        the block changed, and the item without the mark is of the whole
+        work)."""
         earlier = {"c2.p1": _Earlier(quote=_ABSENT)}
-        c2p1 = _settle(self._NOW, earlier=earlier)["c2.p1"]
+        text = _SOLUTION.replace("return n\n", _ABSENT + "\n")
+        then = SubmittedWork([WorkFile("fibonacci.py", text, has_lines=True)])
+        assert then.find(_ABSENT) is not None
+        c2p1 = _settle(
+            self._NOW,
+            earlier=earlier,
+            origins={"c2.p1": origin_of(earlier["c2.p1"], then)},
+        )["c2.p1"]
         assert c2p1.verdict is NOT_MET
         assert c2p1.safeguard_submission_id is None
+        assert c2p1.safeguard_declined is SafeguardDecline.WORK_CHANGED
 
     def test_an_earlier_verdict_on_another_item_keeps_nothing(self) -> None:
         settled = _settle(self._NOW, earlier={"c3": _Earlier()})
@@ -1333,9 +1356,23 @@ class TestSameInputSameResult:
 
     def test_settling_twice_gives_the_same_rows(self) -> None:
         earlier = {"c2.p1": _Earlier()}
-        first = settle_verdicts(_LIST, _CASE_A, None, work=_WORK, earlier=earlier)
+        first = settle_verdicts(
+            _LIST,
+            _CASE_A,
+            None,
+            work=_WORK,
+            earlier=earlier,
+            origins=unchanged_origins(earlier, _WORK),
+        )
         work = SubmittedWork([WorkFile("fibonacci.py", _SOLUTION, True)])
-        second = settle_verdicts(_LIST, _CASE_A, None, work=work, earlier=earlier)
+        second = settle_verdicts(
+            _LIST,
+            _CASE_A,
+            None,
+            work=work,
+            earlier=earlier,
+            origins=unchanged_origins(earlier, work),
+        )
         assert first == second
         assert (
             score_percent(first),
@@ -1630,7 +1667,14 @@ class TestUnconfirmed:
         earlier = {"c1": _Earlier(quote="def fibonacci(n):")}
         first = _one(_met("c1", _SHORT))
         repeat = _answer(_not_met("c1", "The quote is too short."))
-        c1 = settle_verdicts(_ONE, first, repeat, work=_WORK, earlier=earlier)[0]
+        c1 = settle_verdicts(
+            _ONE,
+            first,
+            repeat,
+            work=_WORK,
+            earlier=earlier,
+            origins=unchanged_origins(earlier, _WORK),
+        )[0]
         assert (c1.verdict, c1.model_verdict, c1.quote) == (
             MET,
             MET,

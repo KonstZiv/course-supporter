@@ -8,7 +8,10 @@ calibrated prompt with marked blocks for the replies. Since task 13
 with the same blocks and the limit of examples of an answer to a reply; since
 2026-12-03 ``v5_with_replies.md``, a copy of ``v4_with_replies.md`` with the
 way ``rule`` of DD-SP-DS (``test_explanation_prompt_v5_with_replies.py``) and
-the rung of the hint of task 12b (``test_explanation_prompt_v5.py``). Since
+the rung of the hint of task 12b (``test_explanation_prompt_v5.py``); since
+task 13b, step 2 (2026-12-07) ``v6_with_replies.md``, a copy of
+``v5_with_replies.md`` with the rule "One cause, one remark" and the slot of
+the work's changed blocks (``test_explanation_prompt_v6.py``). Since
 task 13, K4 (2026-11-23) the evaluation's stage reads ``v2_with_replies.md``,
 a copy of ``v1_with_replies.md`` with the block of the earlier attempt, and
 every other text path's evaluation ``v2.md`` (``test_evaluation_prompt_v2.py``
@@ -61,7 +64,7 @@ from course_supporter.remark_kinds import CommentAuthor, CommentKind, CommentTop
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _EVALUATION = "prompts/criteria_evaluation/v1_with_replies.md"
-_EXPLANATION = "prompts/review_explanation/v5_with_replies.md"
+_EXPLANATION = "prompts/review_explanation/v6_with_replies.md"
 # The prompt the evaluation's stage with replies reads since task 13, K4.
 _EVALUATION_STAGE = "prompts/criteria_evaluation/v2_with_replies.md"
 
@@ -76,16 +79,20 @@ _EVALUATION_STAGE = "prompts/criteria_evaluation/v2_with_replies.md"
 # one file; v4_with_replies (d41ff085…) stays pinned as history in
 # test_calibrated_prompts_unchanged.py. Re-taken the same day, on purpose: the
 # rungs 2 and 3 sharpened after the paid measurement (before: ed665618…).
+# Moved on purpose to v6_with_replies by task 13b, step 2 (2026-12-07): one
+# cause, one remark; v5_with_replies (272f60ce…) stays pinned as history in
+# test_calibrated_prompts_unchanged.py.
 _NEW = {
     _EVALUATION: "5b90a8c0161c3c5806f75923489a768f818db368c51977a32070d5e2d3fe4865",
-    _EXPLANATION: "272f60cea00d594dd0291e1dccb641db72f66a3b950538ea46f4b1e285268456",
+    _EXPLANATION: "b11987aa43c9e9415d53d96ac86ac56794bc557f6ebe1c64de6af21ee868f763",
 }
 # sha256 of every prompt the other paths read, as on main before 12a K4; the
 # project's prompts as in project chain K8 (2026-11-22); the text types'
 # explanation moved on purpose from v3 to v4 by task 13 (2026-11-23), and
 # from v4 to v5 by task 12b (2026-12-03) — v5 re-taken the same day, its rungs
-# 2 and 3 sharpened (before: 075d9e87…) — and their evaluation from v1 to v2 by
-# task 13, K4 (2026-11-23).
+# 2 and 3 sharpened (before: 075d9e87…), and from v5 to v6 by task 13b, step 2
+# (2026-12-07; v5: eeacf41f…) — and their evaluation from v1 to v2 by task 13,
+# K4 (2026-11-23).
 _CALIBRATED = {
     "prompts/safety_check/v2.md": (
         "04d5a1d0ddb18b58506a963e1744640c8aaca95340f37c7d68372702822ac9b7"
@@ -96,8 +103,8 @@ _CALIBRATED = {
     "prompts/criteria_evaluation/v2.md": (
         "0abf6466df31c8d2ac3c6ef356d74bfbb845af72c12010f3935103e9c45e8242"
     ),
-    "prompts/review_explanation/v5.md": (
-        "eeacf41f8cbfea35fc66f80f454cf5a6b3f2202b3a7aabbd9c1ce6f997f02c58"
+    "prompts/review_explanation/v6.md": (
+        "39d129b8d6e2292a3fdcd066f5cf63b9c58e06d467e510efc7b5e0bfef45781a"
     ),
     "prompts/criteria_evaluation_project/v1.md": (
         "bcb9cdc0ebb8527d343ce4bd6b4e80427f1f2409f73c1e1ac5748d5032b6b9b7"
@@ -221,6 +228,7 @@ def _explanation_input(*, replies: bool) -> review_explainer.ExplanationInput:
         course_links={},
         replies=plan.view if replies else None,
         example_limits=example_limits(1),
+        work_changes=(),
     )
 
 
@@ -280,6 +288,7 @@ class TestTheNewPrompts:
             "result",
             "verdicts",
             "course_links",
+            "work_changes",
             "replies",
             "student_submission",
         }

@@ -12,6 +12,11 @@ the double, answering what a recorded model would.
 * A dry run calls nothing and writes nothing, not even a job.
 * A second run finds nothing and calls nothing.
 * An author's edit keeps its row — the address its verdicts point at.
+* ``write_scopes`` of both repositories writes over what the caller read and
+  nothing else: a document changed between the read and the write, a row
+  deleted, a model's list not ``ready`` — False, nothing written; a list
+  changed while its marks were asked for is skipped by the run as
+  ``changed_meanwhile`` (the gap the sum's run #184 found, 2026-12-07).
 
 Requires ``docker compose up -d``; run with ``--run-db``.
 """
@@ -23,13 +28,14 @@ import copy
 import json
 import uuid
 from collections.abc import AsyncGenerator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 from scripts import criteria_admin
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from course_supporter.criteria_kinds import CriteriaLayer
@@ -59,6 +65,12 @@ from course_supporter.storage.orm import (
     TaskCriteriaList,
     TaskCriteriaOverride,
     Tenant,
+)
+from course_supporter.storage.task_criteria_list_repository import (
+    TaskCriteriaListRepository,
+)
+from course_supporter.storage.task_criteria_override_repository import (
+    TaskCriteriaOverrideRepository,
 )
 from tests._helpers.course_node_factory import make_root_course_node
 
@@ -601,3 +613,204 @@ class TestFailures:
         assert (job.status, job.error_message) == ("failed", "RuntimeError")
         row = await _model_row(session_factory, world["model_task"])
         assert row.criteria == _MODEL_LIST
+
+
+# ── write_scopes: the write over what was read (task 13b, step 1) ──
+
+# A document the row holds by the time the marks come: one text recomposed.
+_CHANGED_MODEL_LIST: list[dict[str, Any]] = [
+    {**_MODEL_LIST[0], "text": "Функція рекурсивна, без циклів"},
+    _MODEL_LIST[1],
+]
+_CHANGED_EDIT: list[dict[str, Any]] = [
+    {**_AUTHOR_EDIT[0], "text": "Рівно чотири тести"}
+]
+
+
+async def _set_list(
+    session_factory: async_sessionmaker[AsyncSession],
+    list_id: uuid.UUID,
+    **values: Any,
+) -> None:
+    """Change the model's list row behind the caller's back."""
+    async with session_factory() as session:
+        await session.execute(
+            update(TaskCriteriaList)
+            .where(TaskCriteriaList.id == list_id)
+            .values(**values)
+        )
+        await session.commit()
+
+
+async def _set_edit(
+    session_factory: async_sessionmaker[AsyncSession],
+    edit_id: uuid.UUID,
+    **values: Any,
+) -> None:
+    """Change the author's edit row behind the caller's back."""
+    async with session_factory() as session:
+        await session.execute(
+            update(TaskCriteriaOverride)
+            .where(TaskCriteriaOverride.id == edit_id)
+            .values(**values)
+        )
+        await session.commit()
+
+
+async def _write_list(
+    session_factory: async_sessionmaker[AsyncSession], list_id: uuid.UUID
+) -> bool:
+    """The run's write: over ``_MODEL_LIST`` as read, with the marks."""
+    async with session_factory() as session:
+        written = await TaskCriteriaListRepository(session).write_scopes(
+            list_id, seen=_MODEL_LIST, marked=_marked(_MODEL_LIST, _MODEL_ANSWER)
+        )
+        await session.commit()
+    return written
+
+
+async def _write_edit(
+    session_factory: async_sessionmaker[AsyncSession], edit_id: uuid.UUID
+) -> bool:
+    """The run's write: over ``_AUTHOR_EDIT`` as read, with the marks."""
+    async with session_factory() as session:
+        written = await TaskCriteriaOverrideRepository(session).write_scopes(
+            edit_id, seen=_AUTHOR_EDIT, marked=_marked(_AUTHOR_EDIT, _AUTHOR_ANSWER)
+        )
+        await session.commit()
+    return written
+
+
+class TestWriteScopesOfTheModelsList:
+    """``TaskCriteriaListRepository.write_scopes``: live, ready, and holding
+    the document read — each condition alone refuses the write."""
+
+    async def test_it_writes_over_the_document_read(
+        self, session_factory: async_sessionmaker[AsyncSession], world: dict[str, Any]
+    ) -> None:
+        assert await _write_list(session_factory, world["model_list"]) is True
+        row = await _model_row(session_factory, world["model_task"])
+        assert row.criteria == _marked(_MODEL_LIST, _MODEL_ANSWER)
+
+    async def test_a_list_changed_between_the_read_and_the_write_is_left_alone(
+        self, session_factory: async_sessionmaker[AsyncSession], world: dict[str, Any]
+    ) -> None:
+        await _set_list(
+            session_factory, world["model_list"], criteria=_CHANGED_MODEL_LIST
+        )
+
+        assert await _write_list(session_factory, world["model_list"]) is False
+        row = await _model_row(session_factory, world["model_task"])
+        assert row.criteria == _CHANGED_MODEL_LIST, "nothing is written"
+
+    async def test_a_deleted_list_is_left_alone(
+        self, session_factory: async_sessionmaker[AsyncSession], world: dict[str, Any]
+    ) -> None:
+        await _set_list(
+            session_factory, world["model_list"], deleted_at=datetime.now(UTC)
+        )
+
+        assert await _write_list(session_factory, world["model_list"]) is False
+        row = await _model_row(session_factory, world["model_task"])
+        assert row.criteria == _MODEL_LIST, "nothing is written"
+
+    async def test_a_list_not_ready_is_left_alone(
+        self, session_factory: async_sessionmaker[AsyncSession], world: dict[str, Any]
+    ) -> None:
+        await _set_list(
+            session_factory, world["model_list"], state=CriteriaListState.PENDING.value
+        )
+
+        assert await _write_list(session_factory, world["model_list"]) is False
+        row = await _model_row(session_factory, world["model_task"])
+        assert row.criteria == _MODEL_LIST, "nothing is written"
+
+
+class TestWriteScopesOfAnEdit:
+    """``TaskCriteriaOverrideRepository.write_scopes``: live and holding the
+    document read — each condition alone refuses the write."""
+
+    async def test_it_writes_over_the_document_read(
+        self, session_factory: async_sessionmaker[AsyncSession], world: dict[str, Any]
+    ) -> None:
+        assert await _write_edit(session_factory, world["edit"]) is True
+        [row] = await _edit_rows(session_factory, world["author_task"])
+        assert row.criteria == _marked(_AUTHOR_EDIT, _AUTHOR_ANSWER)
+
+    async def test_an_edit_changed_between_the_read_and_the_write_is_left_alone(
+        self, session_factory: async_sessionmaker[AsyncSession], world: dict[str, Any]
+    ) -> None:
+        await _set_edit(session_factory, world["edit"], criteria=_CHANGED_EDIT)
+
+        assert await _write_edit(session_factory, world["edit"]) is False
+        [row] = await _edit_rows(session_factory, world["author_task"])
+        assert row.criteria == _CHANGED_EDIT, "nothing is written"
+
+    async def test_a_deleted_edit_is_left_alone(
+        self, session_factory: async_sessionmaker[AsyncSession], world: dict[str, Any]
+    ) -> None:
+        await _set_edit(session_factory, world["edit"], deleted_at=datetime.now(UTC))
+
+        assert await _write_edit(session_factory, world["edit"]) is False
+        [row] = await _edit_rows(session_factory, world["author_task"])
+        assert row.criteria == _AUTHOR_EDIT, "nothing is written"
+
+
+class TestChangedMeanwhile:
+    """The run: a list changed while its marks were asked for is skipped,
+    with its reason, and nothing is written into it."""
+
+    async def test_lists_changed_during_their_requests_are_skipped(
+        self, session_factory: async_sessionmaker[AsyncSession], world: dict[str, Any]
+    ) -> None:
+        answers = iter((_MODEL_ANSWER, _AUTHOR_ANSWER))
+        changes = iter(
+            (
+                _set_list(
+                    session_factory, world["model_list"], criteria=_CHANGED_MODEL_LIST
+                ),
+                _set_edit(session_factory, world["edit"], criteria=_CHANGED_EDIT),
+            )
+        )
+
+        async def changed_then_answered(_request: LLMRequest) -> LLMResponse:
+            await next(changes)  # the author recomposes while the model answers
+            return LLMResponse(
+                content=json.dumps(next(answers)),
+                provider="mistral",
+                model_id="mistral-small-latest",
+                tokens_in=400,
+                tokens_out=30,
+                finish_reason=FinishReason.STOP,
+            )
+
+        provider = _answering()
+        provider.complete = AsyncMock(side_effect=changed_then_answered)
+
+        report = await _run(session_factory, _router(session_factory, provider), world)
+
+        assert [(r.list_id, r.outcome, r.reason) for r in report.lists] == [
+            (
+                world["model_list"],
+                Outcome.CHANGED_MEANWHILE,
+                "the list changed while its marks were asked for",
+            ),
+            (
+                world["edit"],
+                Outcome.CHANGED_MEANWHILE,
+                "the list changed while its marks were asked for",
+            ),
+        ]
+        assert Outcome.CHANGED_MEANWHILE.value == "changed_meanwhile"
+        assert all(r.call_id is not None for r in report.lists)
+        row = await _model_row(session_factory, world["model_task"])
+        assert row.criteria == _CHANGED_MODEL_LIST, "nothing is written"
+        [edit] = await _edit_rows(session_factory, world["author_task"])
+        assert edit.criteria == _CHANGED_EDIT, "nothing is written"
+        async with session_factory() as session:
+            statuses = (
+                await session.scalars(
+                    select(Job.status).where(Job.tenant_id == world["tenant"])
+                )
+            ).all()
+        assert sorted(statuses) == ["failed", "failed"]

@@ -30,7 +30,9 @@ Steps:
        more, alone, each with its reason, of the rung that answered
        (``PRE-FLIGHT.md`` 9.5 (a); widened 2026-10-02).
     4. The verdicts are settled — the resubmission safeguard reads the latest
-       earlier verdicts of the same list — and written, each with its
+       earlier verdicts of the same list and, for the items it may keep, the
+       origin of each and that submission's work (task 13b; "The safeguard's
+       origin" below) — and written, each with its
        remark's state since the student's earlier attempt (task 12a) and, on
        the text types' two stages, each criterion with its hint's rung (task
        12b; "The hint's rung" below). On a
@@ -53,6 +55,21 @@ The earlier attempt (task 13, K4):
     request about some items is what it was. No earlier attempt, or nothing
     of it left to show — the request is a first attempt's. A project's stage
     and a test are shown nothing.
+
+The safeguard's origin (task 13b, step 2):
+    Before the verdicts are settled, for each item whose latest earlier
+    verdict on this list was "met" and whose settled word is no "met" that
+    stands, the stage reads its origin — the latest earlier submission where
+    the model itself said "met" on it
+    (``SubmissionVerdictRepository.origin_verdicts``) — and that submission's
+    work, once per submission, by ``context.earlier_work``: the source the
+    earlier attempt's work is read with
+    (:class:`~course_supporter.homework.earlier_review.DoorsEarlierWork`).
+    ``settle_verdicts`` gets them cut into blocks and stays pure. A work that
+    cannot be read is logged (``criteria_evaluation_origin_unreadable``, the
+    kind of the error alone) and keeps nothing; a project's stage reads no
+    origin's work (see ``_safeguard_origins``). Every earlier "met" not kept
+    is logged with its reason (``criteria_evaluation_safeguard_declined``).
 
 The hint's rung (task 12b):
     On the two stages of the text types alone — ``criteria_evaluation`` and
@@ -149,9 +166,12 @@ from course_supporter.homework.criteria_list_service import (
 )
 from course_supporter.homework.criteria_verdicts import (
     EvaluationAnswer,
+    SafeguardOrigin,
     SubmittedWork,
+    item_scopes,
     items_to_ask_again,
     judged_items,
+    safeguard_candidates,
     settle_verdicts,
     with_hint_rungs,
     with_remark_states,
@@ -181,10 +201,15 @@ from course_supporter.homework.reply_source import default_reply_source
 from course_supporter.homework.student_replies import replies_for_evaluation
 from course_supporter.homework.task_context import load_task_context
 from course_supporter.homework.text_budget import project_path_budget_chars
+from course_supporter.homework.work_blocks import WorkBlocks
 from course_supporter.language import display_name
 from course_supporter.remark_kinds import RemarkState
 from course_supporter.storage.homework_repository import HomeworkRepository
-from course_supporter.storage.orm import AuthoredDocument, CourseNode
+from course_supporter.storage.orm import (
+    AuthoredDocument,
+    CourseNode,
+    HomeworkSubmission,
+)
 from course_supporter.storage.submission_verdict_repository import (
     EarlierAttempt,
     SubmissionVerdictRepository,
@@ -192,17 +217,19 @@ from course_supporter.storage.submission_verdict_repository import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from course_supporter.homework.earlier_review import AttemptMemory
+    from course_supporter.homework.earlier_review import (
+        AttemptMemory,
+        EarlierWorkSource,
+    )
     from course_supporter.homework.path_stages import StageContext
     from course_supporter.homework.remark_comments import CommentRecord
     from course_supporter.homework.reply_source import ReplySource
     from course_supporter.homework.student_replies import EvaluationReply
     from course_supporter.llm.stage_router import StageExecution
-    from course_supporter.storage.orm import HomeworkSubmission
 
 logger = structlog.get_logger(__name__)
 
@@ -333,12 +360,21 @@ async def evaluate_criteria(
         criteria_layer=listed.layer,
         criteria_source_id=listed.source_id,
     )
+    origins = await _safeguard_origins(
+        context,
+        verdicts,
+        listed,
+        safeguard_candidates(listed, first.answer, repeat, work=work, earlier=earlier),
+        project=project,
+        log=log,
+    )
     records = settle_verdicts(
         listed,
         first.answer,
         repeat,
         work=work,
         earlier=earlier,
+        origins=origins,
         place_unmet=project,
         first_call_id=first.call_id,
         repeat_call_id=again.call_id if again is not None else None,
@@ -359,8 +395,87 @@ async def evaluate_criteria(
     )
     if store is not None and (to_repeat or store.found):
         await store.forget()
-    _log_settled(log, records, first)
+    _log_settled(log, records, first, listed=listed, origins=origins)
     return StageOutcome.ok()
+
+
+async def _safeguard_origins(
+    context: StageContext,
+    verdicts: SubmissionVerdictRepository,
+    listed: CriteriaInForce,
+    wanted: frozenset[str],
+    *,
+    project: bool,
+    log: Any,
+) -> dict[str, SafeguardOrigin]:
+    """Each item's origin and its work, for the safeguard (task 13b).
+
+    Read only for the items the safeguard will be asked about
+    (``safeguard_candidates``) — a "met" of theirs on the same list before,
+    and no "met" of the model's that stands now — and each origin's work once,
+    by the source the earlier attempt's work is read with
+    (``context.earlier_work``, ``earlier_review.DoorsEarlierWork``), before
+    ``settle_verdicts``, which stays pure. A project's stage reads none: that
+    source reads an archive as a text task's file, not as the project door
+    reads it against its base, so its blocks would not be the ones its rows
+    name — the work is unreadable, and nothing is kept
+    (``origin_unreadable``).
+    """
+    if not wanted:
+        return {}
+    submission = context.submission
+    rows = await verdicts.origin_verdicts(
+        tenant_id=submission.tenant_id,
+        submission_id=submission.id,
+        criteria_layer=listed.layer,
+        criteria_source_id=listed.source_id,
+        item_ids=wanted,
+    )
+    source = None if project else context.earlier_work
+    works: dict[uuid.UUID, WorkBlocks | None] = {}
+    for row in rows.values():
+        if row.submission_id not in works:
+            works[row.submission_id] = await _origin_work(
+                context, row.submission_id, source, log=log
+            )
+    return {
+        item_id: SafeguardOrigin(verdict=row, work=works[row.submission_id])
+        for item_id, row in rows.items()
+    }
+
+
+async def _origin_work(
+    context: StageContext,
+    origin_id: uuid.UUID,
+    source: EarlierWorkSource | None,
+    *,
+    log: Any,
+) -> WorkBlocks | None:
+    """The origin's work cut into blocks; ``None`` when it cannot be read.
+
+    One log line when it cannot, with the kind of the error — never its
+    message, which may quote the work — as the memory of the evaluation does.
+    """
+    origin = await context.session.get(HomeworkSubmission, origin_id)
+    if source is None or origin is None:
+        log.warning(
+            "criteria_evaluation_origin_unreadable",
+            origin_submission_id=str(origin_id),
+            error="no_source" if source is None else "no_submission",
+        )
+        return None
+    try:
+        reading = await source.read(context.session, origin)
+    except Exception as exc:
+        category = getattr(getattr(exc, "category", None), "value", None)
+        log.warning(
+            "criteria_evaluation_origin_unreadable",
+            origin_submission_id=str(origin_id),
+            error=type(exc).__name__,
+            category=category if isinstance(category, str) else None,
+        )
+        return None
+    return WorkBlocks(reading.files)
 
 
 async def _with_hint_rungs(
@@ -707,20 +822,45 @@ async def course_language(
     return display_name(code) if code else None
 
 
-def _log_settled(log: Any, records: Sequence[VerdictRecord], first: Evaluated) -> None:
+def _log_settled(
+    log: Any,
+    records: Sequence[VerdictRecord],
+    first: Evaluated,
+    *,
+    listed: CriteriaInForce,
+    origins: Mapping[str, SafeguardOrigin],
+) -> None:
     """One event per flag a verdict row carries, then the summary.
 
     The safeguard's every firing is logged (decision 7): it is the one rule
     that can hide a real decline, and the log is where that shows. So is every
-    quote that did not stand after the repeat, and every item that fell for a
-    quote of the project's base — the flags for the author.
+    earlier "met" it did not keep, with the reason (task 13b): ``no_origin``,
+    ``origin_unreadable``, ``block_changed``, ``work_changed`` — and whether
+    the item had no ``scope`` mark, read as the whole work. So is every quote
+    that did not stand after the repeat, and every item that fell for a quote
+    of the project's base — the flags for the author.
     """
+    scopes = item_scopes(listed.criteria)
     for record in records:
+        if record.safeguard_declined is not None:
+            origin = origins.get(record.item_id)
+            scope = scopes.get(record.item_id)
+            log.info(
+                "criteria_evaluation_safeguard_declined",
+                item_id=record.item_id,
+                reason=record.safeguard_declined.value,
+                scope=None if scope is None else scope.value,
+                unscoped=scope is None,
+                origin_submission_id=(
+                    None if origin is None else str(origin.verdict.submission_id)
+                ),
+            )
         if record.quote_not_found:
             log.info("criteria_evaluation_quote_not_found", item_id=record.item_id)
         if record.quote_from_base:
             log.info("criteria_evaluation_quote_from_base", item_id=record.item_id)
         if record.safeguard_submission_id is not None:
+            scope = scopes.get(record.item_id)
             log.info(
                 "criteria_evaluation_safeguard_kept",
                 item_id=record.item_id,
@@ -728,6 +868,7 @@ def _log_settled(log: Any, records: Sequence[VerdictRecord], first: Evaluated) -
                     record.model_verdict.value if record.model_verdict else None
                 ),
                 earlier_submission_id=str(record.safeguard_submission_id),
+                scope=None if scope is None else scope.value,
             )
     log.info(
         "criteria_evaluation_settled",

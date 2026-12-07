@@ -63,7 +63,10 @@ review:
   # калібрування етап 2, 2026-11-07: max спостережене 6780 × 1,25, READING-2026-11-07.md
   # найгірший випадок — <course_links> для всіх незарахованих критеріїв ≈ 16 861 токен понад підказку (≈ 39 590 разом);
   # у спостережених даних такого випадку не було, калібрування його не покриває.
-  review_explanation: {prompt_tokens: 10399, output_tokens: 8475, calls: 1, calibrated: true}
+  # prompts/review_explanation/v6.md 15693 chars - prompts/review_explanation/v5.md 13736 = 1957 chars = 560 tokens: 10399 + 560
+  # (recounted for the stage's prompt v6 on 2026-12-07, task 13b, step 2 — the rule "One cause, one remark" and the slot of the
+  # work's changed blocks, at most 20 lines, not counted; the calibrated 10399 above stays the measured part)
+  review_explanation: {prompt_tokens: 10959, output_tokens: 8475, calls: 1, calibrated: true}
 
   # The topic question of the reply screen (task 12a, K3): on no path, so no
   # estimate or reserve prices it — the screen's calls are not reported to the
@@ -107,10 +110,10 @@ review:
   # live measurement gives their size.
   # prompts/criteria_evaluation/v1_with_replies.md 5975 chars - prompts/criteria_evaluation/v1.md 4446 = 1529 chars = 437 tokens: 4870 + 437
   criteria_evaluation_with_replies: {prompt_tokens: 5307, output_tokens: 8548, calls: 2, calibrated: false}
-  # prompts/review_explanation/v5_with_replies.md 19433 chars - prompts/review_explanation/v5.md 13736 = 5697 chars = 1628 tokens: 10399 + 1628
-  # (recounted for the stage's prompts v5 on 2026-12-03 — task 12b's rungs and DD-SP-DS's rule; v3's pair gave 4133 chars = 1181 tokens: 11580;
-  # the rungs sharpened the same day in both files alike, so the difference stayed)
-  review_explanation_with_replies: {prompt_tokens: 12027, output_tokens: 8475, calls: 1, calibrated: false}
+  # prompts/review_explanation/v6_with_replies.md 21390 chars - prompts/review_explanation/v6.md 15693 = 5697 chars = 1628 tokens: 10959 + 1628
+  # (recounted for the stage's prompts v6 on 2026-12-07, task 13b, step 2 — the same two marked blocks in both files, so the difference
+  # stayed and the line moves with its twin; v5's pair gave 19433 - 13736 = 5697 chars = 1628 tokens: 10399 + 1628 = 12027)
+  review_explanation_with_replies: {prompt_tokens: 12587, output_tokens: 8475, calls: 1, calibrated: false}
 
 # ── Task preparation: input = the task document + prompt_tokens ──
 task_preparation:

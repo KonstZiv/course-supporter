@@ -51,7 +51,8 @@ from course_supporter.homework.course_links import (
     LinkCandidate,
 )
 from course_supporter.homework.criteria_form import Criterion, criteria_to_document
-from course_supporter.homework.criteria_verdicts import with_remark_states
+from course_supporter.homework.criteria_verdicts import WorkFile, with_remark_states
+from course_supporter.homework.doors import DoorReading
 from course_supporter.homework.explanation_input_rebuild import (
     rebuild_input,
     verify_against_register,
@@ -1024,13 +1025,21 @@ def _v3_router(
     )
 
 
-class TestTheStageSendsPromptV5:
-    """Prompt v5 (task 12b), through the real router: the request is v5's,
-    rendered from the input the stage builds. On rows without a rung its user
-    message is v4's — v3's with the limit of examples alone on a first attempt
-    (task 13) — and its system message is another."""
+_EMPTY_CHANGES_SLOT = (
+    "### The blocks of the work changed since the previous attempt "
+    "(untrusted — names from the work)\n"
+    "<work_changes>\n[]\n</work_changes>\n\n"
+)
 
-    async def test_v5s_request_goes_on_the_wire(
+
+class TestTheStageSendsPromptV6:
+    """Prompt v6 (task 13b, step 2), through the real router: the request is
+    v6's, rendered from the input the stage builds. On a first attempt its
+    user message is v5's with the empty list of the work's changed blocks; on
+    rows without a rung v5's is v4's — v3's with the limit of examples alone
+    (task 13) — and each system message is another."""
+
+    async def test_v6s_request_goes_on_the_wire(
         self,
         db_session: AsyncSession,
         submission: HomeworkSubmission,
@@ -1060,14 +1069,19 @@ class TestTheStageSendsPromptV5:
         v3 = load_prompt("prompts/review_explanation/v3.md", base_path=_REPO_ROOT)
         v4 = load_prompt("prompts/review_explanation/v4.md", base_path=_REPO_ROOT)
         v5 = load_prompt("prompts/review_explanation/v5.md", base_path=_REPO_ROOT)
-        assert request.system_prompt == v5.render(**context).system
-        assert request.prompt == v5.render(**context).user
-        assert request.system_prompt != v4.render(**context).system
-        assert request.prompt == v4.render(**context).user
+        v6 = load_prompt("prompts/review_explanation/v6.md", base_path=_REPO_ROOT)
+        assert context["work_changes"] == []
+        assert request.system_prompt == v6.render(**context).system
+        assert request.prompt == v6.render(**context).user
+        assert request.system_prompt != v5.render(**context).system
+        assert request.prompt.count(_EMPTY_CHANGES_SLOT) == 1
+        v5_user = request.prompt.replace(_EMPTY_CHANGES_SLOT, "")
+        assert v5_user == v5.render(**context).user
+        assert v5_user == v4.render(**context).user
         v3_user = v3.render(**before).user
         assert v3_user is not None
         assert request.system_prompt != v3.render(**before).system
-        assert request.prompt == v3_user.replace(
+        assert v5_user == v3_user.replace(
             '{"passed": false, "score": 60}',
             '{"example_limit": 1, "passed": false, "score": 60}',
         )
@@ -1121,7 +1135,7 @@ class TestTheRungOfTheHint:
         doc: AuthoredDocument,
     ) -> None:
         """A list of one criterion allows no example (1 // 2 = 0); its
-        criterion on rung 3 still may have one, and v5 says so."""
+        criterion on rung 3 still may have one, and v6 — v5's ladder — says so."""
         source_id = await _authors_list(db_session, doc, (_CRITERIA[1],))
         await SubmissionVerdictRepository(db_session).replace_for_submission(
             tenant_id=submission.tenant_id,
@@ -1143,10 +1157,10 @@ class TestTheRungOfTheHint:
             language="ukr",
             text_type=True,
         )
-        v5 = load_prompt(
-            "prompts/review_explanation/v5.md", base_path=_REPO_ROOT
+        v6 = load_prompt(
+            "prompts/review_explanation/v6.md", base_path=_REPO_ROOT
         ).render(**review_explainer.render_context(shown))
-        assert (request.system_prompt, request.prompt) == (v5.system, v5.user)
+        assert (request.system_prompt, request.prompt) == (v6.system, v6.user)
         assert '"example_limit": 0' in request.prompt
         assert '"hint_rung": 3, "id": "c2"' in request.prompt
         assert request.system_prompt is not None
@@ -1307,6 +1321,152 @@ class TestTheRemarkMadeBefore:
         assert "previous_remark" not in json.dumps(request["render"]["criteria"])
 
 
+class _EarlierWorks:
+    """The earlier works as the doors would read them, by submission id
+    (``earlier_review.EarlierWorkSource``); one missing raises, as a read
+    that fails does."""
+
+    def __init__(self, works: dict[uuid.UUID, tuple[WorkFile, ...]]) -> None:
+        self._works = works
+
+    async def read(
+        self, session: AsyncSession, submission: HomeworkSubmission
+    ) -> DoorReading:
+        del session
+        files = self._works[submission.id]
+        return DoorReading(text="", files=files)
+
+
+_FIRST_WORK = (
+    WorkFile(
+        "solution.md",
+        "## Задача 1\nx = 1\n## Задача 2\ny = 2\n## Задача 3\nz = 3\n",
+        True,
+    ),
+)
+_SECOND_WORK = (
+    WorkFile("solution.md", "## Задача 1\nx = 1\n## Задача 2\ny = 20\n", True),
+)
+
+
+class TestTheChangesOfTheWork:
+    """Task 13b, step 2: the request shows the blocks of the work removed,
+    added or changed since the previous attempt — their names alone, read
+    from the earlier attempt's work; empty with nothing to compare."""
+
+    async def _second(
+        self,
+        session: AsyncSession,
+        first: HomeworkSubmission,
+        doc: AuthoredDocument,
+        *,
+        earlier_work: _EarlierWorks | None,
+    ) -> dict[str, Any]:
+        """The first attempt delivered; the second explained with its work;
+        the second's request returned."""
+        source_id = await _authors_list(session, doc)
+        await _verdicts(session, first, layer=CriteriaLayer.AUTHOR, source_id=source_id)
+        second = await HomeworkRepository(session).create(
+            tenant_id=first.tenant_id,
+            student_id=first.student_id,
+            course_node_id=first.course_node_id,
+            node_id=first.node_id,
+            authored_document_id=doc.id,
+            file_url="s3://bucket/solution.md",
+            file_type="text/markdown",
+            original_filename="solution.md",
+        )
+        first.status = "delivered"
+        first.task_version = second.task_version = "v1"
+        first.created_at = datetime.now(UTC) - timedelta(hours=1)
+        await session.flush()
+        await _verdicts(
+            session, second, layer=CriteriaLayer.AUTHOR, source_id=source_id
+        )
+        router = _Router(_answer())
+        context = dataclasses.replace(
+            _context(session, router, second),
+            path_key=PathKey(
+                AssignmentType.TASK, SubmissionState.REPEAT_WITHOUT_REPLIES
+            ),
+            work=_SECOND_WORK,
+            earlier_work=earlier_work,
+        )
+        assert await explain_verdicts(context, execution=_execution(context)) == (
+            StageOutcome.ok()
+        )
+        (request,) = router.requests
+        return request["render"]
+
+    async def test_the_changes_since_the_previous_attempt_reach_the_request(
+        self,
+        db_session: AsyncSession,
+        submission: HomeworkSubmission,
+        doc: AuthoredDocument,
+    ) -> None:
+        render = await self._second(
+            db_session,
+            submission,
+            doc,
+            earlier_work=_EarlierWorks({submission.id: _FIRST_WORK}),
+        )
+
+        assert render["work_changes"] == [
+            "removed: solution.md :: Задача 3",
+            "changed: solution.md :: Задача 2",
+        ]
+
+    async def test_an_earlier_work_not_read_shows_an_empty_list(
+        self,
+        db_session: AsyncSession,
+        submission: HomeworkSubmission,
+        doc: AuthoredDocument,
+    ) -> None:
+        with capture_logs() as logs:
+            render = await self._second(
+                db_session, submission, doc, earlier_work=_EarlierWorks({})
+            )
+
+        assert render["work_changes"] == []
+        [warning] = [
+            e for e in logs if e["event"] == "work_changes_earlier_work_unavailable"
+        ]
+        assert warning["earlier_submission_id"] == str(submission.id)
+
+    async def test_without_a_source_the_list_is_empty(
+        self,
+        db_session: AsyncSession,
+        submission: HomeworkSubmission,
+        doc: AuthoredDocument,
+    ) -> None:
+        render = await self._second(db_session, submission, doc, earlier_work=None)
+        assert render["work_changes"] == []
+
+    async def test_a_first_attempt_shows_an_empty_list(
+        self,
+        db_session: AsyncSession,
+        submission: HomeworkSubmission,
+        doc: AuthoredDocument,
+    ) -> None:
+        source_id = await _authors_list(db_session, doc)
+        await _verdicts(
+            db_session, submission, layer=CriteriaLayer.AUTHOR, source_id=source_id
+        )
+        router = _Router(_answer())
+        context = dataclasses.replace(
+            _context(db_session, router, submission),
+            work=_SECOND_WORK,
+            earlier_work=_EarlierWorks({}),
+        )
+
+        assert await explain_verdicts(context, execution=_execution(context)) == (
+            StageOutcome.ok()
+        )
+
+        (request,) = router.requests
+        assert request["render"]["work_changes"] == []
+
+
 class TestTheInputIsRebuiltFromWhatTheStageLeft:
     """The recorder of the live measurement (``scripts/record_explanation_input.py``):
     the stage's input rebuilt from the rows, the stored file read again — and
@@ -1385,7 +1545,7 @@ class TestTheInputIsRebuiltFromWhatTheStageLeft:
         )
 
         assert verification["matched"] is True
-        assert verification["prompts"]["prompts/review_explanation/v5.md"]["rows"] == 1
+        assert verification["prompts"]["prompts/review_explanation/v6.md"]["rows"] == 1
         assert review_explainer.render_context(rebuilt.shown) == sent
         assert rebuilt.stored_explanation is not None
         assert rebuilt.task_type == "task"

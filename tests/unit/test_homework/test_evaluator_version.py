@@ -330,6 +330,12 @@ class TestShippedFile:
         score and gets no remark — the verdict rules, shared, went 11 -> 12,
         so the project's version ``ev1:035d4e8fb7fe6854`` ->
         ``ev1:523bf33c6ff37d36``; its prompts did not move.
+        Moved on purpose by task 13b, step 2 (2026-12-07), rules 12 -> 13: the
+        resubmission safeguard keeps an earlier "met" only from its origin
+        and only while the blocks of the work the item depends on have not
+        changed — the verdict rules, shared, went 12 -> 13, so the project's
+        version ``ev1:523bf33c6ff37d36`` -> ``ev1:7ba49cf6a1fc3d42``; its
+        prompts did not move.
         """
         shipped = load_path_config(_REPO_ROOT / "config" / "submission_paths.yaml")
         before = shipped_with_todays_mentor_for(AssignmentType.PROJECT)
@@ -338,10 +344,10 @@ class TestShippedFile:
             return evaluator_version(task_type, config, prompt_base_path=_REPO_ROOT)
 
         assert version(AssignmentType.PROJECT, before) is None
-        assert version(AssignmentType.PROJECT, shipped) == "ev1:523bf33c6ff37d36"
+        assert version(AssignmentType.PROJECT, shipped) == "ev1:7ba49cf6a1fc3d42"
         for text_type in (AssignmentType.TASK, AssignmentType.SHORT_TASK):
             assert version(text_type, shipped) == version(text_type, before)
-        assert criteria_verdicts.VERDICT_RULES_VERSION == 12
+        assert criteria_verdicts.VERDICT_RULES_VERSION == 13
 
     def test_the_text_types_version_is_unchanged_by_the_traces(self) -> None:
         """Lock (2026-11-16): the call traces leave the evaluator as it was.
@@ -414,11 +420,17 @@ class TestShippedFile:
         names it together with its example), so ``ev1:ed285d5e6c8d586e`` ->
         ``ev1:c569339282d42941``. The prompts alone: the project's version
         stays.
+
+        Moved on purpose by task 13b, step 2 (2026-12-07): the resubmission
+        safeguard by the blocks of the work since the origin (rules 12 -> 13)
+        and the explanation stages on prompts v6 and v6_with_replies — one
+        cause, one remark, and the list of the work's changed blocks — so
+        ``ev1:c569339282d42941`` -> ``ev1:94c535e75d56ec32``.
         """
         shipped = load_path_config(_REPO_ROOT / "config" / "submission_paths.yaml")
 
         assert (
             evaluator_version(AssignmentType.TASK, shipped, prompt_base_path=_REPO_ROOT)
-            == "ev1:c569339282d42941"
+            == "ev1:94c535e75d56ec32"
         )
-        assert criteria_verdicts.VERDICT_RULES_VERSION == 12
+        assert criteria_verdicts.VERDICT_RULES_VERSION == 13

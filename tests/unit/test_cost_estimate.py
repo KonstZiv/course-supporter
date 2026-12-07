@@ -267,7 +267,10 @@ class TestReview:
         safety              mistral-small   5962 in, 65 out    0.001026630
         attempt_classifier  mistral-small   5270 in, 120 out   0.000948750
         criteria_evaluation qwen3.7-max    7727 in, 8548 out x 2  0.110141396
-        review_explanation  qwen3.7-max   13256 in, 8192 out (cap) 0.062430992
+        review_explanation  qwen3.7-max   13816 in, 8192 out (cap) 0.063354992
+
+        review_explanation's 13816 = its line 10959 (the calibrated 10399 plus
+        560 counted for the prompt v6, task 13b, step 2) + the work's 2857.
         """
         estimate = _review(
             paths, settings, catalog, AssignmentType.TASK, SubmissionState.FIRST, 10_000
@@ -278,9 +281,9 @@ class TestReview:
             ("safety", "mistral-small-latest", 5962, 65),
             ("attempt_classifier", "mistral-small-latest", 5270, 120),
             ("criteria_evaluation", "qwen3.7-max", 7727, 8548),
-            ("review_explanation", "qwen3.7-max", 13256, 8192),
+            ("review_explanation", "qwen3.7-max", 13816, 8192),
         ]
-        assert estimate.e_usd == Decimal("0.174547768")
+        assert estimate.e_usd == Decimal("0.175471768")
         assert not estimate.uncalibrated
         assert estimate.catalog_version == catalog.version
         assert estimate.inputs["path_key"] == "task/first"
@@ -818,6 +821,14 @@ FACT_TASK_01A1B354: Final = Decimal("0.118365")
 FACT_TASK_PREP_01A1AA2E: Final = Decimal("0.025633")
 
 
+_COUNTED_AFTER_CALIBRATION: dict[str, int] = {
+    # prompts/review_explanation/v6.md over v5.md: 1957 chars / 3.5 = 560
+    # tokens, counted on 2026-12-07 (task 13b, step 2) over the calibrated 10399
+    "review_explanation": 560,
+}
+"""The tokens a review line was recounted by after its calibration, by stage."""
+
+
 class TestCalibratedLiveBounds:
     """Table test for the 5 live task review actions and 1 task_preparation action
     observed on 2026-11-07 (READING-2026-11-07.md).
@@ -928,9 +939,13 @@ class TestCalibratedLiveBounds:
 
         Verifies that prompt_tokens was calibrated by subtracting work from
         observed unit_in, rather than taking max(unit_in) * 1.25 which would
-        double count the submission text.
+        double count the submission text. A line recounted for a later prompt
+        carries the counted growth on top of the calibrated part
+        (``_COUNTED_AFTER_CALIBRATION``); the bound is the calibrated part's.
         """
-        prompt_tokens = settings.review[stage_name].prompt_tokens
+        prompt_tokens = settings.review[
+            stage_name
+        ].prompt_tokens - _COUNTED_AFTER_CALIBRATION.get(stage_name, 0)
         work = tokens_for_chars(chars)
         est_in = prompt_tokens + work
         assert est_in <= unit_in * 1.25 + 1

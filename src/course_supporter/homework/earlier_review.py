@@ -27,6 +27,9 @@ Interface:
     :class:`EarlierWorkSource` — where the earlier attempt's work is read
     from; :class:`DoorsEarlierWork` — production's: the attempt's file in S3,
     read by the doors' own code.
+    :func:`read_work_changes` — the blocks of the work removed, added and
+    changed since the earlier attempt, as the explanation is shown them
+    (task 13b): the same attempt the memory reads.
 
 The rule of :func:`previous_remarks` — a criterion's earlier remark is shown
 only when all of these hold, and never otherwise:
@@ -92,6 +95,16 @@ The memory of the evaluation (task 13, K4):
     the two attempts' snapshots — the line difference of their normalized
     texts, both read by the doors' own code.
 
+The changes of the work's structure (task 13b, step 2):
+    The explanation of a text type is shown which blocks of the work
+    (``homework/work_blocks.py``) were removed, added or changed since the
+    earlier attempt — the attempt the memory reads, at any version of the
+    task — as their keys alone, at most ``work_blocks.MAX_CHANGE_LINES``
+    lines: a cause several criteria not met may share. Its work is read by
+    the same :class:`EarlierWorkSource`. No such attempt, no source, a work
+    that cannot be read, or no work of this attempt — nothing is shown; an
+    error is logged by its kind alone.
+
 Replacing:
     The readers depend on :func:`read_earlier_review`,
     :func:`read_attempt_memory` and their value types alone; another way of
@@ -121,6 +134,7 @@ from course_supporter.homework.verdict_explanation import (
     CriterionRemark,
     PreviousRemark,
 )
+from course_supporter.homework.work_blocks import WorkBlocks, change_lines, compare
 from course_supporter.remark_kinds import RemarkState
 from course_supporter.storage.orm import HomeworkSubmission
 from course_supporter.storage.submission_verdict_repository import (
@@ -130,6 +144,7 @@ from course_supporter.storage.submission_verdict_repository import (
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from course_supporter.homework.criteria_verdicts import WorkFile
     from course_supporter.homework.doors import DoorReading
     from course_supporter.storage.orm import SubmissionCriterionVerdict
     from course_supporter.storage.s3 import S3Client
@@ -458,6 +473,52 @@ async def read_attempt_memory(
         rewritten_share=rewritten_share,
         context_lines=context_lines,
     )
+
+
+async def read_work_changes(
+    session: AsyncSession,
+    submission: HomeworkSubmission,
+    *,
+    current: Sequence[WorkFile],
+    source: EarlierWorkSource | None,
+) -> tuple[str, ...]:
+    """The blocks changed since the earlier attempt, as the explanation reads them.
+
+    See the module ("The changes of the work's structure"). Reads only.
+
+    Args:
+        current: This attempt's files, as the doors read them.
+        source: Where the earlier attempt's work is read from; ``None`` —
+            nothing is shown.
+
+    Returns:
+        ``work_blocks.change_lines`` of the two works, earlier against now;
+        empty when there is nothing to compare.
+    """
+    if not current:
+        return ()
+    attempt = await SubmissionVerdictRepository(session).earlier_attempt(
+        tenant_id=submission.tenant_id,
+        submission_id=submission.id,
+        same_version=False,
+    )
+    if attempt is None or source is None:
+        return ()
+    earlier = await session.get(HomeworkSubmission, attempt.submission_id)
+    if earlier is None:  # pragma: no cover - the row was just read by id
+        return ()
+    try:
+        reading = await source.read(session, earlier)
+    except Exception as exc:
+        logger.warning(
+            "work_changes_earlier_work_unavailable",
+            submission_id=str(submission.id),
+            earlier_submission_id=str(earlier.id),
+            error=type(exc).__name__,
+            category=_category(exc),
+        )
+        return ()
+    return change_lines(compare(WorkBlocks(reading.files), WorkBlocks(current)))
 
 
 def attempt_memory(

@@ -37,6 +37,11 @@ The recorded input:
     and v5 — the pair measured since (:data:`PROMPT_REFS`) — are measured side
     by side on the same record, each from what its stage would send.
 
+    Since task 13b the record also keeps the list of the work's changed
+    blocks (``work_changes``, only when there are some), as the stage of v6
+    builds it; a record without it reads as an empty list — no previous
+    attempt, or no change. A prompt before v6 does not read it.
+
 The request:
     Built by the real router (:class:`~course_supporter.llm.stage_router.StageRouter`)
     from the stage's own description in ``config/submission_paths.yaml`` —
@@ -191,6 +196,8 @@ def record_of(
         }
     if shown.hint_rungs:
         record["input"]["hint_rungs"] = dict(shown.hint_rungs)
+    if shown.work_changes:
+        record["input"]["work_changes"] = list(shown.work_changes)
     return record
 
 
@@ -233,6 +240,7 @@ def input_of(record: Mapping[str, Any]) -> ExplanationInput:
             criterion_id: int(rung)
             for criterion_id, rung in data.get("hint_rungs", {}).items()
         },
+        work_changes=tuple(str(line) for line in data.get("work_changes", ())),
     )
 
 

@@ -7,7 +7,7 @@ what an answer must agree with belong to
 :mod:`course_supporter.homework.verdict_explanation`; the stage that reads the
 verdicts and keeps the answer is :mod:`course_supporter.homework.review_explanation`.
 This module renders the request — with the prompt its stage names:
-``prompts/review_explanation/v5.md`` for a text type,
+``prompts/review_explanation/v6.md`` for a text type,
 ``prompts/review_explanation_project/v1.md`` for a project (chain K4); the
 same variables fill both — holds the answer's form and returns what the model
 said.
@@ -20,7 +20,7 @@ criterion are cut by the stage, not by the check here
 (:func:`~course_supporter.homework.verdict_explanation.drop_unshown_links`).
 
 The stage with the student's replies (task 12a, K4) renders
-``prompts/review_explanation/v5_with_replies.md``: the same variables and one
+``prompts/review_explanation/v6_with_replies.md``: the same variables and one
 more, ``replies`` — the threads under the remarks and the replies to answer
 now (:class:`~course_supporter.homework.student_replies.RepliesView`) — and
 asks through :meth:`ReviewExplainerAgent.explain_with_replies`, whose answer
@@ -43,6 +43,12 @@ stage wrote it on the criterion's row
 (:func:`~course_supporter.homework.criteria_verdicts.with_hint_rungs`); the
 prompts ``v5.md`` and ``v5_with_replies.md`` read it. An input without them —
 the project's — renders exactly what it did.
+Since task 13b (2026-12-07) a text type's request also carries
+``work_changes`` — the blocks of the work removed, added and changed since
+the previous attempt, by their keys
+(:func:`~course_supporter.homework.earlier_review.read_work_changes`) — and
+its prompts are ``v6.md`` and ``v6_with_replies.md``: v5's with one rule,
+"One cause, one remark", and the slot that shows them.
 
 The answer is held twice, as the evaluation's is. On the wire, by the strict
 schema of :class:`~course_supporter.homework.verdict_explanation.ExplanationAnswer`
@@ -157,6 +163,11 @@ class ExplanationInput:
             criterion id — the rungs the evaluation stage wrote on the rows
             (task 12b); empty on the project's stage, and for a row written
             before the rung.
+        work_changes: The blocks of the work removed, added and changed since
+            the previous attempt, one line each (task 13b,
+            ``earlier_review.read_work_changes``), on a text type's stage —
+            empty when there is none to show; ``None`` on the project's,
+            whose request has no slot for them and stays what it was.
     """
 
     task_title: str
@@ -170,6 +181,7 @@ class ExplanationInput:
     example_limits: ExampleLimits | None = None
     previous_remarks: Mapping[str, PreviousRemark] = field(default_factory=dict)
     hint_rungs: Mapping[str, int] = field(default_factory=dict)
+    work_changes: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -281,7 +293,8 @@ def render_context(shown: ExplanationInput) -> dict[str, Any]:
     every other request's variables are what they were. The limits of
     examples and the remarks made before (task 13) are fields of ``result``
     and of a criterion, present only when the input carries them; so is the
-    hint's rung of a criterion (task 12b).
+    hint's rung of a criterion (task 12b). ``work_changes`` is a variable of
+    a text type's request alone (task 13b): the project's are what they were.
     """
     context: dict[str, Any] = {
         "task_title": shown.task_title,
@@ -311,6 +324,8 @@ def render_context(shown: ExplanationInput) -> dict[str, Any]:
     }
     if shown.replies is not None:
         context["replies"] = _replies_for_prompt(shown.replies)
+    if shown.work_changes is not None:
+        context["work_changes"] = list(shown.work_changes)
     return context
 
 

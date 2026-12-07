@@ -15,6 +15,12 @@ Because the request does not move, neither does anything the evaluator
 version is made of (``homework/evaluator_version.py``): the stages, their
 prompts and ``VERDICT_RULES_VERSION`` — the test at the end pins the version
 of every type on the new path to its value on ``main`` before the mark.
+
+Step 2 (2026-12-07) reads the mark in the code alone — the resubmission
+safeguard (``criteria_verdicts._kept_by_safeguard``) — and still never in a
+request: the locks above stand as they are. It moves the evaluator version on
+purpose, by its rules (12 -> 13) and the explanation prompts v6; the test at
+the end pins the new values.
 """
 
 from __future__ import annotations
@@ -187,6 +193,7 @@ def _explanation_context(
         replies=RepliesView(threads=(), to_answer=()) if replies else None,
         example_limits=example_limits(len(criteria)) if text_type else None,
         hint_rungs=dict.fromkeys(facts.unmet, 2) if text_type else {},
+        work_changes=("changed: solution.py :: fibonacci",) if text_type else None,
     )
     return review_explainer.render_context(shown)
 
@@ -247,12 +254,15 @@ def test_the_premise_the_marks_are_there() -> None:
 
 # The evaluator version of each type on the new path, taken on main before the
 # mark (7ca79d8), and VERDICT_RULES_VERSION with it: the mark moves neither.
+# Moved on purpose by step 2 (task 13b, 2026-12-07): the safeguard by the
+# blocks of the work (rules 12 -> 13) and the explanation prompts v6 — before:
+# ev1:c569339282d42941 for both text types, ev1:523bf33c6ff37d36 for the project.
 _EVALUATOR_VERSIONS_ON_MAIN = {
-    AssignmentType.SHORT_TASK: "ev1:c569339282d42941",
-    AssignmentType.TASK: "ev1:c569339282d42941",
-    AssignmentType.PROJECT: "ev1:523bf33c6ff37d36",
+    AssignmentType.SHORT_TASK: "ev1:94c535e75d56ec32",
+    AssignmentType.TASK: "ev1:94c535e75d56ec32",
+    AssignmentType.PROJECT: "ev1:7ba49cf6a1fc3d42",
 }
-_VERDICT_RULES_VERSION_ON_MAIN = 12
+_VERDICT_RULES_VERSION_ON_MAIN = 13
 
 
 @pytest.mark.parametrize("task_type", sorted(_EVALUATOR_VERSIONS_ON_MAIN))

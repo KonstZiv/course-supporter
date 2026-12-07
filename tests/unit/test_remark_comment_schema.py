@@ -83,10 +83,15 @@ def test_the_evaluator_is_where_it_was() -> None:
     sharpened after the paid measurement of v4 against v5 —
     ``ev1:ed285d5e6c8d586e`` -> ``ev1:c569339282d42941``; the verdict rules
     stay 12.
+
+    Moved on purpose by task 13b, step 2 (2026-12-07): the resubmission
+    safeguard by the blocks of the work since the origin — verdict rules
+    12 -> 13 — and prompts v6 and v6_with_replies of the explanation, one
+    cause, one remark: ``ev1:c569339282d42941`` -> ``ev1:94c535e75d56ec32``.
     """
     shipped = load_path_config(_REPO_ROOT / "config" / "submission_paths.yaml")
 
     for task_type in (AssignmentType.TASK, AssignmentType.SHORT_TASK):
         version = evaluator_version(task_type, shipped, prompt_base_path=_REPO_ROOT)
-        assert version == "ev1:c569339282d42941", task_type
-    assert criteria_verdicts.VERDICT_RULES_VERSION == 12
+        assert version == "ev1:94c535e75d56ec32", task_type
+    assert criteria_verdicts.VERDICT_RULES_VERSION == 13

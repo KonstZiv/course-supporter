@@ -31,6 +31,14 @@ history. v5_with_replies also holds the way ``rule`` of DD-SP-DS (2026-12-03),
 merged into the same file (``test_explanation_prompt_v5_with_replies.py``).
 Both re-pinned the same day, on purpose: their rungs 2 and 3 sharpened after
 the paid measurement of v4 against v5 (before: 075d9e87… and ed665618…).
+
+The explanation prompts v6 and v6_with_replies (task 13b, step 2, 2026-12-07)
+are pinned beside them as written: the text types' two explanation stages
+read them since — v5 and v5_with_replies with the rule "One cause, one
+remark" and the slot of the work's changed blocks
+(``test_explanation_prompt_v6.py``) — and v5 and v5_with_replies stay as the
+history. Their calibration is a paid measurement of v5 against v6, on the
+operator's word, before the merge.
 """
 
 from __future__ import annotations
@@ -72,6 +80,12 @@ _PINNED = {
     ),
     "prompts/review_explanation/v5_with_replies.md": (
         "272f60cea00d594dd0291e1dccb641db72f66a3b950538ea46f4b1e285268456"
+    ),
+    "prompts/review_explanation/v6.md": (
+        "39d129b8d6e2292a3fdcd066f5cf63b9c58e06d467e510efc7b5e0bfef45781a"
+    ),
+    "prompts/review_explanation/v6_with_replies.md": (
+        "b11987aa43c9e9415d53d96ac86ac56794bc557f6ebe1c64de6af21ee868f763"
     ),
 }
 

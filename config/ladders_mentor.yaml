@@ -123,8 +123,12 @@ stages:
   # non-deterministic, so without the list two attempts at the same task
   # would be graded against different criteria. Prompt v2 (task 08): the
   # criterion form of homework/criteria_form.py — weights, check methods,
-  # concepts from the input, mandatory points; v1 stays in the tree for the
-  # register rows that name it.
+  # concepts from the input, mandatory points. Prompt v3 (task 13b, step 1):
+  # form 3 — v2 plus `scope` (place / work) on every item that gets a verdict;
+  # one marked block and the answer's shape, nothing else. A new prompt does
+  # not recompose a stored list: a list is current by its task version alone
+  # (source_content_hash + source_task_type). v1 and v2 stay in the tree for
+  # the register rows that name them.
   #
   # Model pick: a structured reasoning task over one task document
   # (decompose requirements → atomic criteria), NOT a cheap binary
@@ -141,7 +145,7 @@ stages:
   # descend a rung on a large task and pays for the attempt, so it now carries
   # the ratio like the rest of the student chain.
   criteria_decomposition:
-    prompt_ref: "prompts/criteria_decomposition/v2.md"
+    prompt_ref: "prompts/criteria_decomposition/v3.md"
     requires: [json_mode]
     input_budget_ratio: 0.5
     ladder:
@@ -181,6 +185,32 @@ stages:
       - provider: deepseek
         model: deepseek-flash
         max_output_tokens: 16384
+
+  # ── criteria_scope_marking (task 13b, step 1) ──
+  # Marks the items of a criteria list stored before form 3 with `scope`
+  # (place / work): one call per list, run by the administrator's command
+  # `scripts/criteria_admin.py mark-scope`, once per list — the platform's own
+  # spend, under a job of its own type (criteria_scope_marking_jobtype). The
+  # rule is the one prompts/criteria_decomposition/v3.md gives the composer.
+  #
+  # Model pick: a short classification of a few dozen sentences into two
+  # labels against a fixed schema — the CHEAP tier, as safety_check and
+  # sanity_check, and their ladder (mistral-small primary; deepseek-flash /
+  # gemini-3.5-flash-lite equivalent-tier fallbacks for outages, ordered by
+  # historical reliability). The answer is one label per item, so the v4-flash
+  # rung pins 8192 as on the classifier stages. NOT CALIBRATED: no live run yet.
+  criteria_scope_marking:
+    prompt_ref: "prompts/criteria_scope_marking/v1.md"
+    requires: [json_mode]
+    input_budget_ratio: 0.5
+    ladder:
+      - provider: mistral
+        model: mistral-small-latest
+      - provider: deepseek
+        model: deepseek-flash
+        max_output_tokens: 8192
+      - provider: gemini
+        model: gemini-3.5-flash-lite
 
   # ── key_explanation (mentor-rebuild task 06) ──
   # Writes one explanation per question of a test's answer key: why the answer

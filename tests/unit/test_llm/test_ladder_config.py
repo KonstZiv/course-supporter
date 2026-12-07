@@ -1121,6 +1121,13 @@ LADDER_MODEL_TABLE: dict[str, list[tuple[str, str]]] = {
         ("dashscope", "qwen3.7-max"),
         ("deepseek", "deepseek-flash"),
     ],
+    # task 13b, step 1: two labels per item of a stored list, the cheap tier
+    # of the classifier stages (safety_check, sanity_check).
+    "criteria_scope_marking": [
+        ("mistral", "mistral-small-latest"),
+        ("deepseek", "deepseek-flash"),
+        ("gemini", "gemini-3.5-flash-lite"),
+    ],
     # mentor-rebuild task 06: a copy of criteria_decomposition's ladder, for
     # the same reason — structured reasoning over one task document, paid once
     # per task version rather than per submission.

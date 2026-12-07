@@ -97,7 +97,10 @@ from course_supporter.billing.payer import (
 from course_supporter.call_outcome import CallOutcome, RequestKind
 from course_supporter.cost_estimate.core import fact_units, price_units, reserve_units
 from course_supporter.cost_estimate.settings import get_estimate_settings
-from course_supporter.homework.path_config import REPLY_SAFETY_ACTION
+from course_supporter.homework.path_config import (
+    REPLY_SAFETY_ACTION,
+    REPLY_TOPIC_ACTION,
+)
 from course_supporter.jobs.job_type import JOB_SUBJECT_TYPE, JobType
 from course_supporter.storage.orm import (
     BillingAccount,
@@ -645,11 +648,10 @@ _PRICED_CALL = ExternalServiceCall.unit_type.is_not(None)
 PAYER_REQUEST_KINDS: Final = (RequestKind.FIRST.value, RequestKind.ITEM_REPEAT.value)
 """The kinds of request whose cost is the payer's (:data:`PAID_BY_PAYER`)."""
 
-REPLY_SCREEN_ACTIONS: Final = frozenset({REPLY_SAFETY_ACTION})
+REPLY_SCREEN_ACTIONS: Final = frozenset({REPLY_SAFETY_ACTION, REPLY_TOPIC_ACTION})
 """The actions the reply screen's calls are recorded under (task 12a, K3,
-``homework/reply_screen.py``): today its safety check alone — the topic port
-is a placeholder that calls no model. A topic adapter with an action of its
-own joins this set."""
+``homework/reply_screen.py``, ``homework/reply_topic.py``): its safety check
+and the reply-topic classifier (the topic adapter is wired)."""
 
 REPLY_SCREEN_CALL: Final[ColumnElement[bool]] = ExternalServiceCall.action.in_(
     REPLY_SCREEN_ACTIONS

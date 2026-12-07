@@ -24,6 +24,8 @@ Interface:
     every criterion carries ``must_by_author``; :func:`author_musts` — the
     criteria the author made mandatory themselves.
     :func:`check_methods_for` — the check methods a task type admits.
+    :class:`ItemScope` — what the verdict of an item depends on: one place of
+    the work or the whole work (task 13b, step 1).
 
 The author's own "must" (the product owner's decision of 2026-11-17):
     A criterion of the author's edit carries ``must_by_author``: whether the
@@ -36,12 +38,26 @@ The author's own "must" (the product owner's decision of 2026-11-17):
     before the field reads ``False`` for every criterion — the rows are not
     rewritten.
 
+What an item depends on (task 13b, step 1, ratified 2026-12-04):
+    The item that gets a verdict carries ``scope`` (:class:`ItemScope`):
+    ``place`` — the verdict depends on one place of the work, the block its
+    quote stands in; ``work`` — on the whole work ("exactly three tasks",
+    "in each of the tasks", "no print"). A criterion without mandatory points
+    carries it itself; a criterion with points carries it on each point, and
+    its own is empty. The composer writes it (form 3), the author may change
+    it, and ``scripts/criteria_admin.py mark-scope`` writes it into the lists
+    stored before. Empty is not stored, as ``must_by_author``: a list without
+    the marks reads and is written byte for byte as before. Reading such a
+    list is right; what an item without the mark means is the rule of the
+    next step, and no review reads the mark yet.
+
 Extending:
     The form is versioned: :data:`CRITERIA_FORM_VERSION` is stored with every
     list, and the form is the response contract of
-    ``prompts/criteria_decomposition/v2.md``. A new form is a new prompt file,
+    ``prompts/criteria_decomposition/v3.md``. A new form is a new prompt file,
     a new version number and readers that know both — never an in-place edit
-    of this one, because lists composed in it stay in storage.
+    of this one, because lists composed in it stay in storage. Form 3 adds
+    ``scope``, optional on the stored form, so one reader reads both 2 and 3.
     ``must_by_author`` is no new form: it is not the composer's, and every
     list stored without it reads as it did.
 """
@@ -76,12 +92,14 @@ from course_supporter.models.stored_read import read_stored_with
 if TYPE_CHECKING:
     import uuid
 
-CRITERIA_FORM_VERSION: Final = 2
+CRITERIA_FORM_VERSION: Final = 3
 """The form this module defines, as ``task_criteria_lists.form_version`` stores it.
 
 Version 1 is the ``{statement, evidence}`` pair of ``task_criteria`` and of
 ``prompts/criteria_decomposition/v1.md``; version 2 adds identifiers, weight
-categories, check methods, concepts and mandatory points.
+categories, check methods, concepts and mandatory points; version 3
+(``v3.md``, task 13b) adds ``scope`` on every item that gets a verdict. The
+stored form reads 2 and 3 alike: ``scope`` is optional there.
 """
 
 # The limits of decision 17 (``TASK.md`` section 9). The decision sets them for
@@ -120,6 +138,23 @@ class CheckMethod(StrEnum):
     MODEL_VERDICT = "model_verdict"
     MANDATORY_POINTS = "mandatory_points"
     CODE_TEST = "code_test"
+
+
+class ItemScope(StrEnum):
+    """What the verdict of an item depends on (task 13b, step 1).
+
+    * ``PLACE`` — one place of the work: the block the item's quote stands in.
+    * ``WORK`` — the whole work: a count ("exactly three", "at least two"),
+      "each of" / "all", the absence of something ("no print"), the agreement
+      of two places, the size of the work.
+
+    The composer writes ``work`` when in doubt (``v3.md``). An item stored
+    without the mark has none (``None``); what that means is the next step's
+    rule, not this form's.
+    """
+
+    PLACE = "place"
+    WORK = "work"
 
 
 def check_methods_for(task_type: str) -> frozenset[CheckMethod]:
@@ -168,9 +203,29 @@ _PointText = Annotated[
 _Concept = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
-def _absent(value: bool | None) -> bool:
-    """Whether a criterion carries no ``must_by_author``: the model's list."""
+def _absent(value: object) -> bool:
+    """Whether an optional mark is absent — then it is neither stored nor sent.
+
+    ``must_by_author`` on the model's list; ``scope`` on a list stored before
+    the mark, or on a criterion whose points carry it.
+    """
     return value is None
+
+
+_SCOPE_DESCRIPTION: Final = (
+    "What the verdict of this item depends on: ``place`` — one place of the "
+    "work, the block its quote stands in; ``work`` — the whole work. Carried "
+    "by the item that gets a verdict: a criterion without mandatory points, "
+    "or each mandatory point. Absent from a criterion with points and from a "
+    "list stored before the mark."
+)
+_SCOPE_EDIT_DESCRIPTION: Final = (
+    "What the verdict of this item depends on: ``place`` — one place of the "
+    "work; ``work`` — the whole work. On a criterion without mandatory points "
+    "or on each mandatory point; a criterion with points that sends its own "
+    "is refused. Omitted — an item kept by its ``id`` keeps its mark in the "
+    "list being edited, a new one has none."
+)
 
 
 def _points_follow_method(method: CheckMethod, points: int) -> None:
@@ -186,6 +241,15 @@ def _points_follow_method(method: CheckMethod, points: int) -> None:
         )
 
 
+def _scope_on_the_judged_item(scope: ItemScope | None, points: int) -> None:
+    """A criterion with points carries no ``scope``: its points get the verdicts."""
+    if points and scope is not None:
+        raise ValueError(
+            "a criterion with mandatory points carries no scope of its own; "
+            "each point carries its own"
+        )
+
+
 class MandatoryPoint(BaseModel):
     """One mandatory point of a criterion — one thing a reviewer finds or not."""
 
@@ -193,6 +257,9 @@ class MandatoryPoint(BaseModel):
 
     id: Annotated[str, StringConstraints(pattern=POINT_ID_PATTERN)]
     text: _PointText
+    scope: ItemScope | None = Field(
+        default=None, exclude_if=_absent, description=_SCOPE_DESCRIPTION
+    )
 
 
 class Criterion(BaseModel):
@@ -207,6 +274,11 @@ class Criterion(BaseModel):
     author made this "must" mandatory themselves; ``False`` — they did not;
     ``None`` — the model's list, which has no such mark. ``None`` is neither
     stored nor answered, so the model's list keeps its form.
+
+    ``scope`` (:class:`ItemScope`) is the mark of the item that gets a verdict:
+    here on a criterion without mandatory points, on each point otherwise —
+    a criterion with points carries none of its own. ``None`` is neither
+    stored nor answered, as ``must_by_author``.
 
     >>> criterion = Criterion(
     ...     id="c1",
@@ -244,6 +316,9 @@ class Criterion(BaseModel):
             "model's list."
         ),
     )
+    scope: ItemScope | None = Field(
+        default=None, exclude_if=_absent, description=_SCOPE_DESCRIPTION
+    )
 
     @property
     def weight_number(self) -> int:
@@ -253,6 +328,7 @@ class Criterion(BaseModel):
     @model_validator(mode="after")
     def _check_consistency(self) -> Self:
         _points_follow_method(self.check_method, len(self.mandatory_points))
+        _scope_on_the_judged_item(self.scope, len(self.mandatory_points))
         if self.must_by_author and self.weight is not WeightCategory.MUST:
             raise ValueError(
                 f"must_by_author marks a 'must' criterion; {self.id} weighs "
@@ -275,16 +351,36 @@ class Criterion(BaseModel):
         return self
 
 
+class MandatoryPointDraft(BaseModel):
+    """A mandatory point as its composer writes it: its text and its ``scope``.
+
+    No identifier, as in :class:`CriterionDraft`: one sent is refused as an
+    extra field. ``scope`` is required — a point is an item that gets a
+    verdict, and form 3 marks every such item.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    text: _PointText
+    scope: ItemScope
+
+
 class CriterionDraft(BaseModel):
     """A criterion as its composer writes it: everything but the identifiers.
 
     The model answers with one draft per criterion
-    (``prompts/criteria_decomposition/v2.md``). Identifiers and the
+    (``prompts/criteria_decomposition/v3.md``, form 3). Identifiers and the
     soft-descent mark are not fields — :func:`compose_criteria` assigns both —
     so a draft that brings its own is refused as an extra field rather than
-    trusted; mandatory points are bare texts for the same reason. ``concepts``
-    is the composer's claim, and :func:`keep_input_concepts` decides which of
-    them survive.
+    trusted; a mandatory point is ``{text, scope}``
+    (:class:`MandatoryPointDraft`), without an identifier for the same reason.
+    ``concepts`` is the composer's claim, and :func:`keep_input_concepts`
+    decides which of them survive.
+
+    ``scope`` (:class:`ItemScope`) is on the item that gets a verdict: a draft
+    without mandatory points carries it, a draft with points carries it on
+    each point and none of its own. A draft that leaves a mark out is
+    refused: the mark is information the list cannot have otherwise.
 
     The two lists default to empty: an answer that leaves out an empty list
     says the same as ``[]``, and refusing it would buy a paid retry for no
@@ -297,14 +393,20 @@ class CriterionDraft(BaseModel):
     evidence: _Text
     weight: WeightCategory
     check_method: CheckMethod
+    scope: ItemScope | None = None
     mandatory_points: Annotated[
-        tuple[_PointText, ...], Field(max_length=MAX_POINTS)
+        tuple[MandatoryPointDraft, ...], Field(max_length=MAX_POINTS)
     ] = ()
     concepts: Annotated[tuple[_Concept, ...], Field(max_length=MAX_CONCEPTS)] = ()
 
     @model_validator(mode="after")
     def _check_points(self) -> Self:
         _points_follow_method(self.check_method, len(self.mandatory_points))
+        _scope_on_the_judged_item(self.scope, len(self.mandatory_points))
+        if not self.mandatory_points and self.scope is None:
+            raise ValueError(
+                "a criterion without mandatory points needs scope: 'place' or 'work'"
+            )
         return self
 
 
@@ -314,12 +416,15 @@ class MandatoryPointEdit(BaseModel):
     ``id`` names a point of the list being edited, which the edit keeps; a
     point without one is new, and the code gives it the next identifier of
     its criterion (``TASK.md`` section 9, decisions 17 and 21).
+
+    ``scope`` — see :class:`CriterionEdit`.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     id: Annotated[str, StringConstraints(pattern=POINT_ID_PATTERN)] | None = None
     text: _PointText
+    scope: ItemScope | None = Field(default=None, description=_SCOPE_EDIT_DESCRIPTION)
 
 
 class CriterionEdit(BaseModel):
@@ -340,6 +445,12 @@ class CriterionEdit(BaseModel):
     and the edit service settles it
     (``criteria_edit_service.mark_must_by_author``), as it refuses ``True`` on
     a criterion that is not a "must".
+
+    ``scope`` (:class:`ItemScope`) is the author's word on what the item's
+    verdict depends on, on the criterion without points or on each point —
+    a criterion with points that sends its own is refused. ``None`` — not
+    said: a kept item (``id`` sent) keeps the mark the list being edited
+    gives it, a new one has none (``criteria_edit_service.apply_edit``).
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -365,10 +476,12 @@ class CriterionEdit(BaseModel):
             "``must`` is refused."
         ),
     )
+    scope: ItemScope | None = Field(default=None, description=_SCOPE_EDIT_DESCRIPTION)
 
     @model_validator(mode="after")
     def _check_points(self) -> Self:
         _points_follow_method(self.check_method, len(self.mandatory_points))
+        _scope_on_the_judged_item(self.scope, len(self.mandatory_points))
         ids = [point.id for point in self.mandatory_points if point.id is not None]
         if len(set(ids)) != len(ids):
             raise ValueError("the point ids of a criterion repeat")
@@ -472,6 +585,8 @@ def compose_criteria(
       the dropped ones are counted over the whole list.
     * ``soft_descent`` marks every ``code_test`` criterion (see
       :class:`CheckMethod`).
+    * ``scope`` stays where the draft put it: on the criterion, or on each of
+      its points.
 
     Args:
         drafts: The criteria as composed, in the composer's order.
@@ -498,9 +613,14 @@ def compose_criteria(
                 soft_descent=draft.check_method is CheckMethod.CODE_TEST,
                 concepts=concepts,
                 mandatory_points=tuple(
-                    MandatoryPoint(id=point_id(identifier, place), text=text)
-                    for place, text in enumerate(draft.mandatory_points, start=1)
+                    MandatoryPoint(
+                        id=point_id(identifier, place),
+                        text=point.text,
+                        scope=point.scope,
+                    )
+                    for place, point in enumerate(draft.mandatory_points, start=1)
                 ),
+                scope=draft.scope,
             )
         )
     return CriteriaComposition(

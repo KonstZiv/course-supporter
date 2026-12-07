@@ -25,6 +25,7 @@ from course_supporter.homework.work_blocks import (
     change_lines,
     compare,
 )
+from course_supporter.llm.prompt_json import prompt_json
 
 S = BlockKind.SECTION
 D = BlockKind.DEFINITION
@@ -285,6 +286,38 @@ class TestCompare:
         assert len(lines) == work_blocks.MAX_CHANGE_LINES == 20
         assert lines[-1] == "… and 6 more"
         assert lines[0] == "added: w.md :: T0"
+
+
+class TestTheCharactersOfTheSlot:
+    """Task 13b, addendum 2: the list is bounded by its characters too."""
+
+    @staticmethod
+    def _slot(lines: tuple[str, ...]) -> int:
+        return len(prompt_json(list(lines), sort_keys=True))
+
+    def test_long_headings_are_counted_with_the_rest(self) -> None:
+        text = "".join(f"## {n} {'Задача ' * 40}\nx\n" for n in range(12))
+        lines = change_lines(compare(WorkBlocks([]), _cut("w.md", text)))
+
+        assert self._slot(lines) <= work_blocks.MAX_CHANGE_CHARS == 2_000
+        *whole, more = lines
+        assert len(whole) < 12
+        assert more == f"… and {12 - len(whole)} more"
+        assert all(line.startswith("added: w.md :: ") for line in whole)
+        assert all(line.endswith("Задача") for line in whole), "no line is cut"
+
+    def test_the_escaped_brackets_are_counted_as_the_slot_holds_them(self) -> None:
+        """``<`` is six characters in the slot (``\\u003c``)."""
+        text = "".join(f"## {n} {'<' * 150}\nx\n" for n in range(4))
+        lines = change_lines(compare(WorkBlocks([]), _cut("w.md", text)))
+
+        assert sum(len(line) for line in lines) < work_blocks.MAX_CHANGE_CHARS
+        assert self._slot(lines) <= work_blocks.MAX_CHANGE_CHARS
+        assert lines[-1].startswith("… and ")
+
+    def test_a_short_list_is_whole(self) -> None:
+        lines = change_lines(compare(WorkBlocks([]), _cut("w.md", "## A\nx\n")))
+        assert lines == ("added: w.md :: A",)
 
 
 def test_documentation_examples_run() -> None:

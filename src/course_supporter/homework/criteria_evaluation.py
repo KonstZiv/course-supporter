@@ -67,9 +67,11 @@ The safeguard's origin (task 13b, step 2):
     (:class:`~course_supporter.homework.earlier_review.DoorsEarlierWork`).
     ``settle_verdicts`` gets them cut into blocks and stays pure. A work that
     cannot be read is logged (``criteria_evaluation_origin_unreadable``, the
-    kind of the error alone) and keeps nothing; a project's stage reads no
-    origin's work (see ``_safeguard_origins``). Every earlier "met" not kept
-    is logged with its reason (``criteria_evaluation_safeguard_declined``).
+    kind of the error alone) and keeps nothing. A project's origin is read
+    by its own door's reading parts — the student's files against that
+    submission's base, as its evaluation was handed them — so its blocks are
+    cut as this work's are. Every earlier "met" not kept is logged with its
+    reason (``criteria_evaluation_safeguard_declined``).
 
 The hint's rung (task 12b):
     On the two stages of the text types alone — ``criteria_evaluation`` and
@@ -365,7 +367,6 @@ async def evaluate_criteria(
         verdicts,
         listed,
         safeguard_candidates(listed, first.answer, repeat, work=work, earlier=earlier),
-        project=project,
         log=log,
     )
     records = settle_verdicts(
@@ -405,7 +406,6 @@ async def _safeguard_origins(
     listed: CriteriaInForce,
     wanted: frozenset[str],
     *,
-    project: bool,
     log: Any,
 ) -> dict[str, SafeguardOrigin]:
     """Each item's origin and its work, for the safeguard (task 13b).
@@ -415,11 +415,10 @@ async def _safeguard_origins(
     and no "met" of the model's that stands now — and each origin's work once,
     by the source the earlier attempt's work is read with
     (``context.earlier_work``, ``earlier_review.DoorsEarlierWork``), before
-    ``settle_verdicts``, which stays pure. A project's stage reads none: that
-    source reads an archive as a text task's file, not as the project door
-    reads it against its base, so its blocks would not be the ones its rows
-    name — the work is unreadable, and nothing is kept
-    (``origin_unreadable``).
+    ``settle_verdicts``, which stays pure. A project's origin is read by that
+    source as the project's door read it — the student's files against the
+    origin's own base (``project_submission.read_project_work``) — so its
+    blocks carry the keys this work's do.
     """
     if not wanted:
         return {}
@@ -431,7 +430,7 @@ async def _safeguard_origins(
         criteria_source_id=listed.source_id,
         item_ids=wanted,
     )
-    source = None if project else context.earlier_work
+    source = context.earlier_work
     works: dict[uuid.UUID, WorkBlocks | None] = {}
     for row in rows.values():
         if row.submission_id not in works:

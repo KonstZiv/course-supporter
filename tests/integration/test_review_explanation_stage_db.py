@@ -1396,7 +1396,8 @@ class TestTheChangesOfTheWork:
             StageOutcome.ok()
         )
         (request,) = router.requests
-        return request["render"]
+        rendered: dict[str, Any] = request["render"]
+        return rendered
 
     async def test_the_changes_since_the_previous_attempt_reach_the_request(
         self,

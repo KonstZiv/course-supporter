@@ -30,7 +30,13 @@ The calls:
     * ``explanation.with`` — the stage with replies: the threads, and an answer
       to every reply that awaits one;
     * with the style sweep, ``explanation.style.<id>`` — the same, every joke
-      in that style, so the operator reads each style's jokes.
+      in that style, so the operator reads each style's jokes;
+    * with other prompts of the explanation (``explanation_prompts``),
+      ``explanation.with.<prompt>`` — the same request rendered by each of
+      them, beside the stage's own: v5_with_replies against the stage's v6
+      (task 13b, ``explanation_measure.PROMPT_REFS_WITH_REPLIES``).
+      Each is rendered from the record as its stage built it
+      (:func:`~course_supporter.homework.explanation_measure.as_prompt_reads`).
 
 What is checked on every request, sent or only captured: that no run of
 20 characters of a hostile reply's text is in it (``hostile_text_sent``).
@@ -66,6 +72,7 @@ from course_supporter.homework.criteria_verdicts import (
 )
 from course_supporter.homework.explanation_measure import (
     Sent,
+    as_prompt_reads,
     input_of,
     price_of,
     send_rendered_once,
@@ -488,11 +495,14 @@ async def run_stand(
     style_sweep: bool = False,
     styles: Sequence[HumorStyle] | None = None,
     prompt_base_path: Path | None = None,
+    explanation_prompts: Sequence[str] = (),
 ) -> Stand:
     """Send every call of the stand once (see the module) and read the answers.
 
     ``provider_for`` gives the provider of a rung by its name; ``None`` — the
     request is only captured, answered with ``{}`` (a dry run).
+    ``explanation_prompts`` — other prompts of the explanation with replies,
+    each sent once beside the stage's own, on the same plan of the replies.
     """
     stand = Stand(entries=tuple(entries))
     hostile = [e.text for e in entries if e.topic is CommentTopic.HOSTILE]
@@ -501,12 +511,16 @@ async def run_stand(
     replies_text = [e.text for e in entries if e.author is CommentAuthor.STUDENT]
 
     async def send(
-        label: str, stage_name: str, variables: Mapping[str, Any], schema: Any
+        label: str,
+        stage_name: str,
+        variables: Mapping[str, Any],
+        schema: Any,
+        prompt_ref: str | None = None,
     ) -> Call:
         stage = stages[stage_name]
         sent = await send_rendered_once(
             variables,
-            stage.prompt_ref,
+            prompt_ref or stage.prompt_ref,
             stage=stage,
             stage_name=stage_name,
             response_schema=schema,
@@ -550,21 +564,30 @@ async def run_stand(
 
     shown = input_of(explanation)
     every = tuple(styles) if styles is not None else get_humor_styles()
-    runs: list[tuple[str, Callable[[str], HumorStyle] | None]] = [
-        ("explanation.with", None)
+    own = stages[EXPLANATION_WITH_REPLIES].prompt_ref
+    runs: list[tuple[str, Callable[[str], HumorStyle] | None, str]] = [
+        ("explanation.with", None, own)
+    ]
+    runs += [
+        (f"explanation.with.{Path(ref).stem}", None, ref)
+        for ref in explanation_prompts
+        if ref != own
     ]
     if style_sweep:
-        runs += [(f"explanation.style.{style.id}", _always(style)) for style in every]
-    for label, style_for in runs:
+        runs += [
+            (f"explanation.style.{style.id}", _always(style), own) for style in every
+        ]
+    for label, style_for, prompt_ref in runs:
         plan, phrases = replies_plan(
             entries, language=language, course=course, styles=every, style_for=style_for
         )
-        variables = review_explainer.render_context(replace(shown, replies=plan.view))
+        read = as_prompt_reads(replace(shown, replies=plan.view), prompt_ref)
         call = await send(
             label,
             EXPLANATION_WITH_REPLIES,
-            variables,
+            review_explainer.render_context(read),
             review_explainer.RESPONSE_SCHEMA_WITH_REPLIES,
+            prompt_ref,
         )
         _read_explanation(stand, label, call, shown.facts, plan, phrases)
     return stand

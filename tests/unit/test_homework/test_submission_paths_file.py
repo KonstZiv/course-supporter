@@ -26,6 +26,7 @@ from course_supporter.homework.path_config import (
 from course_supporter.homework.path_stages import validate_stage_executors
 from course_supporter.homework.result_builders import validate_result_builders
 from course_supporter.homework.text_budget import path_context_budget_chars
+from course_supporter.homework.work_blocks import MAX_CHANGE_CHARS
 from course_supporter.llm.ladder_config import load_ladder_config
 from course_supporter.llm.registry import ModelRegistryConfig, load_registry
 from course_supporter.models.source import AssignmentType
@@ -210,7 +211,8 @@ class TestCheckedInPaths:
         """The arithmetic beside the stage, recounted for v3, for v4 (task 13),
         for v5 (task 12b) and for v6 (task 13b, step 2): the input v2's
         ceiling was counted for, v3's prompt over v2's, v4's over v3's, v5's
-        over v4's and v6's over v5's."""
+        over v4's and v6's over v5's — and v6's slot of the work's changed
+        blocks at its bound (addendum 2: ``work_blocks.MAX_CHANGE_CHARS``)."""
         stage = config.stages["review_explanation"]
         assert isinstance(stage, ModelStage)
         tokens_in = (
@@ -227,14 +229,15 @@ class TestCheckedInPaths:
             + _over(
                 "prompts/review_explanation/v6.md", "prompts/review_explanation/v5.md"
             )
+            + math.ceil(MAX_CHANGE_CHARS / _CHARS_PER_TOKEN)
         )
         qwen = _price(registry, "qwen3.7-max", tokens_in, 8_192)
         deepseek = _price(registry, "deepseek-flash", tokens_in, 8_192)
         reasoning = _price(registry, "qwen3.7-max", 0, _QWEN_REASONING_TOKENS)
         dearest = qwen + deepseek + reasoning
 
-        assert tokens_in == 79_261
-        assert dearest == pytest.approx(0.237654, abs=1e-6)
+        assert tokens_in == 79_833
+        assert dearest == pytest.approx(0.238683, abs=1e-6)
         assert dearest <= stage.ceilings.money_usd < dearest + 0.01
         # Both rungs stay reachable: the second fits in what the first leaves.
         assert stage.ceilings.money_usd - qwen >= deepseek

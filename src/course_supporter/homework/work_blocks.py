@@ -64,11 +64,21 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Final, Protocol
 
+from course_supporter.llm.prompt_json import prompt_json
+
 BOM: Final = chr(0xFEFF)
 """The byte-order mark, which no comparison sees."""
 
 MAX_CHANGE_LINES: Final = 20
 """The most lines :func:`change_lines` gives the explanation (task 13b)."""
+
+MAX_CHANGE_CHARS: Final = 2_000
+"""The most characters of the lines :func:`change_lines` gives, as the slot
+``<work_changes>`` holds them: their JSON by the prompts' own rule
+(``llm.prompt_json``, ``<`` and ``>`` escaped) — about 572 tokens at the
+router's 3.5 characters a token, the number the explanation's ceilings count
+(``config/submission_paths.yaml``). A heading is the student's: its length is
+not ours to bound."""
 
 _TEXT_SUFFIXES: Final = frozenset({"md", "markdown", "txt"})
 _PYTHON_SUFFIXES: Final = frozenset({"py"})
@@ -268,13 +278,18 @@ def compare(before: WorkBlocks, after: WorkBlocks) -> BlockChanges:
 
 
 def change_lines(
-    changes: BlockChanges, *, limit: int = MAX_CHANGE_LINES
+    changes: BlockChanges,
+    *,
+    limit: int = MAX_CHANGE_LINES,
+    max_chars: int = MAX_CHANGE_CHARS,
 ) -> tuple[str, ...]:
     """The changes as the explanation is shown them: one block a line.
 
     ``removed``, then ``changed``, then ``added``, each with the block's
-    :attr:`BlockKey.label`; at most ``limit`` lines, the last of them
-    counting the rest when there are more.
+    :attr:`BlockKey.label`; at most ``limit`` lines and ``max_chars``
+    characters of their JSON (:data:`MAX_CHANGE_CHARS`), the last line
+    counting the rest when there are more. A line is never cut in the middle:
+    one that does not fit is counted with the rest.
 
     >>> change_lines(
     ...     BlockChanges(
@@ -290,10 +305,21 @@ def change_lines(
         *(f"changed: {key.label}" for key in changes.changed),
         *(f"added: {key.label}" for key in changes.added),
     ]
-    if len(lines) <= limit:
+    if len(lines) <= limit and _slot_chars(lines) <= max_chars:
         return tuple(lines)
     kept = lines[: limit - 1]
-    return (*kept, f"… and {len(lines) - len(kept)} more")
+    while kept and _slot_chars([*kept, _more(len(lines) - len(kept))]) > max_chars:
+        kept.pop()
+    return (*kept, _more(len(lines) - len(kept)))
+
+
+def _more(count: int) -> str:
+    return f"… and {count} more"
+
+
+def _slot_chars(lines: Sequence[str]) -> int:
+    """The characters ``lines`` take in their slot, as the prompt renders them."""
+    return len(prompt_json(list(lines), sort_keys=True))
 
 
 # ── Cutting a file ──

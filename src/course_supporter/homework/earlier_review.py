@@ -100,7 +100,8 @@ The changes of the work's structure (task 13b, step 2):
     (``homework/work_blocks.py``) were removed, added or changed since the
     earlier attempt — the attempt the memory reads, at any version of the
     task — as their keys alone, at most ``work_blocks.MAX_CHANGE_LINES``
-    lines: a cause several criteria not met may share. Its work is read by
+    lines and ``work_blocks.MAX_CHANGE_CHARS`` characters of the slot's
+    JSON: a cause several criteria not met may share. Its work is read by
     the same :class:`EarlierWorkSource`. No such attempt, no source, a work
     that cannot be read, or no work of this attempt — nothing is shown; an
     error is logged by its kind alone.
@@ -368,8 +369,13 @@ class DoorsEarlierWork:
     attempt's own languages and
     :func:`~course_supporter.homework.path_runner.read_text_work` for the
     file — the code the body read it with when it was sent, as
-    ``scripts/record_evaluation_input.py`` reads a submission. The download
-    is a temporary file, deleted once read.
+    ``scripts/record_evaluation_input.py`` reads a submission. A project's
+    file is read by its own door's reading parts
+    (:func:`~course_supporter.homework.project_submission.read_project_work`,
+    task 13b, step 2): the student's files against the submission's own
+    base, as its evaluation was handed them — the safeguard's origin alone
+    reads a project's earlier work. The download is a temporary file,
+    deleted once read; nothing else is read from S3.
     """
 
     def __init__(self, s3: S3Client) -> None:
@@ -382,6 +388,8 @@ class DoorsEarlierWork:
             door_languages,
             read_text_work,
         )
+        from course_supporter.homework.project_submission import read_project_work
+        from course_supporter.models.source import AssignmentType
 
         key = self._s3.extract_key(submission.file_url)
         if key is None:
@@ -390,6 +398,14 @@ class DoorsEarlierWork:
         path = await self._s3.download_file(key)
         try:
             languages = await door_languages(session, submission)
+            task = languages.task
+            if task is not None and task.task_type == AssignmentType.PROJECT.value:
+                return await read_project_work(
+                    session,
+                    submission,
+                    file_bytes=path.read_bytes(),
+                    languages=languages.verify,
+                )
             return read_text_work(
                 filename=submission.original_filename or path.name,
                 file_bytes=path.read_bytes(),

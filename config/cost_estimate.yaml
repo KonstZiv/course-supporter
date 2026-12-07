@@ -65,7 +65,8 @@ review:
   # у спостережених даних такого випадку не було, калібрування його не покриває.
   # prompts/review_explanation/v6.md 15693 chars - prompts/review_explanation/v5.md 13736 = 1957 chars = 560 tokens: 10399 + 560
   # (recounted for the stage's prompt v6 on 2026-12-07, task 13b, step 2 — the rule "One cause, one remark" and the slot of the
-  # work's changed blocks, at most 20 lines, not counted; the calibrated 10399 above stays the measured part)
+  # work's changed blocks, at most 20 lines and 2000 characters (work_blocks.MAX_CHANGE_CHARS), not counted here:
+  # its bound is counted in the stage's ceilings (submission_paths.yaml); the calibrated 10399 above stays the measured part)
   review_explanation: {prompt_tokens: 10959, output_tokens: 8475, calls: 1, calibrated: true}
 
   # The topic question of the reply screen (task 12a, K3): on no path, so no

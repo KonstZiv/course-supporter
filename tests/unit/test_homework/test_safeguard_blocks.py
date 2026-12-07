@@ -35,6 +35,7 @@ from course_supporter.homework.criteria_verdicts import (
     read_answer,
     settle_verdicts,
 )
+from course_supporter.homework.work_blocks import change_lines, compare
 from course_supporter.storage.submission_verdict_repository import VerdictRecord
 
 MET = VerdictValue.MET
@@ -560,3 +561,72 @@ class TestTheLogLine:
             "block_changed",
             "work_changed",
         }
+
+
+# ── The same file under another name (addendum 4, 2026-12-07) ──
+
+_TASKS = _work(("tasks.md", _homework(1, 2, 3)))
+_RENAMED = _work(("tasks-wrong.md", _homework(1, 2)))
+_SOLUTION = ("main.py", "def solve(n):\n    return n * n\n")
+
+
+def _project(*files: tuple[str, str]) -> SubmittedWork:
+    return _work(_SOLUTION, *files)
+
+
+class TestTheSameFileUnderAnotherName:
+    """The scenario of 2026-12-04 as it was handed in: ``tasks.md`` at 07:51,
+    then ``tasks-wrong.md`` at 08:03 — the same single file, task 3 removed.
+    A work of one file is the same file whatever its name; a project's files
+    are matched by path, as before."""
+
+    def test_the_list_of_changes_names_only_the_blocks_of_task_3(self) -> None:
+        lines = change_lines(compare(_TASKS.blocks, _RENAMED.blocks))
+
+        assert lines == (
+            "removed: tasks-wrong.md :: Домашня робота :: Задача 3",
+            "removed: tasks-wrong.md :: Домашня робота :: Задача 3 :: Розв'язок",
+            "removed: tasks-wrong.md :: Домашня робота :: Задача 3 :: Тести",
+        )
+
+    def test_a_place_in_the_unchanged_task_1_is_kept(self) -> None:
+        origins = {"c3": _origin(_TASKS, "x1 = 1 * 1")}
+        assert origins["c3"].verdict.quote_file == "tasks.md"
+
+        c3 = _settle(_list(c3="place"), _RENAMED, origins=origins)["c3"]
+
+        assert _kept(c3)
+        assert c3.model_verdict is NOT_MET
+        assert (c3.quote_file, c3.quote_lines) == ("tasks-wrong.md", (5, 5))
+
+    def test_an_item_of_the_whole_work_still_sees_task_3_gone(self) -> None:
+        c1 = _settle(
+            _list(c1="work"), _RENAMED, origins={"c1": _origin(_TASKS, "## Задача 3")}
+        )["c1"]
+
+        assert _declined(c1, SafeguardDecline.WORK_CHANGED)
+
+    def test_a_rename_alone_is_no_change(self) -> None:
+        same = _work(("tasks (1).md", _homework(1, 2, 3)))
+
+        assert compare(_TASKS.blocks, same.blocks).removed == ()
+        c1 = _settle(
+            _list(c1="work"), same, origins={"c1": _origin(_TASKS, "## Задача 3")}
+        )["c1"]
+        assert _kept(c1)
+
+    def test_a_project_matches_its_files_by_path(self) -> None:
+        then = _project(("tasks.md", _homework(1, 2, 3)))
+        now = _project(("tasks-wrong.md", _homework(1, 2)))
+
+        changes = compare(then.blocks, now.blocks)
+        c3 = _settle(
+            _list(c3="place"), now, origins={"c3": _origin(then, "x1 = 1 * 1")}
+        )["c3"]
+
+        assert {key.file for key in changes.removed} == {"tasks.md"}
+        assert len(changes.removed) == 10
+        assert {key.file for key in changes.added} == {"tasks-wrong.md"}
+        assert len(changes.added) == 7
+        assert changes.changed == ()
+        assert _declined(c3, SafeguardDecline.BLOCK_CHANGED)

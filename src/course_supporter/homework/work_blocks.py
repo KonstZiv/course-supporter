@@ -16,6 +16,8 @@ Interface:
     :class:`BlockKind`, :class:`BlockKey`, :class:`Block` — a block and its key.
     :class:`WorkBlocks` — a work cut into blocks: :meth:`WorkBlocks.get`,
     :meth:`WorkBlocks.holding`, :meth:`WorkBlocks.same_work`.
+    :func:`paired` — an earlier work keyed as a later one reads it: the one
+    place where two works are matched, for the safeguard and the explanation.
     :func:`compare`, :class:`BlockChanges` — the blocks removed, added and
     changed between two works; :func:`change_lines` — the same as the lines
     the explanation is shown.
@@ -37,7 +39,10 @@ The blocks (each file of a work on its own — a project file by file):
   (``has_lines`` false: docx, pdf) is one block.
 
 A key is the file, the kind, the path and an ordinal: 1, and 2, 3… for the
-next blocks of the same file, kind and path. A text before the first heading
+next blocks of the same file, kind and path. Two works of exactly one file
+each are the same file, whatever its name (:func:`paired`): the file's name is
+then no part of the match. A work of several files — a project — is matched
+by path. A text before the first heading
 and a rest of the module of nothing but whitespace are no block: adding a
 blank line is no change. "A block has not changed" — its :func:`squeezed`
 text is the same: NFC, no byte-order mark, no whitespace at all, the
@@ -59,7 +64,7 @@ import unicodedata
 import warnings
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from types import MappingProxyType
 from typing import Final, Protocol
@@ -208,9 +213,30 @@ class WorkBlocks:
                 continue
             by_file[file.name] = _cut(file)
             texts[file.name] = squeezed(file.text)
+        self._hold(by_file, texts)
+
+    def _hold(
+        self, by_file: dict[str, tuple[Block, ...]], texts: dict[str, str]
+    ) -> None:
+        """Keep the blocks by the file's own name and the texts by their key's."""
         self._by_file: Mapping[str, tuple[Block, ...]] = MappingProxyType(by_file)
         self._texts: Mapping[str, str] = MappingProxyType(texts)
         self._by_key = {block.key: block for block in self.blocks}
+
+    def _keyed_as(self, name: str) -> WorkBlocks:
+        """This work of one file, its blocks keyed under the file name ``name``.
+
+        :meth:`holding` still finds them by the file's own name: the name a
+        quote of this work was placed in.
+        """
+        [(own, blocks)] = self._by_file.items()
+        [text] = self._texts.values()
+        work = WorkBlocks(())
+        work._hold(
+            {own: tuple(replace(b, key=replace(b.key, file=name)) for b in blocks)},
+            {name: text},
+        )
+        return work
 
     @property
     def blocks(self) -> tuple[Block, ...]:
@@ -261,8 +287,36 @@ class BlockChanges:
     changed: tuple[BlockKey, ...]
 
 
+def paired(before: WorkBlocks, after: WorkBlocks) -> WorkBlocks:
+    """``before`` keyed as ``after`` reads it — where two works are matched.
+
+    Addendum 4 (2026-12-07): when each of the two works is exactly one file,
+    it is the same file, whatever its name — ``tasks.md`` handed in again as
+    ``tasks-wrong.md`` or ``tasks (1).md``. The file's name is then no part of
+    the match: the earlier file's blocks are keyed under the later file's
+    name, so a section left as it was is the same block, and a key's label
+    keeps the name the work has now. A work of several files — a project —
+    is matched by path, as it is. Both readers match through this function:
+    :func:`compare` (the explanation's list of changes) and the safeguard
+    (``criteria_verdicts._kept_by_safeguard``).
+
+    >>> before = WorkBlocks([_File("tasks.md", "# One\\nx\\n")])
+    >>> after = WorkBlocks([_File("tasks-wrong.md", "# One\\nx\\n")])
+    >>> [b.key.label for b in paired(before, after).blocks]
+    ['tasks-wrong.md :: One']
+    """
+    if len(before._by_file) != 1 or len(after._by_file) != 1:
+        return before
+    [name] = after._by_file
+    return before if name in before._by_file else before._keyed_as(name)
+
+
 def compare(before: WorkBlocks, after: WorkBlocks) -> BlockChanges:
-    """The blocks removed, added and changed from ``before`` to ``after``."""
+    """The blocks removed, added and changed from ``before`` to ``after``.
+
+    The two works are matched by :func:`paired`.
+    """
+    before = paired(before, after)
     removed = tuple(
         block.key for block in before.blocks if after.get(block.key) is None
     )

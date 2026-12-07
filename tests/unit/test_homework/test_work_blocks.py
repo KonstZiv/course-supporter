@@ -24,6 +24,7 @@ from course_supporter.homework.work_blocks import (
     WorkBlocks,
     change_lines,
     compare,
+    paired,
 )
 from course_supporter.llm.prompt_json import prompt_json
 
@@ -286,6 +287,46 @@ class TestCompare:
         assert len(lines) == work_blocks.MAX_CHANGE_LINES == 20
         assert lines[-1] == "… and 6 more"
         assert lines[0] == "added: w.md :: T0"
+
+
+class TestPaired:
+    """Addendum 4: two works of one file each are the same file, whatever its
+    name; works of several files are matched by path."""
+
+    def test_one_file_each_is_keyed_under_the_later_name(self) -> None:
+        before = _cut("tasks.md", _HOMEWORK)
+        after = _cut("tasks (1).md", _HOMEWORK)
+
+        keyed = paired(before, after)
+
+        assert _keys(keyed) == _keys(after)
+        assert [block.squeezed for block in keyed.blocks] == [
+            block.squeezed for block in before.blocks
+        ]
+        assert keyed.same_work(after)
+        assert [block.key for block in keyed.holding("tasks.md", (6, 6))] == [
+            BlockKey("tasks (1).md", S, ("Задача 1", "Тести"))
+        ], "a quote of the earlier work is still found by its own file's name"
+
+    def test_the_same_name_is_the_same_work(self) -> None:
+        before = _cut("tasks.md", _HOMEWORK)
+        assert paired(before, _cut("tasks.md", "# Інше\n")) is before
+
+    def test_several_files_are_matched_by_path(self) -> None:
+        before = WorkBlocks([_File("a.md", "# A\nx\n"), _File("b.py", "x = 1\n")])
+        after = WorkBlocks([_File("a2.md", "# A\nx\n"), _File("b.py", "x = 1\n")])
+
+        assert paired(before, after) is before
+        assert change_lines(compare(before, after)) == (
+            "removed: a.md :: A",
+            "added: a2.md :: A",
+        )
+
+    def test_one_file_against_two_is_matched_by_path(self) -> None:
+        before = _cut("a.md", "# A\nx\n")
+        after = WorkBlocks([_File("a2.md", "# A\nx\n"), _File("b.py", "x = 1\n")])
+
+        assert paired(before, after) is before
 
 
 class TestTheCharactersOfTheSlot:

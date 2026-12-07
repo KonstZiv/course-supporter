@@ -218,7 +218,13 @@ from course_supporter.homework.criteria_form import (
     ItemScope,
 )
 from course_supporter.homework.criteria_list_service import CriteriaInForce
-from course_supporter.homework.work_blocks import Block, WorkBlocks, ignored, squeezed
+from course_supporter.homework.work_blocks import (
+    Block,
+    WorkBlocks,
+    ignored,
+    paired,
+    squeezed,
+)
 from course_supporter.llm.error_categories import StructuralRetryError
 from course_supporter.models.review_structure import PassBasis
 from course_supporter.remark_kinds import CommentTopic, RemarkState
@@ -315,8 +321,9 @@ for an item without the mark — changed since its origin, the latest earlier
 submission where the model itself said "met" (``_kept_by_safeguard``,
 ``homework/work_blocks.py``); a kept row names the origin; an item marked
 ``place`` whose text has a sign of the whole work is read as ``work``
-(:data:`WHOLE_WORK_SIGNS`, addendum 3 of 2026-12-07, inside 13, never released
-before it). It enters the evaluator's
+(:data:`WHOLE_WORK_SIGNS`, addendum 3 of 2026-12-07), and two works of one file
+each are the same file, whatever its name (``work_blocks.paired``, addendum
+4) — both inside 13, never released before it. It enters the evaluator's
 version (:func:`~course_supporter.homework.evaluator_version.evaluator_version`):
 prompts and models the version sees itself, the code only through this number,
 so a review written by other code is never given again as a copy of unchanged
@@ -1459,9 +1466,12 @@ def _kept_by_safeguard(
         if row.quote_line_start is not None and row.quote_line_end is not None
         else None
     )
-    # Its blocks by where the quote stood THEN — never by a search for the
-    # quote's text, which may stand in another block too.
-    then = origin.work.holding(row.quote_file, lines)
+    # The origin's work keyed as this one reads it (work_blocks.paired: one
+    # file each — the same file, whatever its name). Its blocks by where the
+    # quote stood THEN — never by a search for the quote's text, which may
+    # stand in another block too.
+    origin_work = paired(origin.work, work.blocks)
+    then = origin_work.holding(row.quote_file, lines)
     if not then:
         return SafeguardDecline.ORIGIN_UNREADABLE
     now = [work.blocks.get(block.key) for block in then]
@@ -1471,7 +1481,7 @@ def _kept_by_safeguard(
             for block, before in zip(now, then, strict=True)
         ):
             return SafeguardDecline.BLOCK_CHANGED
-    elif not work.blocks.same_work(origin.work):
+    elif not work.blocks.same_work(origin_work):
         return SafeguardDecline.WORK_CHANGED
     present = [block for block in now if block is not None]
     place = work.find_within(row.quote, present) if len(present) == len(then) else None

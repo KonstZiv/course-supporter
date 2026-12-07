@@ -474,10 +474,13 @@ class TestTheSecondAttemptIsEvaluatedWithTheFirstsMemory:
         assert "solve" not in mark_json
         assert "Doubles" not in mark_json
         assert "Немає" not in mark_json
-        # The doors read the earlier attempt's own file, after this one's.
+        # The doors read the earlier attempt's own file, after this one's;
+        # the explanation reads it once more, for the blocks of the work
+        # changed since (task 13b, step 2: ``read_work_changes``).
         assert s3.downloaded == [
             "homework/1/answers.py",
             "homework/2/answers.py",
+            "homework/1/answers.py",
             "homework/1/answers.py",
         ]
 

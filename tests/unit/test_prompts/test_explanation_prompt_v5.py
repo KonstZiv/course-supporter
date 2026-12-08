@@ -32,8 +32,11 @@ The locks:
 * the prompts name the field the code fills in — ``hint_rung``;
 * rung 2 forbids the ready call with the work's names, rung 3 asks for the
   name of the technique together with its example;
-* the stage's request for a criterion on rung 3 with ``example_limit`` 0
-  carries the rung, the limit and the permission of the example — together.
+* v5's request for a criterion on rung 3 with ``example_limit`` 0 carries
+  the rung, the limit and the permission of the example — together.
+
+The stages read v6 since task 13b, step 2 (``test_explanation_prompt_v6.py``):
+v6 is v5 with two marked blocks, so every lock here holds for it too.
 """
 
 from __future__ import annotations
@@ -235,10 +238,10 @@ class TestTheRequestOfTheStage:
     def test_rung_three_at_limit_zero_carries_the_permission_of_its_example(
         self,
     ) -> None:
-        """The model reads the rung and the limit 0 in the user message, and
+        """v5's model reads the rung and the limit 0 in the user message, and
         the permission that lets rung 3's one example past that limit in the
         system message."""
-        system, user = _rendered(_the_stages_prompt(), _context({"c4": 3}))
+        system, user = _rendered("review_explanation/v5.md", _context({"c4": 3}))
 
         assert '"example_limit": 0' in user
         assert '"hint_rung": 3, "id": "c4"' in user
@@ -250,14 +253,20 @@ class TestTheRequestOfTheStage:
         """c1 is met and c2.p2 is a point: the code gives them no rung, and a
         rung given to them by mistake is not shown either."""
         _, user = _rendered(
-            _the_stages_prompt(), _context({"c1": 3, "c2": 2, "c2.p2": 3})
+            "review_explanation/v5.md", _context({"c1": 3, "c2": 2, "c2.p2": 3})
         )
         assert user.count('"hint_rung"') == 1
         assert '"hint_rung": 2, "id": "c2"' in user
 
-    def test_the_stage_reads_v5(self) -> None:
-        assert _the_stages_prompt() == "review_explanation/v5.md"
+    def test_the_stage_read_v5_until_v6(self) -> None:
+        """The stages read v5 and v5_with_replies from task 12b (2026-12-03)
+        until task 13b, step 2 (2026-12-07), which moved them to v6 and
+        v6_with_replies (``test_explanation_prompt_v6.py``); v5 stays beside
+        them as history."""
+        assert _the_stages_prompt() == "review_explanation/v6.md"
         assert (
             _the_stages_prompt("review_explanation_with_replies")
-            == "review_explanation/v5_with_replies.md"
+            == "review_explanation/v6_with_replies.md"
         )
+        assert (_DIR / "v5.md").is_file()
+        assert (_DIR / "v5_with_replies.md").is_file()

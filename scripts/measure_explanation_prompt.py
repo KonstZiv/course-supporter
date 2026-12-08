@@ -1,4 +1,4 @@
-"""Measure the explanation prompts v4 and v5 on one recorded input.
+"""Measure the explanation prompts v5 and v6 on one recorded input.
 
 Each prompt is rendered from the recorded input exactly as the stage renders
 it, and sent ONCE to the first rung of ``review_explanation`` in
@@ -8,8 +8,8 @@ The logic is ``course_supporter.homework.explanation_measure``.
 Usage (from the repository root)::
 
     # what would be sent, and whether the user messages are the same: no call
-    # (v5's differs from v4's by design when the record keeps the rungs of
-    # the hints, task 12b)
+    # (v6's differs from v5's by design: it holds the list of the work's
+    # changed blocks, empty or not, task 13b)
     uv run python scripts/measure_explanation_prompt.py RECORD.json --dry-run
 
     # one paid call per prompt; the first rung's key from the environment
@@ -17,7 +17,7 @@ Usage (from the repository root)::
     uv run python scripts/measure_explanation_prompt.py RECORD.json --out DIR
 
 ``RECORD.json`` is written by ``scripts/record_explanation_input.py``. ``DIR``
-receives ``v4.answer.json``, ``v5.answer.json`` and ``summary.json``: tokens,
+receives ``v5.answer.json``, ``v6.answer.json`` and ``summary.json``: tokens,
 price from the registry (``config/external_services.yaml``), the check of
 each answer against the facts, and the recorder's provenance. The record and
 the answers hold a student's work: keep them out of the repository.
@@ -25,8 +25,13 @@ the answers hold a student's work: keep them out of the repository.
 Exit code: 0 when every prompt got an answer that agrees with the facts,
 1 otherwise (the summary says which and why). A dry run exits 0 once every
 request is captured: whether the user messages are the same is reported, not
-required — v5's user message shows the rung of each criterion not met when
-the record keeps them, v4's does not.
+required — v6's user message holds the slot of the work's changed blocks,
+v5's does not.
+
+The same pair of the stage with replies (``v5_with_replies``,
+``v6_with_replies``) needs the replies a record does not keep: it is measured
+by ``scripts/measure_replies.py --explanation-prompt
+prompts/review_explanation/v5_with_replies.md`` beside the stage's own v6.
 """
 
 from __future__ import annotations
@@ -60,7 +65,7 @@ def _arguments(argv: list[str] | None) -> argparse.Namespace:
         "--prompts",
         nargs="+",
         default=list(PROMPT_REFS),
-        help="prompt files to compare (default: v4 and v5)",
+        help="prompt files to compare (default: v5 and v6)",
     )
     parser.add_argument(
         "--dry-run",

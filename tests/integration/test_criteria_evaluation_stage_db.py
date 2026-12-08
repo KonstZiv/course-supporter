@@ -325,6 +325,26 @@ async def submission(
     )
 
 
+class _EarlierWorks:
+    """The earlier works as the doors would read them, by submission id
+    (``earlier_review.EarlierWorkSource``); the ids it was asked for kept."""
+
+    def __init__(self, works: dict[uuid.UUID, tuple[WorkFile, ...]]) -> None:
+        self._works = works
+        self.asked: list[uuid.UUID] = []
+
+    async def read(
+        self, session: AsyncSession, submission: HomeworkSubmission
+    ) -> DoorReading:
+        del session
+        self.asked.append(submission.id)
+        files = self._works[submission.id]
+        return DoorReading(
+            text="\n".join(f"--- {f.name} ---\n{f.text}" for f in files),
+            files=files,
+        )
+
+
 def _context(
     session: AsyncSession,
     router: Any,
@@ -333,6 +353,7 @@ def _context(
     work: tuple[WorkFile, ...] = _FILES,
     submission_text: str = _WORK,
     door: DoorReading | None = None,
+    earlier_work: _EarlierWorks | None = None,
 ) -> StageContext:
     config = load_path_config(_REPO_ROOT / "config" / "submission_paths.yaml")
     return StageContext(
@@ -347,6 +368,7 @@ def _context(
         session_factory=AsyncMock(),
         door=door,
         work=work,
+        earlier_work=earlier_work,
     )
 
 
@@ -359,6 +381,7 @@ async def _evaluate(
     work: tuple[WorkFile, ...] = _FILES,
     submission_text: str = _WORK,
     door: DoorReading | None = None,
+    earlier_work: _EarlierWorks | None = None,
 ) -> StageOutcome:
     context = _context(
         session,
@@ -367,6 +390,7 @@ async def _evaluate(
         work=work,
         submission_text=submission_text,
         door=door,
+        earlier_work=earlier_work,
     )
     return await evaluate_criteria(
         context,
@@ -699,6 +723,16 @@ class TestTheSafeguard:
         )
         return earlier
 
+    @staticmethod
+    def _says_c1_is_not_met() -> _Router:
+        return _Router(
+            _answer(
+                _not_met("c1", "Функцію не визначено."),
+                _met("c2.p1", _P1_QUOTE),
+                _not_met("c2.p2"),
+            )
+        )
+
     async def test_an_earlier_met_of_the_same_list_is_kept_and_logged(
         self,
         db_session: AsyncSession,
@@ -707,6 +741,7 @@ class TestTheSafeguard:
         root: CourseNode,
         doc: AuthoredDocument,
     ) -> None:
+        """Its origin's work is this one: no block changed (task 13b)."""
         earlier = await self._earlier(
             db_session,
             tenant=seed_tenant,
@@ -718,16 +753,12 @@ class TestTheSafeguard:
         current = await _submission(
             db_session, tenant=seed_tenant, student=student, root=root, doc=doc
         )
-        router = _Router(
-            _answer(
-                _not_met("c1", "Функцію не визначено."),
-                _met("c2.p1", _P1_QUOTE),
-                _not_met("c2.p2"),
-            )
-        )
+        works = _EarlierWorks({earlier.id: _FILES})
 
         with capture_logs() as logs:
-            await _evaluate(db_session, router, current)
+            await _evaluate(
+                db_session, self._says_c1_is_not_met(), current, earlier_work=works
+            )
 
         rows = await _rows(db_session, current)
         assert rows["c1"].verdict == VerdictValue.MET
@@ -735,9 +766,135 @@ class TestTheSafeguard:
         assert rows["c1"].safeguard_submission_id == earlier.id
         assert rows["c1"].quote == _C1_QUOTE
         kept = [e for e in logs if e["event"] == "criteria_evaluation_safeguard_kept"]
-        assert [(e["item_id"], e["earlier_submission_id"]) for e in kept] == [
-            ("c1", str(earlier.id))
+        assert [
+            (e["item_id"], e["earlier_submission_id"], e["scope"]) for e in kept
+        ] == [("c1", str(earlier.id), None)]
+        assert works.asked == [earlier.id], "the origin's work read once"
+
+    async def test_the_origin_is_where_the_model_said_met_not_the_kept_row(
+        self,
+        db_session: AsyncSession,
+        seed_tenant: Tenant,
+        student: Student,
+        root: CourseNode,
+        doc: AuthoredDocument,
+    ) -> None:
+        """The chain: the first submission's "met" is the model's own; the
+        second's was kept by the safeguard; the third keeps it from the
+        first, whose work it reads — never from the second."""
+        origin = await self._earlier(
+            db_session,
+            tenant=seed_tenant,
+            student=student,
+            root=root,
+            doc=doc,
+            source_id=_LIST_ID,
+        )
+        works = _EarlierWorks({origin.id: _FILES})
+        second = await _submission(
+            db_session, tenant=seed_tenant, student=student, root=root, doc=doc
+        )
+        await _evaluate(
+            db_session, self._says_c1_is_not_met(), second, earlier_work=works
+        )
+        assert (await _rows(db_session, second))["c1"].safeguard_fired is True
+        third = await _submission(
+            db_session, tenant=seed_tenant, student=student, root=root, doc=doc
+        )
+
+        await _evaluate(
+            db_session, self._says_c1_is_not_met(), third, earlier_work=works
+        )
+
+        c1 = (await _rows(db_session, third))["c1"]
+        assert (c1.verdict, c1.safeguard_submission_id) == (
+            VerdictValue.MET,
+            origin.id,
+        )
+        assert works.asked == [origin.id, origin.id]
+
+    async def test_a_changed_work_keeps_nothing_and_the_reason_is_logged(
+        self,
+        db_session: AsyncSession,
+        seed_tenant: Tenant,
+        student: Student,
+        root: CourseNode,
+        doc: AuthoredDocument,
+    ) -> None:
+        """c1 has no mark: of the whole work, and the origin's work had one
+        more function."""
+        earlier = await self._earlier(
+            db_session,
+            tenant=seed_tenant,
+            student=student,
+            root=root,
+            doc=doc,
+            source_id=_LIST_ID,
+        )
+        current = await _submission(
+            db_session, tenant=seed_tenant, student=student, root=root, doc=doc
+        )
+        then = (WorkFile("solution.py", _WORK + "\n\ndef extra():\n    pass\n", True),)
+
+        with capture_logs() as logs:
+            await _evaluate(
+                db_session,
+                self._says_c1_is_not_met(),
+                current,
+                earlier_work=_EarlierWorks({earlier.id: then}),
+            )
+
+        c1 = (await _rows(db_session, current))["c1"]
+        assert (c1.verdict, c1.model_verdict, c1.safeguard_submission_id) == (
+            VerdictValue.NOT_MET,
+            VerdictValue.NOT_MET,
+            None,
+        )
+        declined = [
+            e for e in logs if e["event"] == "criteria_evaluation_safeguard_declined"
         ]
+        assert [
+            (e["item_id"], e["reason"], e["unscoped"], e["origin_submission_id"])
+            for e in declined
+        ] == [("c1", "work_changed", True, str(earlier.id))]
+
+    async def test_an_origin_work_not_read_keeps_nothing(
+        self,
+        db_session: AsyncSession,
+        seed_tenant: Tenant,
+        student: Student,
+        root: CourseNode,
+        doc: AuthoredDocument,
+    ) -> None:
+        await self._earlier(
+            db_session,
+            tenant=seed_tenant,
+            student=student,
+            root=root,
+            doc=doc,
+            source_id=_LIST_ID,
+        )
+        current = await _submission(
+            db_session, tenant=seed_tenant, student=student, root=root, doc=doc
+        )
+
+        with capture_logs() as logs:
+            await _evaluate(
+                db_session,
+                self._says_c1_is_not_met(),
+                current,
+                earlier_work=_EarlierWorks({}),
+            )
+
+        c1 = (await _rows(db_session, current))["c1"]
+        assert (c1.verdict, c1.safeguard_submission_id) == (VerdictValue.NOT_MET, None)
+        reasons = [
+            e["reason"]
+            for e in logs
+            if e["event"] == "criteria_evaluation_safeguard_declined"
+        ]
+        assert reasons == ["origin_unreadable"]
+        assert any(e["event"] == "criteria_evaluation_origin_unreadable" for e in logs)
 
     async def test_another_lists_met_is_not_kept(
         self,

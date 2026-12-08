@@ -29,7 +29,10 @@ from course_supporter.agents.review_explainer import ExplanationInput
 from course_supporter.criteria_kinds import CriteriaLayer
 from course_supporter.homework import replies_measure
 from course_supporter.homework.criteria_form import Criterion
-from course_supporter.homework.explanation_measure import record_of
+from course_supporter.homework.explanation_measure import (
+    PROMPT_REFS_WITH_REPLIES,
+    record_of,
+)
 from course_supporter.homework.path_config import (
     ModelStage,
     load_path_config,
@@ -330,6 +333,54 @@ class TestTheStand:
         # Nothing came back: what is priced is the input alone, estimated.
         assert all(call.content is None for call in stand.calls)
         assert {call.cost_kind for call in stand.calls} == {"estimated"}
+
+    async def test_the_pair_of_the_explanation_with_replies_is_sent(
+        self, stages: dict[str, ModelStage], registry: ModelRegistryConfig
+    ) -> None:
+        """Task 13b: v5_with_replies beside the stage's own v6_with_replies, on
+        one plan of the replies, each rendered as its stage built it — v5's
+        request without the slot of the changed blocks, v6's with it."""
+        evaluation, explanation = _records()
+        explanation["input"]["work_changes"] = ["changed: main.py :: fibonacci"]
+        provider = _Answering(joke="Гарна спроба! Відповідь.")
+
+        stand = await run_stand(
+            evaluation,
+            explanation,
+            _entries(),
+            stages=stages,
+            registry=registry,
+            provider_for=lambda _name: provider,
+            course="Python",
+            language="ukr",
+            hostile_run=False,
+            explanation_prompts=PROMPT_REFS_WITH_REPLIES,
+        )
+
+        explained = [
+            c for c in stand.calls if c.stage_name == "review_explanation_with_replies"
+        ]
+        assert [(c.label, c.prompt_ref) for c in explained] == [
+            ("explanation.with", "prompts/review_explanation/v6_with_replies.md"),
+            (
+                "explanation.with.v5_with_replies",
+                "prompts/review_explanation/v5_with_replies.md",
+            ),
+        ]
+        v6, v5 = [r for r in provider.requests if "<replies>" in r.prompt]
+        assert '<work_changes>\n["changed: main.py :: fibonacci"]\n</work_changes>' in (
+            v6.prompt
+        )
+        assert "work_changes" not in v5.prompt
+
+        def replies(request: LLMRequest) -> str:
+            return request.prompt.split("<replies>", 1)[1].split("</replies>", 1)[0]
+
+        assert replies(v5) == replies(v6), "one plan of the replies"
+        assert stand.checks == {
+            "explanation.with": "agrees",
+            "explanation.with.v5_with_replies": "agrees",
+        }
 
     async def test_what_it_measures_and_writes(
         self,

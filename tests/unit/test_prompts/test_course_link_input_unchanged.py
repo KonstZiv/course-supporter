@@ -27,6 +27,11 @@ places still change not a byte of either.
 The explanation prompt v5 (task 12b, 2026-12-03) moves the system message
 alone on this input, whose rows carry no rung: the stage's request is pinned
 anew, and v4 keeps its digest on the same input.
+
+The explanation prompt v6 (task 13b, step 2, 2026-12-07) adds to the user
+message the list of the work's changed blocks — empty on this input, a first
+attempt — and nothing else the links reach: the stage's request is pinned
+anew, and v5 keeps its digest on the same input.
 """
 
 from __future__ import annotations
@@ -70,10 +75,15 @@ from tests.unit.test_prompts.test_text_stage_inputs_unchanged import (
 # kept for v4's request on the same input. Re-taken the same day, on purpose:
 # v5's rungs 2 and 3 sharpened after the paid measurement (before:
 # bfe4a3f9…).
+#
+# The stage's re-taken on purpose by task 13b, step 2 (2026-12-07): the stage
+# reads prompt v6, whose user message adds the (here empty) list of the work's
+# changed blocks; v5's digest is kept for v5's request on the same input.
 _V2_REQUEST_DIGEST = "4383360f5b17c5b94e40a3e14434e644741374ab7ce506f34ab88043f94a4087"
 _V3_REQUEST_DIGEST = "965399c2d2f5f5f6b2dbfc6474880e3dce02e9f0811a67340d6d3bddb966a608"
 _V4_REQUEST_DIGEST = "4f8ba0a5fb7565ef97d3c749dc8744f7db924ab9e3929629318609bdd5c01961"
-_REQUEST_DIGEST = "3d3c301b913df0a06439a328e8f86946ea1715736cc282eef2fe5d00448f7e69"
+_V5_REQUEST_DIGEST = "3d3c301b913df0a06439a328e8f86946ea1715736cc282eef2fe5d00448f7e69"
+_REQUEST_DIGEST = "0fc8f09e4b2a80d60502498d401c1b0977b4f9cdc4aa2469824aa3c10060e975"
 
 
 def _place(title: str, paragraph: int, confidence: float) -> LinkCandidate:
@@ -123,7 +133,8 @@ _WITH_WEAK = _row(
 
 
 def _context(found: FoundCourseLinks, *, task_13: bool = True) -> dict[str, object]:
-    """The prompt's variables; ``task_13`` — as the stage builds them since."""
+    """The prompt's variables; ``task_13`` — as the stage builds them since
+    (the list of task 13b too: empty on a first attempt, unread before v6)."""
     facts = explanation_facts(_CRITERIA, _ROWS, layer=CriteriaLayer.MODEL)
     shown = review_explainer.ExplanationInput(
         task_title="Числа Фібоначчі",
@@ -134,6 +145,7 @@ def _context(found: FoundCourseLinks, *, task_13: bool = True) -> dict[str, obje
         language="Ukrainian",
         course_links=links_to_show(facts.unmet, found),
         example_limits=example_limits(len(_CRITERIA)) if task_13 else None,
+        work_changes=() if task_13 else None,
     )
     return review_explainer.render_context(shown)
 
@@ -168,14 +180,28 @@ def test_v3_moved_the_system_message_alone() -> None:
 
 
 def test_v5_moved_the_system_message_alone() -> None:
-    """v4 still renders the request pinned for it; v5, the stage's, renders the
-    same user message — no row of this input has a rung — and another system
-    message (task 12b)."""
+    """v4 still renders the request pinned for it; v5 renders the same user
+    message — no row of this input has a rung — and another system message
+    (task 12b)."""
     v4, v5 = "review_explanation/v4.md", "review_explanation/v5.md"
-    assert _the_stages_prompt() == v5
     for found in (_WITHOUT_WEAK, _WITH_WEAK):
         assert _digest(v4, _context(found)) == _V4_REQUEST_DIGEST
         system, user = _rendered(v5, _context(found))
         v4_system, v4_user = _rendered(v4, _context(found))
         assert user == v4_user
         assert system != v4_system
+
+
+def test_v6_moved_the_user_message_by_the_empty_list_alone() -> None:
+    """v5 still renders the request pinned for it; v6, the stage's, renders
+    v5's user message with the empty list of the work's changed blocks before
+    the submission, the links as they were (task 13b, step 2)."""
+    v5, v6 = "review_explanation/v5.md", "review_explanation/v6.md"
+    assert _the_stages_prompt() == v6
+    slot = "<work_changes>\n[]\n</work_changes>\n\n"
+    for found in (_WITHOUT_WEAK, _WITH_WEAK):
+        assert _digest(v5, _context(found)) == _V5_REQUEST_DIGEST
+        _, user = _rendered(v6, _context(found))
+        _, v5_user = _rendered(v5, _context(found))
+        head, tail = user.split("### The blocks of the work changed", 1)
+        assert head + tail.split(slot, 1)[1] == v5_user

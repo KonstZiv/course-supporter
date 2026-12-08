@@ -12,7 +12,9 @@ Purpose:
 
 What is rebuilt, and from where:
     * the facts, the course links, the task's texts and the language — by the
-      stage's own reads (``review_explanation.explanation_input``);
+      stage's own reads (``review_explanation.explanation_input``), the
+      changes of the work's structure since the previous attempt among them
+      (task 13b: that attempt's stored file, read by the same doors);
     * the language the path resolved — by the path runner's rule: the language
       named on the submission, the student's preference, the task's language;
     * the work's text — the stored file through Stage 1 and the text
@@ -50,6 +52,7 @@ from course_supporter.homework.doors import (
     assemble_submission_work,
     extract_document_text,
 )
+from course_supporter.homework.earlier_review import DoorsEarlierWork
 from course_supporter.homework.explanation_measure import STAGE_NAME, send_once
 from course_supporter.homework.review_explanation import explanation_input
 from course_supporter.jobs.job_type import JOB_SUBJECT_TYPE, JobType
@@ -73,6 +76,7 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from course_supporter.agents.review_explainer import ExplanationInput
+    from course_supporter.homework.criteria_verdicts import WorkFile
     from course_supporter.homework.path_config import ModelStage
     from course_supporter.llm.registry import ModelRegistryConfig
     from course_supporter.storage.s3 import S3Client
@@ -153,7 +157,7 @@ async def rebuild_input(
         for code in dict.fromkeys([task_doc.language, review_language.code])
         if code
     ]
-    work = await _read_the_work(s3, submission, languages)
+    work, files = await _read_the_work(s3, submission, languages)
 
     shown, language_code = await explanation_input(
         session,
@@ -161,6 +165,8 @@ async def rebuild_input(
         submission_text=work,
         language=review_language.code,
         text_type=True,
+        current_work=files,
+        earlier_work=DoorsEarlierWork(s3),
     )
     stored = await SubmissionVerdictRepository(session).get_explanation(
         tenant_id=submission.tenant_id, submission_id=submission.id
@@ -177,8 +183,8 @@ async def rebuild_input(
 
 async def _read_the_work(
     s3: S3Client, submission: HomeworkSubmission, languages: list[str]
-) -> str:
-    """The work's text, as the path runner's door reads a text task's file.
+) -> tuple[str, tuple[WorkFile, ...]]:
+    """The work's text and files, as the path runner's door reads a text task's.
 
     The same calls with the same arguments as
     ``homework/path_runner.py::_open_the_doors`` for a type that is neither a
@@ -202,13 +208,13 @@ async def _read_the_work(
             archive_skip_matcher=denylist_prefix,
             document_extractor=extract_document_text,
         )
-        text, _, _ = assemble_submission_work(
+        text, _, files = assemble_submission_work(
             result, file_bytes=file_bytes, filename=filename
         )
     except SecurityRejectedError as refused:
         msg = f"the doors refuse the stored file now: {refused.category.value}"
         raise ValueError(msg) from refused
-    return text
+    return text, files
 
 
 async def _register_rows(

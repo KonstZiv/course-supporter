@@ -22,6 +22,9 @@ Interface:
     :class:`RepeatReason` — why a verdict was asked about once more; the
     verdict row keeps it, so the share and the cost of repeats can be counted
     from the database by reason.
+    :class:`SafeguardDecline` — why the resubmission safeguard did not keep
+    an earlier "met" (task 13b): the log's alone, never stored, so the
+    "Extending" rule below does not bind it.
     :data:`CRITERION_ID_PATTERN`, :data:`POINT_ID_PATTERN` — the shape of their
     identifiers.
 
@@ -117,6 +120,26 @@ class RepeatReason(StrEnum):
     """The quote is the author's: in a file of the project's base (K3)."""
     NO_SENTENCE = "no_sentence"
     """A "not met" without a sentence on what is missing."""
+
+
+class SafeguardDecline(StrEnum):
+    """Why the resubmission safeguard did not keep an earlier "met" (task 13b).
+
+    ``homework/criteria_verdicts.py`` decides it (``_kept_by_safeguard``) for
+    an item whose latest earlier verdict on the same list was "met", and the
+    evaluation stage writes it to the log. Not stored: no row, no ``CHECK``,
+    no migration — the verdict row reads the model's answer, as any other.
+    """
+
+    NO_ORIGIN = "no_origin"
+    """No earlier submission where the model itself said "met" on the item."""
+    ORIGIN_UNREADABLE = "origin_unreadable"
+    """The work of that submission could not be read, or does not hold the
+    place of its quote."""
+    BLOCK_CHANGED = "block_changed"
+    """An item of one place: a block holding the quote changed or is gone."""
+    WORK_CHANGED = "work_changed"
+    """An item of the whole work, or one without the mark: the work changed."""
 
 
 CRITERION_ID_PATTERN: Final = r"^c[1-9][0-9]*$"

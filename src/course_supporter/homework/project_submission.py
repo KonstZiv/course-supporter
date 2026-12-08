@@ -320,6 +320,60 @@ async def process_project_submission(
     )
 
 
+async def read_project_work(
+    session: AsyncSession,
+    submission: HomeworkSubmission,
+    *,
+    file_bytes: bytes,
+    languages: Sequence[str],
+) -> DoorReading:
+    """The student's files of a project, as its door read them: reads only.
+
+    For a reader of an earlier submission -- the safeguard's origin (task 13b,
+    step 2), whose blocks must be cut from the very files the door handed the
+    evaluation then. The door's own steps of :func:`process_project_submission`,
+    by the same functions and in the same order: the archive normalized with
+    the same limits, every text through the same screen
+    (:func:`_screen_snapshot`), the delta against the submission's own base
+    -- its manifest, read from the base's row -- and the student's files new
+    and changed against it (:func:`_student_work`). Nothing that door writes:
+    no snapshot, no column, no refusal. The delta context is not built: it
+    reads the base's snapshot from S3, and no reader of an earlier project
+    needs it -- ``text`` is empty; ``files``, ``not_opened``, ``flags`` and
+    ``unread_changes`` are the door's.
+
+    Raises:
+        ValueError: The file's name names no archive.
+        NormalizerError: The archive does not normalize.
+        SecurityRejectedError: The screen refuses a text.
+    """
+    archive_kind = archive_kind_for_filename(submission.original_filename or "")
+    if archive_kind is None:
+        msg = "the project's file names no archive"
+        raise ValueError(msg)
+    snapshot = normalize_archive(
+        file_bytes, archive_kind=archive_kind, limits=_PROJECT_NORMALIZE_LIMITS
+    )
+    screen = _screen_snapshot(snapshot.canonical_zip, snapshot.manifest, languages)
+    base_manifest = _EMPTY_MANIFEST
+    if submission.base_id is not None:
+        base = await ProjectBaseRepository(session).get_by_id(submission.base_id)
+        if base is not None and base.manifest is not None:
+            base_manifest = manifest_from_jsonb(base.manifest)
+    delta = compute_delta(base_manifest, snapshot.manifest)
+
+    def read_text(side: Side, entry: ManifestEntry) -> str | None:
+        return screen.texts.get(entry.path) if side == "sub" else None
+
+    return DoorReading(
+        text="",
+        not_opened=screen.not_opened,
+        flags=screen.flags,
+        files=_student_work(delta, snapshot.manifest, read_text),
+        unread_changes=_unread_changes(delta, snapshot.manifest, screen.not_opened),
+    )
+
+
 def _student_work(
     delta: Delta, sub_manifest: Manifest, read_text: ReadText
 ) -> tuple[WorkFile, ...]:

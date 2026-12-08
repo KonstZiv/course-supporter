@@ -40,11 +40,14 @@ Purpose:
       and :func:`.outlook.student_outlook` take these very numbers and round
       nothing of their own.
 
-      ``status``: ``ready`` — the sample has a review with a fact;
-      ``insufficient_data`` — it has none (numbers null); ``not_charged`` — no
-      type of the group is charged today: served by today's Mentor or on its
-      path's test mode (``config/submission_paths.yaml``), as the funds port
-      and the price of a review read it.
+      ``status``: ``ready`` — the sample has at least
+      ``public_numbers_min_sample`` (default 10) finished reviews with a fact;
+      ``insufficient_data`` — fewer (numbers null, ``sample.reviews`` tells
+      how many — a small sample shifts the typical cost by tens of percent
+      from one review); ``not_charged`` — no type of the group is charged
+      today: served by today's Mentor or on its path's test mode
+      (``config/submission_paths.yaml``), as the funds port and the price of a
+      review read it.
     * ``sample.includes_internal`` — always true: our own (test) students are
       in the sample until there is data enough without them.
 
@@ -261,14 +264,14 @@ def _smallest_package_reviews(
     return SmallestPackageReviews(low=low, typical=typical, high=high)
 
 
-def _empty_group(status: Status, window_days: int) -> ReviewGroup:
-    """A group without numbers: none in the sample, or not charged."""
+def _empty_group(status: Status, window_days: int, reviews: int = 0) -> ReviewGroup:
+    """A group without numbers: too few in the sample, or not charged."""
     return ReviewGroup(
         status=status,
         actual=Actual(None, None, None),
         start_threshold=StartThreshold(None, None),
         smallest_package_reviews=SmallestPackageReviews(None, None, None),
-        sample=Sample(0, window_days, includes_internal=True),
+        sample=Sample(reviews, window_days, includes_internal=True),
     )
 
 
@@ -278,6 +281,7 @@ async def _group(
     *,
     since: datetime,
     window_days: int,
+    min_sample: int,
     smallest_units: int | None,
     tenant_ids: Collection[uuid.UUID] | None,
 ) -> ReviewGroup:
@@ -301,6 +305,8 @@ async def _group(
     facts = {sid: f for sid, u in usd.items() if (f := charging.fact_of(u)) > 0}
     if not facts:
         return _empty_group("insufficient_data", window_days)
+    if len(facts) < min_sample:
+        return _empty_group("insufficient_data", window_days, reviews=len(facts))
 
     estimates = await session.execute(
         select(ActionCostEstimate.submission_id, ActionCostEstimate.e_usd).where(
@@ -350,6 +356,7 @@ async def compute_public_numbers(
     session: AsyncSession,
     *,
     window_days: int,
+    min_sample: int,
     now: datetime | None = None,
     catalog: Catalog | None = None,
     path_config: PathConfig | None = None,
@@ -376,6 +383,7 @@ async def compute_public_numbers(
             charged,
             since=since,
             window_days=window_days,
+            min_sample=min_sample,
             smallest_units=smallest,
             tenant_ids=tenant_ids,
         )
@@ -490,12 +498,17 @@ class PublicNumbersStore:
 
 
 def compute_with(
-    session_factory: async_sessionmaker[AsyncSession], *, window_days: int
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    window_days: int,
+    min_sample: int,
 ) -> Callable[[], Awaitable[PublicNumbers]]:
     """:func:`compute_public_numbers` over every tenant, in a session of its own."""
 
     async def compute() -> PublicNumbers:
         async with session_factory() as session:
-            return await compute_public_numbers(session, window_days=window_days)
+            return await compute_public_numbers(
+                session, window_days=window_days, min_sample=min_sample
+            )
 
     return compute

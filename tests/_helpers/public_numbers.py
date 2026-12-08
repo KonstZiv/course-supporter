@@ -20,6 +20,8 @@ from course_supporter.billing.public_numbers import (
 )
 
 WINDOW_DAYS = 90
+# наявні тести засівають кілька перевірок; поріг перевіряють окремі тести
+MIN_SAMPLE = 1
 
 
 async def numbers_of(
@@ -28,7 +30,10 @@ async def numbers_of(
     """The numbers of these tenants, now."""
     async with session_factory() as session:
         return await compute_public_numbers(
-            session, window_days=WINDOW_DAYS, tenant_ids=tenant_ids
+            session,
+            window_days=WINDOW_DAYS,
+            min_sample=MIN_SAMPLE,
+            tenant_ids=tenant_ids,
         )
 
 

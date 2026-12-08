@@ -38,7 +38,7 @@ from course_supporter.homework.path_config import (
 )
 from course_supporter.models.source import AssignmentType
 from course_supporter.storage.orm import HomeworkSubmission
-from tests._helpers.public_numbers import WINDOW_DAYS, serve_numbers_of
+from tests._helpers.public_numbers import MIN_SAMPLE, WINDOW_DAYS, serve_numbers_of
 from tests.integration import test_billing_charging_db as bil
 from tests.integration.test_billing_outlook_db import (
     _drop_billing,  # noqa: F401 - the fixture drops the worlds' billing rows
@@ -59,11 +59,13 @@ async def numbers(
     w: bil.World,
     *,
     path_config: PathConfig | None = None,
+    min_sample: int = MIN_SAMPLE,
 ) -> PublicNumbers:
     async with session_factory() as session:
         return await compute_public_numbers(
             session,
             window_days=WINDOW_DAYS,
+            min_sample=min_sample,
             tenant_ids=[w.tenant_id],
             path_config=path_config,
         )
@@ -272,6 +274,47 @@ class TestTheNumbers:
 
         assert found.review_cost.homework.status == "not_charged"
         assert found.review_cost.homework.sample.reviews == 0
+
+    async def test_below_min_sample_is_insufficient_data_with_review_count(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        w = await bil.make_world(session_factory)
+        await review(session_factory, w, [("0.10", FIRST)], e_usd="0.25")
+        await review(session_factory, w, [("0.20", FIRST)], e_usd="0.50")
+
+        found = (await numbers(session_factory, w, min_sample=3)).review_cost.homework
+
+        assert found.status == "insufficient_data"
+        assert (found.actual.min, found.actual.typical, found.actual.max) == (
+            None,
+            None,
+            None,
+        )
+        assert (found.start_threshold.typical, found.start_threshold.max) == (
+            None,
+            None,
+        )
+        left = found.smallest_package_reviews
+        assert (left.low, left.typical, left.high) == (None, None, None)
+        assert found.sample.reviews == 2
+
+    async def test_at_min_sample_threshold_is_ready_with_same_numbers(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        w = await bil.make_world(session_factory)
+        await review(session_factory, w, [("0.10", FIRST)], e_usd="0.25")
+        await review(session_factory, w, [("0.20", FIRST)], e_usd="0.50")
+
+        at_threshold = (
+            await numbers(session_factory, w, min_sample=2)
+        ).review_cost.homework
+        baseline = (
+            await numbers(session_factory, w, min_sample=1)
+        ).review_cost.homework
+
+        assert at_threshold.status == "ready"
+        assert at_threshold.sample.reviews == 2
+        assert at_threshold == baseline
 
 
 class TestTheAddress:

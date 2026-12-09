@@ -8,7 +8,7 @@ keywords:
   - submissions
   - review
   - criteria breakdown
-last_updated: 2026-11-27
+last_updated: 2026-12-09
 ---
 
 # Students' work and reviews
@@ -52,4 +52,6 @@ For each criterion of the assignment:
 
 Below is the text of the review itself, as the student received it. If the student rated the review, you will see "The student marked: the review helped." («Студент позначив: рецензія допомогла.») or "…did not help." («…не допомогла.»)
 
-While students cannot write replies to a review, this page has no conversation block.
+### Conversation {#conversation}
+
+If the student wrote replies to the remarks of the review, below there is the "Conversation" block. For each criterion — its text and all replies of the thread: who wrote ("Student" or "Mentor"), the kind ("question", "objection", "comment" or "answer"), the date and time and the text itself. Under a reply that the Mentor answered in the review of a later attempt, there is the link "Answered in a later attempt". The author cannot answer the student in the conversation. How replies look to the student — [Replies to a review](../students/index.md#replies).

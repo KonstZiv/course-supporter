@@ -30,6 +30,13 @@ class TestSettings:
         monkeypatch.delenv("BILLING_TERMS_VERSION", raising=False)
         assert Settings(_env_file=None).billing_terms_version == "2026-11-13"
 
+    def test_public_numbers_min_sample_default(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Public numbers require at least 10 finished reviews with a fact."""
+        monkeypatch.delenv("PUBLIC_NUMBERS_MIN_SAMPLE", raising=False)
+        assert Settings(_env_file=None).public_numbers_min_sample == 10
+
     def test_database_url_assembly(self) -> None:
         """Database URL is correctly assembled from components."""
         s = Settings(

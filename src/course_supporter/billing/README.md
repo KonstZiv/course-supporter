@@ -333,7 +333,8 @@ money, gift_units}]}], unlinked: {reviews, units, money, gift_units}}`.
   `tax_mode` (каталог; `exclusive` — податок додається зверху, як налаштовано товар у посередника);
 * `rules.reserve_multiplier` — `cost_estimate.core.RESERVE_MULTIPLIER` (резерв старту — 2E);
 * `review_cost.homework` (`task`, `short_task`) і `review_cost.project` — вибірка: подачі останніх
-  `PUBLIC_NUMBERS_WINDOW_DAYS` (типово 90) днів у стані `completed` / `delivered`. `actual` — факт
+  `PUBLIC_NUMBERS_WINDOW_DAYS` (типово 90) днів у стані `completed` / `delivered`, показується від
+  `PUBLIC_NUMBERS_MIN_SAMPLE` (типово 10) перевірок з фактом. `actual` — факт
   кожної (`charging.review_facts_usd` одним запитом, `charging.fact_of`), нульові відкинуто: min,
   медіана (округлена, як факт при списанні, — половина вгору, `core.round_half_up`), max.
   `start_threshold` — P оцінки кожної перевірки з фактом, чинна `charging.price_of` її `e_usd` (не
@@ -342,7 +343,9 @@ money, gift_units}]}], unlinked: {reviews, units, money, gift_units}}`.
   `high` — найменше й найбільше з того самого числа по завданнях вибірки (медіани P і F завдання,
   округлені так само). Усі числа — цілі юніти, округлені один раз у знімку: сайт, портал і
   нагадування беруть саме їх і власного округлення не мають.
-  `status`: `ready` — є перевірка з фактом; `insufficient_data` — немає (числа `null`);
+  `status`: `ready` — у вибірці щонайменше `PUBLIC_NUMBERS_MIN_SAMPLE` (типово 10) перевірок з
+  фактом; `insufficient_data` — менше (числа `null`, `sample.reviews` — скільки є: на малій
+  вибірці один запис зсуває типову вартість на десятки відсотків);
   `not_charged` — тип зараз не списує юнітів (нинішній Ментор або тестовий режим шляху,
   `config/submission_paths.yaml`; проєкт сьогодні — нинішній Ментор). `sample.includes_internal` —
   завжди `true`: до набрання даних наші службові студенти у вибірці.

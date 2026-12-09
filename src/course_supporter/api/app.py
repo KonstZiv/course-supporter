@@ -147,7 +147,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     app.state.public_numbers = PublicNumbersStore(
         arq_redis,
         start_key(),
-        compute_with(async_session, window_days=settings.public_numbers_window_days),
+        compute_with(
+            async_session,
+            window_days=settings.public_numbers_window_days,
+            min_sample=settings.public_numbers_min_sample,
+        ),
     )
     await app.state.public_numbers.get()
 

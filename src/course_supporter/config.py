@@ -167,6 +167,17 @@ class Settings(BaseSettings):
         ge=1,
         description="Days of finished reviews the public numbers are computed from.",
     )
+    # A group with fewer finished reviews with a fact than this is shown
+    # without numbers: in a small sample a single review entering or leaving
+    # the window shifts the typical cost by tens of percent.
+    public_numbers_min_sample: int = Field(
+        default=10,
+        ge=1,
+        description=(
+            "Fewest finished reviews with a fact a group needs for its numbers "
+            "to be shown."
+        ),
+    )
 
     # --- Payments (BIL-PAY) ---
     # The payment providers a checkout may use, by adapter name, as a JSON list

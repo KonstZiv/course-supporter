@@ -246,8 +246,9 @@ def _asked(provider: AsyncMock, call: int) -> list[str]:
     return [item["id"] for item in json.loads(shown)]
 
 
-def _scopes(document: list[dict[str, Any]]) -> dict[str, tuple[Any, Any]]:
+def _scopes(document: list[dict[str, Any]] | None) -> dict[str, tuple[Any, Any]]:
     """Each judged item's ``(scope, scope_by_author)`` as stored."""
+    assert document is not None
     found: dict[str, tuple[Any, Any]] = {}
     for criterion in document:
         for item in criterion["mandatory_points"] or [criterion]:
@@ -255,8 +256,9 @@ def _scopes(document: list[dict[str, Any]]) -> dict[str, tuple[Any, Any]]:
     return found
 
 
-def _without_scope(document: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _without_scope(document: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
     """``document`` without its ``scope`` keys, the order of the rest kept."""
+    assert document is not None
     return [
         {
             **{key: value for key, value in criterion.items() if key != "scope"},

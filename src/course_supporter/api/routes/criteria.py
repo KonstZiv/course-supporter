@@ -39,6 +39,7 @@ from course_supporter.api.schemas import (
     CriteriaInForceResponse,
     CriteriaOverrideRequest,
     CriteriaViewResponse,
+    criteria_views,
 )
 from course_supporter.auth.context import TenantContext
 from course_supporter.auth.registry import AuthScope
@@ -330,12 +331,12 @@ def _response(view: CriteriaView) -> CriteriaViewResponse:
         reason_code=view.reason_code,
         waiting_submissions=view.waiting_submissions,
         message=view.message,
-        model=list(view.model) if view.model is not None else None,
-        author=list(view.author) if view.author is not None else None,
+        model=criteria_views(view.model) if view.model is not None else None,
+        author=criteria_views(view.author) if view.author is not None else None,
         in_force=None
         if in_force is None
         else CriteriaInForceResponse(
-            layer=in_force.layer, criteria=list(in_force.criteria)
+            layer=in_force.layer, criteria=criteria_views(in_force.criteria)
         ),
         contradictions=list(view.contradictions),
         concepts=list(view.concepts),

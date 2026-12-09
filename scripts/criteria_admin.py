@@ -1,4 +1,4 @@
-"""Criteria administration CLI (task 13b, step 1): mark the stored lists' scopes.
+"""Criteria administration CLI (task 13b, steps 1 and 3): the stored lists' scopes.
 
 Form 3 of a criteria list puts ``scope`` — ``place`` (one place of the work
 shows it) or ``work`` (only the whole work does) — on every item that gets a
@@ -16,22 +16,32 @@ On production ALWAYS first ``--dry-run`` (counts and the price only); the real
 run is a separate decision of the administrator:
 
     mark-scope [--tenant <id|name>] [--limit N] [--remark] [--dry-run]
+    normalize-scope [--dry-run]
 
 Without ``--remark`` only the items without a mark are asked about and written,
 so a second run calls nothing. ``--remark`` asks about every item that gets a
 verdict again, marked or not, and replaces its mark (addendum 3, 2026-12-07:
-the marks of the first run on prod); the same conditional write, the same
-check of the whole answer. With ``--dry-run`` it counts and prices what it
+the marks of the first run on prod) — but for a mark the author set
+(``scope_by_author``, step 3), which it neither asks about nor replaces; the
+same conditional write, the same check of the whole answer. Every mark is
+written through the net (step 3): a ``place`` on a text with a sign of the
+whole work is written as ``work``. With ``--dry-run`` it counts and prices what it
 would ask. The price is the first rung's, its output at the rung's ceiling: a
 reasoning rung bills its reasoning as output.
+
+``normalize-scope`` (step 3) calls no model: in the live lists of the model and
+the live edits of the authors it writes ``work`` where a stored ``place`` is
+read as ``work`` by the net, on items without ``scope_by_author``, by the same
+conditional write into the same row. ``--dry-run`` counts the lists and items
+it would change and writes nothing; a second run changes nothing.
 
 Every call writes its register row under a ``criteria_scope_marking`` job; no
 movement of the billing journal is written — the spend is the platform's. The
 output carries ids, counts and prices only, never a criterion's text.
 
-Exit status: 0 every list found was marked (or a dry run); 1 refused (the
-message says why; nothing written); 2 usage error; 4 a list was skipped (its
-line says why; the next run asks again).
+Exit status: 0 every list found was marked or aligned (or a dry run); 1
+refused (the message says why; nothing written); 2 usage error; 4 a list was
+skipped (its line says why; the next run asks again).
 """
 
 from __future__ import annotations
@@ -48,9 +58,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from course_supporter.config import get_settings
 from course_supporter.homework.criteria_scope_marking import (
     STAGE_NAME,
+    NormalizeReport,
     Outcome,
     RunReport,
     mark_scope,
+    normalize_scope,
 )
 from course_supporter.llm.factory import create_stage_router
 from course_supporter.llm.ladder_config import (
@@ -107,6 +119,24 @@ def render(report: RunReport) -> str:
     marked = sum(entry.outcome is Outcome.MARKED for entry in report.lists)
     lines.append(
         f"marked {marked}  skipped {len(report.lists) - marked}  total {_usd(total)}"
+    )
+    return "\n".join(lines)
+
+
+def render_normalize(report: NormalizeReport) -> str:
+    """``normalize-scope``'s report: counts and ids only."""
+    if report.dry_run:
+        return "\n".join(
+            (
+                "dry run: nothing written",
+                f"lists to align: {report.lists}",
+                f"items to align: {report.items}",
+            )
+        )
+    lines = [f"lists aligned: {report.lists}  items: {report.items}"]
+    lines.extend(
+        f"  SKIPPED {list_id}: the list changed while it was being aligned"
+        for list_id in report.changed_meanwhile
     )
     return "\n".join(lines)
 
@@ -176,6 +206,10 @@ async def run(args: argparse.Namespace) -> tuple[str, int]:
     engine = create_async_engine(get_settings().database_url)
     try:
         factory = async_sessionmaker(engine, expire_on_commit=False)
+        if args.command == "normalize-scope":
+            aligned = await normalize_scope(factory, dry_run=args.dry_run)
+            code = EXIT_SKIPPED if aligned.changed_meanwhile else 0
+            return render_normalize(aligned), code
         report = await run_mark_scope(factory, args)
     finally:
         await engine.dispose()
@@ -204,12 +238,28 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--remark",
         action="store_true",
-        help="ask about the items that have a mark too, and replace their marks",
+        help=(
+            "ask about the items that have a mark too, and replace their marks "
+            "(never a mark the author set)"
+        ),
     )
     p.add_argument(
         "--dry-run",
         action="store_true",
         help="count the lists and items and estimate the price; send and write nothing",
+    )
+
+    n = sub.add_parser(
+        "normalize-scope",
+        help=(
+            "write 'work' where a stored model's 'place' is read as 'work' by "
+            "the net; no model call"
+        ),
+    )
+    n.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="count the lists and items that would change; write nothing",
     )
     return parser
 

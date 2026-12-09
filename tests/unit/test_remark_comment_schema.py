@@ -88,10 +88,14 @@ def test_the_evaluator_is_where_it_was() -> None:
     safeguard by the blocks of the work since the origin — verdict rules
     12 -> 13 — and prompts v6 and v6_with_replies of the explanation, one
     cause, one remark: ``ev1:c569339282d42941`` -> ``ev1:94c535e75d56ec32``.
+
+    Moved on purpose by task 13b, step 3 (2026-12-09): the author's mark read
+    as set, only a model's through the net — verdict rules 13 -> 14:
+    ``ev1:94c535e75d56ec32`` -> ``ev1:a0de748a01ae8ed7``.
     """
     shipped = load_path_config(_REPO_ROOT / "config" / "submission_paths.yaml")
 
     for task_type in (AssignmentType.TASK, AssignmentType.SHORT_TASK):
         version = evaluator_version(task_type, shipped, prompt_base_path=_REPO_ROOT)
-        assert version == "ev1:94c535e75d56ec32", task_type
-    assert criteria_verdicts.VERDICT_RULES_VERSION == 13
+        assert version == "ev1:a0de748a01ae8ed7", task_type
+    assert criteria_verdicts.VERDICT_RULES_VERSION == 14

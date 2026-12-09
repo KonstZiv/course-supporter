@@ -42,6 +42,9 @@ The rules:
     * Each criterion of an edit is stored with ``must_by_author``, settled
       once, when the edit is stored (:func:`mark_must_by_author`): only these
       "must" criteria make the pass strict, never the ones the model put.
+    * A ``scope`` the author changed is stored as sent, with
+      ``scope_by_author`` (task 13b, step 3): no net reads it, and the
+      marking's ``--remark`` does not ask about it (:func:`apply_edit`).
     * A reset soft-deletes the edit, and a replacement does the same to the
       edit it replaces: every earlier edit stays as a snapshot.
     * A test is not served: it is checked by its answer key
@@ -716,6 +719,13 @@ def apply_edit(
       item — a criterion without points, or a point — keeps the mark
       ``base`` gives it, and a new item has none. A criterion with points has
       none of its own: its points carry theirs.
+    * ``scope_by_author`` (step 3, ratified 2026-12-09): the author changed
+      the mark — sent one that differs from the mark ``base`` gives the item,
+      or sent one for an item ``base`` gives none (a new item included) — and
+      it is stored as sent, ``True``, never through the net. A mark sent equal
+      to the stored one, or none sent, keeps both the mark and the flag as
+      ``base`` has them: the editor sends every item's mark on every save,
+      and a save that changes no mark sets no flag (:func:`_scope`).
 
     Args:
         edits: The author's criteria, in the author's order.
@@ -789,23 +799,33 @@ def apply_edit(
         points: list[MandatoryPoint] = []
         for point in edit.mandatory_points:
             if point.id is None:
+                scope, by_author = _scope(point.scope, None)
                 points.append(
                     MandatoryPoint(
                         id=point_id(identifier, next_point),
                         text=point.text,
-                        scope=point.scope,
+                        scope=scope,
+                        scope_by_author=by_author,
                     )
                 )
                 next_point += 1
             else:
+                scope, by_author = _scope(point.scope, marks.get(point.id))
                 points.append(
                     MandatoryPoint(
                         id=point.id,
                         text=point.text,
-                        scope=_scope(point.scope, marks.get(point.id)),
+                        scope=scope,
+                        scope_by_author=by_author,
                     )
                 )
         kept, _ = keep_input_concepts(edit.concepts, concepts)
+        # A criterion with points carries no mark: its points do.
+        scope, by_author = (
+            _NO_MARK
+            if points
+            else _scope(edit.scope, marks.get(edit.id) if edit.id else None)
+        )
         criteria.append(
             Criterion(
                 id=identifier,
@@ -816,34 +836,52 @@ def apply_edit(
                 soft_descent=edit.check_method is CheckMethod.CODE_TEST,
                 concepts=kept,
                 mandatory_points=tuple(points),
-                # A criterion with points carries no mark: its points do.
-                scope=None
-                if points
-                else _scope(edit.scope, marks.get(edit.id) if edit.id else None),
+                scope=scope,
+                scope_by_author=by_author,
             )
         )
     return tuple(criteria)
 
 
-def _scopes(base: Sequence[Criterion]) -> dict[str, ItemScope]:
+_Mark = tuple[ItemScope | None, bool | None]
+"""An item's ``scope`` and ``scope_by_author``, as stored."""
+
+_NO_MARK: Final[_Mark] = (None, None)
+
+
+def _scopes(base: Sequence[Criterion]) -> dict[str, _Mark]:
     """The marks the list being edited gives its items, by item id."""
-    marks: dict[str, ItemScope] = {}
+    marks: dict[str, _Mark] = {}
     for criterion in base:
         if criterion.scope is not None:
-            marks[criterion.id] = criterion.scope
+            marks[criterion.id] = (criterion.scope, criterion.scope_by_author)
         for point in criterion.mandatory_points:
             if point.scope is not None:
-                marks[point.id] = point.scope
+                marks[point.id] = (point.scope, point.scope_by_author)
     return marks
 
 
-def _scope(sent: ItemScope | None, kept: ItemScope | None) -> ItemScope | None:
-    """The mark of an item of the edit: the author's word, else the list's.
+def _scope(sent: ItemScope | None, kept: _Mark | None) -> _Mark:
+    """The mark of an item of the edit and whether the author set it.
 
     ``kept`` is the mark the list being edited gives the item, ``None`` for a
-    new item — so a new item the author does not mark has none.
+    new item or one stored without a mark. A sent mark that differs from the
+    kept one is the author's: stored as sent, ``scope_by_author`` ``True``.
+    A sent mark equal to the kept one, or none sent, keeps the mark and the
+    flag as they are — so a new item the author does not mark has none.
+
+    >>> _scope(ItemScope.PLACE, (ItemScope.WORK, None))
+    (<ItemScope.PLACE: 'place'>, True)
+    >>> _scope(ItemScope.WORK, (ItemScope.WORK, None))
+    (<ItemScope.WORK: 'work'>, None)
+    >>> _scope(None, (ItemScope.PLACE, True))
+    (<ItemScope.PLACE: 'place'>, True)
+    >>> _scope(ItemScope.PLACE, None)
+    (<ItemScope.PLACE: 'place'>, True)
     """
-    return sent if sent is not None else kept
+    if sent is not None and (kept is None or sent is not kept[0]):
+        return sent, True
+    return kept if kept is not None else _NO_MARK
 
 
 def mark_must_by_author(

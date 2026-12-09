@@ -3900,9 +3900,10 @@ class PublicSample(_PublicShape):
 
 class PublicReviewGroup(_PublicShape):
     status: Literal["ready", "insufficient_data", "not_charged"] = Field(
-        description="ready: the sample has a finished review; insufficient_data: "
-        "it has none (numbers null); not_charged: this kind of review charges no "
-        "units today (numbers null)."
+        description="ready: the sample has at least the minimum of finished "
+        "reviews with a fact; insufficient_data: fewer (numbers null; "
+        "sample.reviews says how many); not_charged: this kind of review charges "
+        "no units today (numbers null)."
     )
     actual: PublicActual
     start_threshold: PublicStartThreshold

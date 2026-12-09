@@ -351,6 +351,7 @@ class TestSmallestPackageReviewsClamping:
             HOMEWORK_TYPES,
             since=datetime.now(UTC),
             window_days=90,
+            min_sample=1,
             smallest_units=500,
             tenant_ids=None,
         )

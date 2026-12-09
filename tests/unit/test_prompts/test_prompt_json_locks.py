@@ -740,6 +740,9 @@ async def test_review_explanation_prompt() -> None:
                 ),
             )
         },
+        # Task 13b, step 2: the names of the work's changed blocks — the
+        # student's own headings, untrusted.
+        work_changes=tuple(f"changed: w.md :: {name}" for name in _HOSTILE),
     )
     router = _CapturingRouter(_explanation_reply)
 
@@ -755,6 +758,7 @@ async def test_review_explanation_prompt() -> None:
         ("result", "result"),
         ("criteria", "verdicts"),
         ("course_links", "course_links"),
+        ("work_changes", "work_changes"),
     ):
         fragment = _expected(context[slot], sort_keys=True)
         assert f"<{tag}>\n{fragment}\n</{tag}>" in text
@@ -762,3 +766,5 @@ async def test_review_explanation_prompt() -> None:
     _assert_fragment(criteria_fragment, context["criteria"])
     links_fragment = _expected(context["course_links"], sort_keys=True)
     _assert_fragment(links_fragment, context["course_links"])
+    changes_fragment = _expected(context["work_changes"], sort_keys=True)
+    _assert_fragment(changes_fragment, context["work_changes"])

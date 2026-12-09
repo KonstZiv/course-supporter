@@ -14,25 +14,25 @@ Interface:
     :class:`VerdictRecord` — one verdict as a stage hands it in.
     :class:`EarlierAttempt` — the attempt a submission's remarks are compared
     with (task 12a), as ``earlier_attempt`` reads it.
-    :class:`SubmissionVerdictRepository` — ten methods:
+    :class:`SubmissionVerdictRepository` — eleven methods:
     ``replace_for_submission``, ``list_for_submission``, ``previous_verdicts``,
-    ``earlier_attempt``, ``reviews_of_attempt`` and ``highest_hint_rungs``
-    (task 12b), ``store_explanation``, ``get_explanation``,
-    ``store_candidates`` and ``get_candidates``.
+    ``origin_verdicts`` (task 13b), ``earlier_attempt``, ``reviews_of_attempt``
+    and ``highest_hint_rungs`` (task 12b), ``store_explanation``,
+    ``get_explanation``, ``store_candidates`` and ``get_candidates``.
 
     Writes ``flush`` and never commit: the caller owns the transaction, so a
     stage's verdicts are committed together with the checkpoint that marks the
     stage done (``homework/path_runner.py``).
 
 Replacing:
-    The stages depend on these ten methods and on the value types only;
-    another store implements the same ten without touching a stage.
+    The stages depend on these eleven methods and on the value types only;
+    another store implements the same eleven without touching a stage.
 """
 
 from __future__ import annotations
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -44,6 +44,7 @@ from sqlalchemy.orm import aliased
 from course_supporter.criteria_kinds import (
     CriteriaLayer,
     RepeatReason,
+    SafeguardDecline,
     VerdictItemKind,
     VerdictValue,
     WeightCategory,
@@ -118,6 +119,11 @@ class VerdictRecord:
             1 to 3 (task 12b, ``homework/criteria_verdicts.py``,
             ``with_hint_rungs``); ``None`` — a credited criterion, a point, a
             project's row. The explanation of a text type is shown it.
+        safeguard_declined: Why the safeguard did not keep the item's earlier
+            "met" (task 13b, ``homework/criteria_verdicts.py``,
+            ``_kept_by_safeguard``); ``None`` — it kept it, or there was no
+            earlier "met" to keep. NOT STORED: the evaluation stage writes it
+            to the log, and the row reads the model's answer.
     """
 
     item_id: str
@@ -138,6 +144,7 @@ class VerdictRecord:
     answered_by_call_id: uuid.UUID | None = None
     remark_state: RemarkState | None = None
     hint_rung: int | None = None
+    safeguard_declined: SafeguardDecline | None = None
 
     @property
     def quote_line_start(self) -> int | None:
@@ -253,6 +260,63 @@ class SubmissionVerdictRepository:
                 SubmissionCriterionVerdict.tenant_id == tenant_id,
                 SubmissionCriterionVerdict.criteria_layer == criteria_layer.value,
                 SubmissionCriterionVerdict.criteria_source_id == criteria_source_id,
+                current.tenant_id == tenant_id,
+                earlier.tenant_id == tenant_id,
+                earlier.student_id == current.student_id,
+                earlier.authored_document_id == current.authored_document_id,
+                earlier.deleted_at.is_(None),
+                tuple_(earlier.created_at, earlier.id)
+                < tuple_(current.created_at, current.id),
+            )
+            .order_by(
+                SubmissionCriterionVerdict.item_id,
+                earlier.created_at.desc(),
+                earlier.id.desc(),
+            )
+            .distinct(SubmissionCriterionVerdict.item_id)
+        )
+        result = await self._session.execute(stmt)
+        return {row.item_id: row for row in result.scalars().all()}
+
+    async def origin_verdicts(
+        self,
+        *,
+        tenant_id: uuid.UUID,
+        submission_id: uuid.UUID,
+        criteria_layer: CriteriaLayer,
+        criteria_source_id: uuid.UUID,
+        item_ids: Collection[str],
+    ) -> dict[str, SubmissionCriterionVerdict]:
+        """Where the safeguard may keep each item's "met" from (task 13b).
+
+        The ORIGIN of an item: its row on the LATEST earlier submission of the
+        same student on the same task, judged against this very list, where
+        the model itself said "met" and its quote stood — a row that reads
+        "met" and that the safeguard did not keep (``safeguard_fired``
+        false). A row the safeguard kept is never an origin, however recent:
+        so a kept "met" does not keep the next one by itself. The rest as
+        :meth:`previous_verdicts`: the list by its address, a soft-deleted
+        submission not counted, "earlier" by creation time, then by id.
+
+        Args:
+            item_ids: The items asked about; an item without an origin is not
+                in the result.
+        """
+        if not item_ids:
+            return {}
+        current = aliased(HomeworkSubmission)
+        earlier = aliased(HomeworkSubmission)
+        stmt = (
+            select(SubmissionCriterionVerdict)
+            .join(earlier, earlier.id == SubmissionCriterionVerdict.submission_id)
+            .join(current, current.id == submission_id)
+            .where(
+                SubmissionCriterionVerdict.tenant_id == tenant_id,
+                SubmissionCriterionVerdict.criteria_layer == criteria_layer.value,
+                SubmissionCriterionVerdict.criteria_source_id == criteria_source_id,
+                SubmissionCriterionVerdict.item_id.in_(sorted(item_ids)),
+                SubmissionCriterionVerdict.verdict == VerdictValue.MET.value,
+                SubmissionCriterionVerdict.safeguard_fired.is_(False),
                 current.tenant_id == tenant_id,
                 earlier.tenant_id == tenant_id,
                 earlier.student_id == current.student_id,

@@ -262,7 +262,16 @@ stages:
     # the name of the technique, the command or the function alone, never a
     # ready call with the work's own names, paths or values; rung 3 names it
     # together with its example; a criterion's own words may be quoted.
-    prompt_ref: "prompts/review_explanation/v5.md"
+    # v6 (task 13b, step 2, 2026-12-07): v5 with one marked rule, "One cause,
+    # one remark" — several criteria not met for one cause get the full
+    # remark once, on the criterion that names the cause best, and a short
+    # reference on the others — and one marked slot, `<work_changes>`: the
+    # blocks of the work removed, added or changed since the previous attempt,
+    # by their keys alone, at most 20 lines and 2 000 characters of the
+    # slot's JSON (homework/earlier_review.py, `read_work_changes`;
+    # homework/work_blocks.py, MAX_CHANGE_LINES and MAX_CHANGE_CHARS). The
+    # answer's form is v5's. v5 stays beside it as history.
+    prompt_ref: "prompts/review_explanation/v6.md"
     # The answer goes out with its schema (task 09a): strict on qwen3.7-max,
     # JSON mode on deepseek-flash.
     requires: [json_mode]
@@ -277,9 +286,9 @@ stages:
       output_tokens: 8192
       # не калібровано (PRE-FLIGHT.md 9.7б, ratified 2026-10-01; recounted for
       # prompt v2 in task 10, K5, for prompt v3 on 2026-11-13, for prompt v4
-      # on 2026-11-23, and for prompt v5 on 2026-12-03). The
-      # dearest attempts at the largest realistic input, at the router's 3.5
-      # characters a token:
+      # on 2026-11-23, for prompt v5 on 2026-12-03, and for prompt v6 on
+      # 2026-12-07). The dearest attempts at the largest realistic input, at
+      # the router's 3.5 characters a token:
       #   the work at its budget of 131 072 characters             37 449
       #   prompt v1, task of ~20 000 characters, a list of 37
       #   criteria and their verdicts — the evaluation stage's
@@ -292,18 +301,22 @@ stages:
       #   prompt v3 over v2: 9 182 - 7 846 = 1 336 characters          382
       #   prompt v4 over v3: 11 139 - 9 182 = 1 957 characters         560
       #   prompt v5 over v4: 13 736 - 11 139 = 2 597 characters        742
-      #   in all                                                    78 701
+      #   prompt v6 over v5: 15 693 - 13 736 = 1 957 characters        560
+      #   <work_changes>: the list of the work's changed blocks at
+      #   its bound, MAX_CHANGE_CHARS (homework/work_blocks.py):
+      #   2 000 characters of its JSON                                 572
+      #   in all                                                    79 833
       # The remarks made before (task 13) are not counted: one per criterion
       # still open, the size of the earlier review's remarks; the live
       # measurement of v4 reads them. Nor are the rungs (task 12b): a
       # `"hint_rung": n` of 14 characters per criterion not met.
       # at the registry rates (config/external_services.yaml, read 2026-11-13):
-      #   qwen3.7-max, 8 192 out:    78 701 x 0.00165/1k + 8 192 x 0.004951/1k = 0.170415
-      #   deepseek-flash, 8 192 out: 78 701 x 0.00015/1k + 8 192 x 0.0006/1k   = 0.016720
+      #   qwen3.7-max, 8 192 out:    79 833 x 0.00165/1k + 8 192 x 0.004951/1k = 0.172283
+      #   deepseek-flash, 8 192 out: 79 833 x 0.00015/1k + 8 192 x 0.0006/1k   = 0.016890
       #   qwen's reasoning, 10 000 tokens:                10 000 x 0.004951/1k = 0.049510
-      #   total 0.236646, rounded up — the same 0.24 as for v2, v3 and v4.
+      #   total 0.238683, rounded up — the same 0.24 as for v2, v3, v4 and v5.
       # Both rungs stay reachable (the router skips a rung by its estimate
-      # alone): after the first, 0.069875 is left for the second's 0.016694,
+      # alone): after the first, 0.067717 is left for the second's 0.016890,
       # and the whole reserve for qwen's reasoning stays in (DD-SP-CM). The
       # previous number, 0.18, was counted for 43 449 tokens without the task
       # and the list; the list's links scale with the list, so the 37-criteria
@@ -498,10 +511,13 @@ stages:
   # (`policy_violation`) or has no category
   # (homework/student_replies.py::hostile_way); and v5's two changes (task 12b,
   # 2026-12-03) — the section on `hint_rung` and the example of rung 3 outside
-  # the limits. v4_with_replies stays beside it as history.
+  # the limits. v4_with_replies stays beside it as history. v6_with_replies
+  # (task 13b, step 2, 2026-12-07) — v5_with_replies with v6's two marked
+  # blocks, the same bytes in the same places: the rule "One cause, one
+  # remark" and the slot `<work_changes>`. v5_with_replies stays beside it.
   review_explanation_with_replies:
     deterministic: false
-    prompt_ref: "prompts/review_explanation/v5_with_replies.md"
+    prompt_ref: "prompts/review_explanation/v6_with_replies.md"
     requires: [json_mode]
     input_budget_ratio: 0.5
     record_output: false
@@ -514,21 +530,22 @@ stages:
       # не калібровано — калібрує живий вимір 12а (2026-11-18). The number is
       # `review_explanation`'s, copied. Its arithmetic at the largest
       # realistic input, at the router's 3.5 characters a token:
-      #   the base stage's input (see `review_explanation`, v5)      78 701
-      #   this prompt over v5 (the rule of DD-SP-DS and the rungs of 12b):
-      #   19 433 - 13 736 = 5 697 characters                          1 628
+      #   the base stage's input (see `review_explanation`, v6, its
+      #   <work_changes> at its bound included)                     79 833
+      #   this prompt over v6 (the rule of DD-SP-DS and the rungs of 12b;
+      #   13b's blocks are in both): 21 390 - 15 693 = 5 697 characters 1 628
       #   the threads at their budget, THREADS_BUDGET_CHARS
       #   (homework/student_replies.py): 24 000 characters            6 857
       #   twelve replies to answer, four of them jokes with their
       #   style and sentence: ~3 000 characters                         857
-      #   in all                                                     88 043
+      #   in all                                                     89 175
       # at the registry rates (config/external_services.yaml, read 2026-11-17):
-      #   qwen3.7-max, 8 192 out:    88 043 x 0.00165/1k + 8 192 x 0.004951/1k = 0.185830
-      #   deepseek-flash, 8 192 out: 88 043 x 0.00015/1k + 8 192 x 0.0006/1k   = 0.018122
+      #   qwen3.7-max, 8 192 out:    89 175 x 0.00165/1k + 8 192 x 0.004951/1k = 0.187697
+      #   deepseek-flash, 8 192 out: 89 175 x 0.00015/1k + 8 192 x 0.0006/1k   = 0.018291
       #   qwen's reasoning, 10 000 tokens:                10 000 x 0.004951/1k = 0.049510
-      #   total 0.253461 — 0.013 above the copied 0.24, inside the reserve for
+      #   total 0.255499 — 0.015 above the copied 0.24, inside the reserve for
       # qwen's reasoning, which the router's estimate does not count: both
-      # rungs stay reachable (0.185830, then 0.018122 of the 0.054170 left).
+      # rungs stay reachable (0.187697, then 0.018291 of the 0.052303 left).
       money_usd: 0.24
     ladder:
       - provider: dashscope

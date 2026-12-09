@@ -44,6 +44,7 @@ from tests._helpers.recorded_project import (
     STUDENTS_APP,
     read_recorded_project,
 )
+from tests._helpers.safeguard_origins import unchanged_origins
 
 from course_supporter.criteria_kinds import (
     CriteriaLayer,
@@ -154,12 +155,16 @@ def _settle(
     place_unmet: bool = True,
     earlier: dict[str, Any] | None = None,
 ) -> dict[str, VerdictRecord]:
+    """Settled rows by item id; each earlier row is its own origin, of a work
+    the same as ``work`` (task 13b, ``unchanged_origins``)."""
+    earlier = earlier or {}
     records = settle_verdicts(
         _LIST,
         answer,
         repeat,
         work=work,
-        earlier=earlier or {},
+        earlier=earlier,
+        origins=unchanged_origins(earlier, work),
         place_unmet=place_unmet,
     )
     return {record.item_id: record for record in records}

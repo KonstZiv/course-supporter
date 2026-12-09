@@ -23,7 +23,13 @@ Interface:
     (:class:`~course_supporter.criteria_kinds.RepeatReason`): the stage asks
     once more about these alone, and the row of each keeps its reason.
     :class:`EarlierVerdict` — what the resubmission safeguard reads of a
-    verdict on an earlier submission.
+    verdict on an earlier submission; :class:`OriginVerdict`,
+    :class:`SafeguardOrigin` — the submission it may keep a "met" from, with
+    its work cut into blocks (task 13b); :func:`item_scopes` — what each
+    item depends on, its ``place`` mark checked against
+    :data:`WHOLE_WORK_SIGNS`; :func:`places_read_as_work` — the items that
+    check widened; :func:`safeguard_candidates` — the items whose origin is
+    worth reading.
     :func:`settle_verdicts` — the verdict rows to store.
     :class:`ScoredItem`, :func:`score_percent`, :func:`is_passed` — the score
     and the pass, from rows; :func:`pass_decision`, :class:`PassDecision` —
@@ -95,9 +101,25 @@ The rules (``PRE-PLAN.md`` decisions 2, 3, 4, 7, 11; ``PRE-FLIGHT.md`` 9.4,
   the author's with no "must" of their own: a score of 80 or more. A "must"
   without the author's mark — the model's, or one the author kept from it —
   weighs in the score and is shown, but blocks nothing alone.
-* The resubmission safeguard: a "not met" on an item whose LATEST earlier
-  verdict on the same list was "met", and whose quote is still in the work
-  word for word, stays "met" — and says so in its row.
+* The resubmission safeguard (the operator's rule of 2026-12-05, task 13b):
+  a "not met" on an item whose LATEST earlier verdict on the same list was
+  "met" stays "met" — and says so in its row — only while no block of the
+  work the item depends on has changed since its ORIGIN: the latest earlier
+  submission where the model itself said "met" on it and its quote stood,
+  never a row the safeguard kept. The blocks are
+  :mod:`~course_supporter.homework.work_blocks`'s. An item of one place
+  (``scope`` ``place``) depends on the blocks that held the origin's quote —
+  found by the file and the lines of the origin's row, never by a search for
+  its text; an item of the whole work (``work``), and one without the mark,
+  on the whole work. A ``place`` mark holds only while the item's text has no
+  sign of the whole work (:data:`WHOLE_WORK_SIGNS`): a mark is a model's word,
+  and a ``place`` written on "each of the three tasks" would keep what the
+  rule exists to drop; with a sign the item is of the whole work. The
+  origin's work is read as the earlier attempt's is; no origin, a work that
+  cannot be read, a block or a work changed — the model's answer stands, and
+  the log says why
+  (:class:`~course_supporter.criteria_kinds.SafeguardDecline`). A kept
+  "met" stands on the origin's quote, placed in the same block of this work.
 * A quote of the author's code is not the student's (project chain K3): a
   quote that the search above finds in ANY text file of the project's base —
   a piece of a line for a quote of :data:`MIN_QUOTE_CHARS` or more, a whole
@@ -155,7 +177,8 @@ Replacing:
     the matching of a quote is :meth:`SubmittedWork.find` alone, what lets a
     single verdict stand is ``_repeat_reason`` alone, which of the model's
     words an item is settled on is ``_word_to_settle`` alone, the safeguard's
-    condition is ``_kept_by_safeguard`` alone, where a "not met"'s problem
+    condition is ``_kept_by_safeguard`` alone (its blocks are
+    ``work_blocks``'s), where a "not met"'s problem
     stands is ``_problem_place`` alone, what the score counts as met is
     :func:`is_credited` alone, the state of a remark between attempts is
     ``_STATES`` alone, the rung of a hint is :func:`hint_rung` alone and its
@@ -168,6 +191,7 @@ Replacing:
 from __future__ import annotations
 
 import bisect
+import re
 import unicodedata
 import uuid
 from collections import Counter
@@ -182,6 +206,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from course_supporter.criteria_kinds import (
     CriteriaLayer,
     RepeatReason,
+    SafeguardDecline,
     VerdictItemKind,
     VerdictValue,
     WeightCategory,
@@ -190,8 +215,16 @@ from course_supporter.homework.criteria_form import (
     WEIGHT_NUMBERS,
     CheckMethod,
     Criterion,
+    ItemScope,
 )
 from course_supporter.homework.criteria_list_service import CriteriaInForce
+from course_supporter.homework.work_blocks import (
+    Block,
+    WorkBlocks,
+    ignored,
+    paired,
+    squeezed,
+)
 from course_supporter.llm.error_categories import StructuralRetryError
 from course_supporter.models.review_structure import PassBasis
 from course_supporter.remark_kinds import CommentTopic, RemarkState
@@ -226,7 +259,9 @@ quote that is a whole line of the work is found (:meth:`SubmittedWork.find`).
 # та попередні вердикти (задача 13, K4, 2026-11-23)
 # невиконаний «may» не входить у знаменник бала й не дає зауваження  # noqa: RUF003
 # (рішення оператора 2026-11-27, DD-SP-DQ)
-VERDICT_RULES_VERSION: Final[int] = 12
+# запобіжник повторної подачі за блоками роботи від подачі-походження
+# (правило оператора 2026-12-05, задача 13б, крок 2)  # noqa: RUF003
+VERDICT_RULES_VERSION: Final[int] = 13
 """The version of the code that shapes a review's content (task 13).
 
 Raise it on ANY change of code that changes what a review says: the verdicts
@@ -278,8 +313,17 @@ explanation's facts do not list it as unmet and the request does not show it
 (``verdict_explanation``), the search for course links does not look for it
 (``course_links``), and the builder keeps no place of a problem for it and
 does not count it in the review's authenticity (``text_result``); a work
-handed in again unchanged is reviewed anew, not given a copy. It enters
-the evaluator's
+handed in again unchanged is reviewed anew, not given a copy; 13 — the
+safeguard by the blocks of the work (the operator's rule of 2026-12-05, task
+13b, step 2): an earlier "met" is kept only while no block the item depends
+on — the blocks of its quote for ``place``, the whole work for ``work`` and
+for an item without the mark — changed since its origin, the latest earlier
+submission where the model itself said "met" (``_kept_by_safeguard``,
+``homework/work_blocks.py``); a kept row names the origin; an item marked
+``place`` whose text has a sign of the whole work is read as ``work``
+(:data:`WHOLE_WORK_SIGNS`, addendum 3 of 2026-12-07), and two works of one file
+each are the same file, whatever its name (``work_blocks.paired``, addendum
+4) — both inside 13, never released before it. It enters the evaluator's
 version (:func:`~course_supporter.homework.evaluator_version.evaluator_version`):
 prompts and models the version sees itself, the code only through this number,
 so a review written by other code is never given again as a copy of unchanged
@@ -294,8 +338,6 @@ written before is never given again as a copy; this number enters the version
 of every type, and raising it would change the project's, whose review the
 rung does not touch (the operator's condition of 2026-12-03).
 """
-
-_BOM: Final = chr(0xFEFF)
 
 
 class ItemVerdict(BaseModel):
@@ -451,14 +493,11 @@ class QuotePlace:
     lines: tuple[int, int] | None
 
 
-def _ignored(char: str) -> bool:
-    """A character the comparison of a quote with the work does not see."""
-    return char.isspace() or char == _BOM
-
-
-def _squeezed(text: str) -> str:
-    """``text`` as quotes are compared: NFC, no byte-order mark, no whitespace."""
-    return "".join(c for c in unicodedata.normalize("NFC", text) if not _ignored(c))
+# The comparison of a quote with the work is the blocks' own: one function,
+# so "a block has not changed" and "the quote is in the work" never drift
+# apart (task 13b, ``homework/work_blocks.py``).
+_ignored = ignored
+_squeezed = squeezed
 
 
 class _SearchableFile:
@@ -536,6 +575,57 @@ class _SearchableFile:
         last = self.line_of(start + len(needle) - 1)
         return QuotePlace(file=self.file.name, lines=(first, last))
 
+    def place_within(
+        self, needle: str, runs: Sequence[tuple[int, int]] | None
+    ) -> QuotePlace | None:
+        """Where the squeezed ``needle`` first stands inside ``runs`` of lines.
+
+        :meth:`place_of`, kept to the lines of a block (task 13b): a quote
+        found elsewhere in the file is not found here. ``runs`` ``None`` — a
+        file without lines, one block — is the whole file. Adjacent runs are
+        searched as one, so a quote across the boundary of two given blocks
+        is found.
+        """
+        if runs is None or not self.file.has_lines:
+            return self.place_of(needle)
+        joined = _joined(runs)
+        if len(needle) < MIN_QUOTE_CHARS:
+            if not needle:
+                return None
+            for number, start, end in self.lines():
+                inside = any(first <= number <= last for first, last in joined)
+                if (
+                    inside
+                    and end - start == len(needle)
+                    and self.squeezed.startswith(needle, start)
+                ):
+                    return QuotePlace(self.file.name, (number, number))
+            return None
+        count = len(self.line_starts)
+        for first, last in joined:
+            if first > count:
+                continue
+            start = self.line_starts[first - 1]
+            end = self.line_starts[last] if last < count else len(self.squeezed)
+            found = self.squeezed.find(needle, start, end)
+            if found >= 0:
+                return QuotePlace(
+                    self.file.name,
+                    (self.line_of(found), self.line_of(found + len(needle) - 1)),
+                )
+        return None
+
+
+def _joined(runs: Sequence[tuple[int, int]]) -> list[tuple[int, int]]:
+    """``runs`` sorted, each run that begins where another ends joined to it."""
+    joined: list[tuple[int, int]] = []
+    for first, last in sorted(runs):
+        if joined and first <= joined[-1][1] + 1:
+            joined[-1] = (joined[-1][0], max(joined[-1][1], last))
+        else:
+            joined.append((first, last))
+    return joined
+
 
 class SubmittedWork:
     """A submitted work, searchable for the quotes verdicts stand on.
@@ -568,6 +658,40 @@ class SubmittedWork:
     ) -> None:
         self._files = tuple(_SearchableFile(file) for file in files)
         self._base = tuple(_SearchableFile(file) for file in base)
+        self._blocks: WorkBlocks | None = None
+
+    @property
+    def blocks(self) -> WorkBlocks:
+        """The student's files cut into blocks (task 13b), cut once, when asked."""
+        if self._blocks is None:
+            self._blocks = WorkBlocks(searchable.file for searchable in self._files)
+        return self._blocks
+
+    def find_within(self, quote: str, blocks: Sequence[Block]) -> QuotePlace | None:
+        """Where ``quote`` first stands inside ``blocks`` of the work, or ``None``.
+
+        The search of :meth:`find`, kept to the blocks' own lines (task 13b):
+        the safeguard places a kept quote in the same block it stood in.
+        """
+        needle = _squeezed(quote)
+        by_name = {searchable.file.name: searchable for searchable in self._files}
+        runs: dict[str, list[tuple[int, int]] | None] = {}
+        for block in blocks:
+            name = block.key.file
+            if name in runs and runs[name] is None:
+                continue
+            if block.lines is None:
+                runs[name] = None
+            else:
+                runs[name] = [*(runs.get(name) or []), *block.lines]
+        for name, lines in runs.items():
+            searchable = by_name.get(name)
+            if searchable is None:
+                continue
+            place = searchable.place_within(needle, lines)
+            if place is not None:
+                return place
+        return None
 
     def is_from_base(self, quote: str) -> bool:
         """Whether :meth:`find` would find ``quote`` in a file of the base.
@@ -741,6 +865,190 @@ class EarlierVerdict(Protocol):
     def quote(self) -> str | None: ...
 
 
+class OriginVerdict(EarlierVerdict, Protocol):
+    """What the safeguard reads of the verdict it may keep (task 13b).
+
+    The row ``SubmissionVerdictRepository.origin_verdicts`` returns: where the
+    model itself said "met" — with where its quote stood then.
+    """
+
+    @property
+    def quote_file(self) -> str | None: ...
+
+    @property
+    def quote_line_start(self) -> int | None: ...
+
+    @property
+    def quote_line_end(self) -> int | None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class SafeguardOrigin:
+    """The submission the safeguard may keep an item's "met" from, as read.
+
+    Attributes:
+        verdict: The item's row there: the model's own "met", its quote and
+            where it stood (``origin_verdicts``).
+        work: That submission's work cut into blocks, read as the earlier
+            attempt's work is read (``earlier_review.EarlierWorkSource``);
+            ``None`` — it could not be read.
+    """
+
+    verdict: OriginVerdict
+    work: WorkBlocks | None
+
+
+_NO_ORIGINS: Final[Mapping[str, SafeguardOrigin]] = MappingProxyType({})
+
+
+WHOLE_WORK_SIGNS: Final[tuple[str, ...]] = (
+    # a count
+    "рівно",
+    "щонайменше",
+    "не менше",
+    "не більше",
+    "exactly",
+    "at least",
+    "at most",
+    "no more than",
+    # each of / all
+    "кожн",
+    "кожен",
+    "усі",
+    "усіх",
+    "всі",
+    "всіх",
+    "будь-як",
+    "each",
+    "every",
+    "all ",
+    "any ",
+    # an absence
+    "без ",
+    "немає",
+    "жодн",
+    "відсутн",
+    "no ",
+    "none",
+    "without",
+    "never",
+    # the agreement of two places
+    "узгоджен",
+    "відповідає",
+    "збігає",
+    "consistent",
+    "match",
+)
+"""The signs of an item of the whole work in its text (addendum 3, 2026-12-07).
+
+The safety net under a ``place`` mark, which a model wrote: the marking of the
+stored lists on prod (2026-12-07) put ``place`` on "each of the three tasks
+has a section" — the very case of 2026-12-04 the safeguard by blocks exists
+for. An item marked ``place`` whose text has one of these is read as
+``work`` (:func:`item_scopes`); a ``work`` mark and a missing one are never
+narrowed. The four kinds of the composer's rule
+(``prompts/criteria_decomposition/v3.md``): a count, "each of" / "all", an
+absence, the agreement of two places — in Ukrainian and English.
+
+Each sign is a word's beginning, read in lower case: it matches a word that
+starts with it, whatever its ending (``кожн`` — ``кожній``, ``кожного``), and
+never inside a word (``each`` is not in ``reach``). A sign that ends with a
+space is a whole word (``all`` — not ``allows``; ``без`` — not
+``безпечно``); one of two words matches across any whitespace. The net only
+ever widens: a sign read where none was meant costs a kept "met", never a
+wrong one.
+"""
+
+
+def _sign_pattern(sign: str) -> str:
+    """One sign as a pattern: a word's beginning, a whole word with a space."""
+    body = r"\s+".join(re.escape(word) for word in sign.split())
+    return rf"(?<!\w){body}" + (r"(?!\w)" if sign.endswith(" ") else "")
+
+
+_WHOLE_WORK: Final = re.compile(
+    "|".join(_sign_pattern(sign) for sign in WHOLE_WORK_SIGNS)
+)
+
+
+def has_whole_work_sign(text: str) -> bool:
+    """Whether ``text`` has a sign of the whole work (:data:`WHOLE_WORK_SIGNS`)."""
+    return _WHOLE_WORK.search(text.lower()) is not None
+
+
+def _judged_marks(
+    criteria: Sequence[Criterion],
+) -> Iterator[tuple[str, str, ItemScope | None]]:
+    """Each judged item's id, text and mark (:func:`judged_items`'s order)."""
+    for criterion in criteria:
+        if criterion.check_method is CheckMethod.MANDATORY_POINTS:
+            for point in criterion.mandatory_points:
+                yield point.id, point.text, point.scope
+        else:
+            yield criterion.id, criterion.text, criterion.scope
+
+
+def item_scopes(criteria: Sequence[Criterion]) -> dict[str, ItemScope | None]:
+    """What each judged item depends on, by item id (task 13b).
+
+    The mark of the item that gets a verdict
+    (:func:`judged_items`): a criterion without mandatory points carries its
+    own, each point of one with points its own; ``None`` — a list stored
+    without the mark, which the safeguard reads as the whole work. A
+    ``place`` mark on a text with a sign of the whole work
+    (:data:`WHOLE_WORK_SIGNS`) is read as ``work`` — the safety net under a
+    model's mark (addendum 3).
+    """
+    return {
+        item_id: (
+            ItemScope.WORK
+            if scope is ItemScope.PLACE and has_whole_work_sign(text)
+            else scope
+        )
+        for item_id, text, scope in _judged_marks(criteria)
+    }
+
+
+def places_read_as_work(criteria: Sequence[Criterion]) -> frozenset[str]:
+    """The items marked ``place`` that :func:`item_scopes` reads as ``work``.
+
+    For the log alone: the line of a declined "met" says when the net, not the
+    mark, made the item one of the whole work.
+    """
+    return frozenset(
+        item_id
+        for item_id, text, scope in _judged_marks(criteria)
+        if scope is ItemScope.PLACE and has_whole_work_sign(text)
+    )
+
+
+def safeguard_candidates(
+    criteria: CriteriaInForce,
+    answer: EvaluationAnswer,
+    repeat: EvaluationAnswer | None,
+    *,
+    work: SubmittedWork,
+    earlier: Mapping[str, EarlierVerdict],
+) -> frozenset[str]:
+    """The items the safeguard will be asked about by :func:`settle_verdicts`.
+
+    Those whose settled word is no "met" that stands on its own, and whose
+    latest earlier verdict on this list was "met" — the items whose origin
+    the stage reads (task 13b), so that a work is read only when it can
+    matter. Pure; the same rules as settling, by the same functions.
+    """
+    first = {item.id: item for item in answer.verdicts}
+    again = {item.id: item for item in repeat.verdicts} if repeat is not None else {}
+    return frozenset(
+        item_id
+        for item_id in judged_items(criteria.criteria)
+        if item_id in first
+        and _stands(_word_to_settle(first[item_id], again.get(item_id), work), work)
+        is None
+        and _earlier_met(item_id, criteria=criteria, earlier=earlier) is not None
+    )
+
+
 def settle_verdicts(
     criteria: CriteriaInForce,
     answer: EvaluationAnswer,
@@ -748,6 +1056,7 @@ def settle_verdicts(
     *,
     work: SubmittedWork,
     earlier: Mapping[str, EarlierVerdict],
+    origins: Mapping[str, SafeguardOrigin] = _NO_ORIGINS,
     place_unmet: bool = False,
     first_call_id: uuid.UUID | None = None,
     repeat_call_id: uuid.UUID | None = None,
@@ -761,10 +1070,18 @@ def settle_verdicts(
 
     1. "met" on a quote that stands (:func:`items_to_ask_again`) — met,
        placed;
-    2. otherwise the resubmission safeguard: the latest earlier verdict on
-       this item, if it was judged against THIS list (identifiers are stable
-       within one list only — task 08, decision 21), said "met", and its quote
-       is still in the work — met, kept, with the earlier submission named;
+    2. otherwise the resubmission safeguard (task 13b): the latest earlier
+       verdict on this item, judged against THIS list (identifiers are stable
+       within one list only — task 08, decision 21), said "met"; and no block
+       of the work the item depends on changed since its ORIGIN — the latest
+       earlier submission where the model itself said "met" on it
+       (``origins``): for an item of one place (``scope`` ``place``) the
+       blocks that held the origin's quote, for an item of the whole work or
+       without the mark the whole work (``_kept_by_safeguard``) — met, kept,
+       on the origin's quote placed in the same block, with the origin named.
+       Not kept for a reason
+       (:class:`~course_supporter.criteria_kinds.SafeguardDecline`), the row
+       says why, for the log alone (``safeguard_declined``);
     3. otherwise not met — and a "met" whose quote did not stand is flagged
        for the author: unconfirmed; or, when the item falls for a quote of
        the project's base (:func:`_from_base`), ``quote_from_base``.
@@ -801,6 +1118,9 @@ def settle_verdicts(
         work: The work the answers are about.
         earlier: The latest earlier verdict of each item, by item id
             (``SubmissionVerdictRepository.previous_verdicts``).
+        origins: Each item's origin, by item id, with its work as read
+            (``SubmissionVerdictRepository.origin_verdicts``); an item
+            missing here has none, and nothing is kept for it.
         place_unmet: Keep where a "not met"'s problem stands — the project's
             evaluation, whose prompt asks for that line; ``False`` for every
             other stage, whose rows stay what they were.
@@ -822,6 +1142,7 @@ def settle_verdicts(
     if first.keys() != set(expected) or not again.keys() <= set(expected):
         msg = f"the answers do not cover exactly the items {list(expected)}"
         raise ValueError(msg)
+    scopes = item_scopes(criteria.criteria)
 
     def judged(
         item_id: str, kind: VerdictItemKind, weight: WeightCategory | None
@@ -840,6 +1161,8 @@ def settle_verdicts(
             criteria=criteria,
             work=work,
             earlier=earlier,
+            origin=origins.get(item_id),
+            scope=scopes.get(item_id),
             place_unmet=place_unmet,
         )
         # Traces, not rules: added after settling, so they cannot change it.
@@ -972,6 +1295,8 @@ def _judged(
     criteria: CriteriaInForce,
     work: SubmittedWork,
     earlier: Mapping[str, EarlierVerdict],
+    origin: SafeguardOrigin | None,
+    scope: ItemScope | None,
     place_unmet: bool,
 ) -> VerdictRecord:
     """The record of one item the model judged — steps 1 to 3 of settling."""
@@ -980,27 +1305,33 @@ def _judged(
     unconfirmed = said_met and not from_base
     quote = _given(item.quote) if said_met else None
     missing = None if said_met else _given(item.missing)
-    if said_met:
-        standing = _standing_quote(quote, work)
-        if isinstance(standing, QuotePlace):
-            return VerdictRecord(
-                item_id=item.id,
-                item_kind=kind,
-                weight=weight,
-                verdict=VerdictValue.MET,
-                model_verdict=item.verdict,
-                quote=quote,
-                quote_file=standing.file,
-                quote_lines=standing.lines,
-                retried=retried,
-                repeat_reason=repeat_reason,
-            )
-    kept = _kept_by_safeguard(item.id, criteria=criteria, work=work, earlier=earlier)
-    if kept is not None:
+    standing = _stands(item, work)
+    if standing is not None:
+        return VerdictRecord(
+            item_id=item.id,
+            item_kind=kind,
+            weight=weight,
+            verdict=VerdictValue.MET,
+            model_verdict=item.verdict,
+            quote=quote,
+            quote_file=standing.file,
+            quote_lines=standing.lines,
+            retried=retried,
+            repeat_reason=repeat_reason,
+        )
+    kept = _kept_by_safeguard(
+        item.id,
+        scope=scope,
+        criteria=criteria,
+        work=work,
+        earlier=earlier,
+        origin=origin,
+    )
+    if isinstance(kept, tuple):
         before, kept_place = kept
-        # The row's quote is the one the verdict now stands on — the earlier
-        # submission's, found in this work; the model's own sentence (or its
-        # unfound quote's flag) stays beside it as the proposal (KD20).
+        # The row's quote is the one the verdict now stands on — the origin's,
+        # found in the same block of this work; the model's own sentence (or
+        # its unfound quote's flag) stays beside it as the proposal (KD20).
         return VerdictRecord(
             item_id=item.id,
             item_kind=kind,
@@ -1039,7 +1370,21 @@ def _judged(
         repeat_reason=repeat_reason,
         quote_not_found=unconfirmed,
         quote_from_base=from_base,
+        safeguard_declined=kept,
     )
+
+
+def _stands(item: ItemVerdict, work: SubmittedWork) -> QuotePlace | None:
+    """Where a "met"'s quote stands in the work; ``None`` for anything else.
+
+    Step 1 of settling: a "met" on a quote that stands
+    (:func:`_standing_quote`) is met on its own. A "not met", or a "met"
+    whose quote does not stand, is not — the safeguard's to look at.
+    """
+    if item.verdict is not VerdictValue.MET:
+        return None
+    standing = _standing_quote(_given(item.quote), work)
+    return standing if isinstance(standing, QuotePlace) else None
 
 
 def _problem_place(quote: str | None, work: SubmittedWork) -> QuotePlace | None:
@@ -1057,14 +1402,13 @@ def _problem_place(quote: str | None, work: SubmittedWork) -> QuotePlace | None:
     return None if text is None else work.find(text)
 
 
-def _kept_by_safeguard(
+def _earlier_met(
     item_id: str,
     *,
     criteria: CriteriaInForce,
-    work: SubmittedWork,
     earlier: Mapping[str, EarlierVerdict],
-) -> tuple[EarlierVerdict, QuotePlace] | None:
-    """The earlier "met" the safeguard keeps for ``item_id``, and where its quote is."""
+) -> EarlierVerdict | None:
+    """The item's latest earlier verdict, when it was a "met" on THIS list."""
     before = earlier.get(item_id)
     if before is None or before.verdict != VerdictValue.MET or before.quote is None:
         return None
@@ -1073,10 +1417,77 @@ def _kept_by_safeguard(
         or before.criteria_source_id != criteria.source_id
     ):
         return None
-    place = work.find(before.quote)
-    if place is None or work.is_from_base(before.quote):
+    return before
+
+
+def _kept_by_safeguard(
+    item_id: str,
+    *,
+    scope: ItemScope | None,
+    criteria: CriteriaInForce,
+    work: SubmittedWork,
+    earlier: Mapping[str, EarlierVerdict],
+    origin: SafeguardOrigin | None,
+) -> tuple[OriginVerdict, QuotePlace] | SafeguardDecline | None:
+    """Whether the safeguard keeps ``item_id``'s earlier "met" (task 13b).
+
+    The operator's rule of 2026-12-05: an earlier "met" stands only while no
+    block of the work the item depends on has changed since the submission
+    where the model itself said "met" — its ORIGIN, never a row the safeguard
+    kept. Changed — the model judges the item anew, and its answer stands.
+
+    Returns:
+        The origin's row and where its quote stands now — kept: in the same
+        block, which for an item of one place (``place``) is unchanged, and
+        for an item of the whole work (``work``, or ``None`` — no mark) is
+        part of a work unchanged as a whole. The reason it is not kept, when
+        the latest earlier verdict was a "met" of this list. ``None`` — there
+        was no such "met", or its quote is the base's (project chain K3):
+        nothing to keep, as before.
+    """
+    if _earlier_met(item_id, criteria=criteria, earlier=earlier) is None:
         return None
-    return before, place
+    if origin is None:
+        return SafeguardDecline.NO_ORIGIN
+    row = origin.verdict
+    if (
+        row.verdict != VerdictValue.MET
+        or row.quote is None
+        or row.criteria_layer != criteria.layer
+        or row.criteria_source_id != criteria.source_id
+    ):
+        return SafeguardDecline.NO_ORIGIN
+    if work.is_from_base(row.quote):
+        return None
+    if origin.work is None or row.quote_file is None:
+        return SafeguardDecline.ORIGIN_UNREADABLE
+    lines = (
+        (row.quote_line_start, row.quote_line_end)
+        if row.quote_line_start is not None and row.quote_line_end is not None
+        else None
+    )
+    # The origin's work keyed as this one reads it (work_blocks.paired: one
+    # file each — the same file, whatever its name). Its blocks by where the
+    # quote stood THEN — never by a search for the quote's text, which may
+    # stand in another block too.
+    origin_work = paired(origin.work, work.blocks)
+    then = origin_work.holding(row.quote_file, lines)
+    if not then:
+        return SafeguardDecline.ORIGIN_UNREADABLE
+    now = [work.blocks.get(block.key) for block in then]
+    if scope is ItemScope.PLACE:
+        if any(
+            block is None or block.squeezed != before.squeezed
+            for block, before in zip(now, then, strict=True)
+        ):
+            return SafeguardDecline.BLOCK_CHANGED
+    elif not work.blocks.same_work(origin_work):
+        return SafeguardDecline.WORK_CHANGED
+    present = [block for block in now if block is not None]
+    place = work.find_within(row.quote, present) if len(present) == len(then) else None
+    if place is None:
+        return SafeguardDecline.BLOCK_CHANGED
+    return row, place
 
 
 class ScoredItem(Protocol):

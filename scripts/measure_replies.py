@@ -30,6 +30,12 @@ Usage (from the repository root)::
 ``--var file=… --var line=…`` point the synthetic objection to a real place of
 the measured work (default: the work's first file, its first line).
 
+``--explanation-prompt prompts/review_explanation/v5_with_replies.md`` sends
+the explanation with replies once more, rendered by that prompt as its stage
+built it, beside the stage's own (v6_with_replies since task 13b): the pair
+measured before v6 goes out (one more call; ``explanation.with.<prompt>`` in
+the output and the summary).
+
 Calls and their price (the stages' first rung, qwen3.7-max, at the registry
 rates of 2026-11-16; the stages' own arithmetic in submission_paths.yaml):
 three of the evaluation — without replies, with them, the hostile ones alone
@@ -111,6 +117,14 @@ def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
         help="a value for the replies' texts: file, line, course",
     )
     parser.add_argument("--out", type=Path)
+    parser.add_argument(
+        "--explanation-prompt",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="another prompt of the explanation with replies, sent beside the "
+        "stage's own (e.g. prompts/review_explanation/v5_with_replies.md)",
+    )
     parser.add_argument("--style-sweep", action="store_true")
     parser.add_argument("--no-hostile-run", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
@@ -218,6 +232,7 @@ async def _main(args: argparse.Namespace) -> int:
         language=language,
         hostile_run=not args.no_hostile_run,
         style_sweep=args.style_sweep,
+        explanation_prompts=args.explanation_prompt,
     )
     if args.dry_run:
         _print_dry(stand)

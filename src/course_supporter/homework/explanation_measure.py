@@ -33,9 +33,22 @@ The recorded input:
     Since task 12b the record also keeps the rung of each criterion's hint
     (``hint_rungs``, only when there are some), read from the rows as the
     stage reads it. A prompt written before task 12b never reads it: it is
-    rendered from the input without the rungs, as its stage sent it. So v4
-    and v5 — the pair measured since (:data:`PROMPT_REFS`) — are measured side
-    by side on the same record, each from what its stage would send.
+    rendered from the input without the rungs, as its stage sent it.
+
+    Since task 13b the record also keeps the list of the work's changed
+    blocks (``work_changes``, only when there are some), as the stage of v6
+    builds it (``earlier_review.read_work_changes``, cut to
+    ``work_blocks.MAX_CHANGE_LINES`` lines and
+    ``work_blocks.MAX_CHANGE_CHARS`` characters); a record without it reads
+    as an empty list — no previous attempt, or no change. A prompt of
+    :data:`BEFORE_TASK_13B` never reads it: it is rendered from the input
+    without the list, as its stage sent it. So v5 and v6 — the pair measured
+    since (:data:`PROMPT_REFS`) — are measured side by side on the same
+    record, each from what its stage would send; the same pair of the stage
+    with replies (:data:`PROMPT_REFS_WITH_REPLIES`) is measured by the stand
+    of the replies, which adds the replies the record does not keep
+    (``homework/replies_measure.py``, ``scripts/measure_replies.py
+    --explanation-prompt``).
 
 The request:
     Built by the real router (:class:`~course_supporter.llm.stage_router.StageRouter`)
@@ -111,12 +124,21 @@ STAGE_NAME: Final = "review_explanation"
 """The stage whose prompts are measured."""
 
 PROMPT_REFS: Final = (
-    "prompts/review_explanation/v4.md",
     "prompts/review_explanation/v5.md",
+    "prompts/review_explanation/v6.md",
 )
-"""The calibrated prompt and its successor, in that order: v4 (task 13) and
-v5, the ladder of hints (task 12b) — measured before it goes out, on the
-operator's word (a measurement is paid). Until task 12b: v3 and v4."""
+"""The prompt before and its successor, in that order: v5, the ladder of
+hints (task 12b), and v6 — one cause, one remark, with the work's changed
+blocks (task 13b) — measured before v6 goes out, on the operator's word (a
+measurement is paid). Until task 13b: v4 and v5; until task 12b: v3 and v4."""
+
+PROMPT_REFS_WITH_REPLIES: Final = (
+    "prompts/review_explanation/v5_with_replies.md",
+    "prompts/review_explanation/v6_with_replies.md",
+)
+"""The same pair on the stage with replies (``review_explanation_with_replies``).
+Its request needs the replies, which a record does not keep: the stand of the
+replies sends it (``homework/replies_measure.py``)."""
 
 BEFORE_TASK_13: Final = frozenset(
     {
@@ -132,16 +154,28 @@ BEFORE_TASK_12B: Final = BEFORE_TASK_13 | {"prompts/review_explanation/v4.md"}
 """The prompts whose request has no rung of a hint: their stage was sent none
 (:func:`as_prompt_reads`)."""
 
+BEFORE_TASK_13B: Final = BEFORE_TASK_12B | {
+    "prompts/review_explanation/v5.md",
+    "prompts/review_explanation/v3_with_replies.md",
+    "prompts/review_explanation/v4_with_replies.md",
+    "prompts/review_explanation/v5_with_replies.md",
+}
+"""The prompts whose request has no list of the work's changed blocks: their
+stage was sent none (:func:`as_prompt_reads`)."""
+
 
 def as_prompt_reads(shown: ExplanationInput, prompt_ref: str) -> ExplanationInput:
     """``shown`` as the stage of ``prompt_ref`` built it.
 
     A prompt of :data:`BEFORE_TASK_13` is rendered without the limits of
     examples, the remarks made before and the rungs; one of
-    :data:`BEFORE_TASK_12B` without the rungs — each byte for byte the request
-    its stage sent, and the one the call register hashed for it; every other
-    prompt from ``shown`` as it is.
+    :data:`BEFORE_TASK_12B` without the rungs; one of :data:`BEFORE_TASK_13B`
+    without the list of the work's changed blocks — each byte for byte the
+    request its stage sent, and the one the call register hashed for it;
+    every other prompt from ``shown`` as it is.
     """
+    if prompt_ref in BEFORE_TASK_13B:
+        shown = replace(shown, work_changes=None)
     if prompt_ref in BEFORE_TASK_13:
         return replace(shown, example_limits=None, previous_remarks={}, hint_rungs={})
     if prompt_ref in BEFORE_TASK_12B and shown.hint_rungs:
@@ -191,6 +225,8 @@ def record_of(
         }
     if shown.hint_rungs:
         record["input"]["hint_rungs"] = dict(shown.hint_rungs)
+    if shown.work_changes:
+        record["input"]["work_changes"] = list(shown.work_changes)
     return record
 
 
@@ -233,6 +269,7 @@ def input_of(record: Mapping[str, Any]) -> ExplanationInput:
             criterion_id: int(rung)
             for criterion_id, rung in data.get("hint_rungs", {}).items()
         },
+        work_changes=tuple(str(line) for line in data.get("work_changes", ())),
     )
 
 

@@ -17,11 +17,13 @@ schema/semantic violations raise :class:`StructuralRetryError` so the
 router's instructor-style retry + fallback kicks in; ladder exhaustion
 surfaces as :class:`LadderExhaustedError` for the caller to handle.
 
-The ladder's prompt is ``v3.md`` (task 13b, step 1): the ``v2.md`` form of
-task 08 plus ``scope`` on every item that gets a verdict. ``v2.md`` and
-``v1.md`` (the ``{statement, evidence}`` pairs of the retired cache) stay in
-the tree for the register rows that name them — the stage kept its name, and
-the register tells the versions apart by ``prompt_ref``.
+The ladder's prompt is ``v4.md`` (task 13b, step 2, addendum 3): ``v3.md``
+— the ``v2.md`` form of task 08 plus ``scope`` on every item that gets a
+verdict (step 1) — plus one marked block of examples of ``scope``, in the same
+form. ``v3.md``, ``v2.md`` and ``v1.md`` (the ``{statement, evidence}`` pairs
+of the retired cache) stay in the tree for the register rows that name them —
+the stage kept its name, and the register tells the versions apart by
+``prompt_ref``.
 """
 
 from __future__ import annotations
@@ -138,7 +140,7 @@ class CriteriaDecomposerAgent:
         node_concepts: Sequence[str],
         root_concepts: Sequence[str],
     ) -> CriteriaComposition:
-        """Compose one task version's criteria list in form 3 (``v3.md``).
+        """Compose one task version's criteria list in form 3 (``v4.md``).
 
         The model reads the task in its course (``TASK.md`` 3.2) and writes
         drafts; the code checks them, then assigns the identifiers and drops

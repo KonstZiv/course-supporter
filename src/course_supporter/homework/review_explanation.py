@@ -67,6 +67,17 @@ The hint's rung (task 12b):
     another case outside the limit of examples. The project's stage shows
     none, and a row without a rung — written before it — shows none.
 
+One cause, one remark (task 13b, step 2):
+    On the same two stages alone, the request also shows which blocks of the
+    work were removed, added or changed since the previous attempt, by their
+    keys alone, at most twenty lines
+    (:func:`~course_supporter.homework.earlier_review.read_work_changes`;
+    empty without a previous attempt or its work), and the prompts ``v6.md``
+    and ``v6_with_replies.md`` ask for one full remark on the criterion that
+    names a shared cause best and a short reference to it on the others. The
+    form of the answer and its check are the same: a remark on every
+    criterion not met.
+
 The student's replies (task 12a, K4):
     On ``review_explanation_with_replies`` alone — the switch by the stage's
     name — the request also shows the threads under the remarks and asks an
@@ -124,6 +135,7 @@ from course_supporter.homework.course_links import FoundCourseLinks
 from course_supporter.homework.earlier_review import (
     previous_remarks,
     read_earlier_review,
+    read_work_changes,
 )
 from course_supporter.homework.judged_list import judged_layer, read_judged_list
 from course_supporter.homework.path_stages import (
@@ -161,6 +173,8 @@ if TYPE_CHECKING:
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from course_supporter.homework.criteria_verdicts import WorkFile
+    from course_supporter.homework.earlier_review import EarlierWorkSource
     from course_supporter.homework.path_stages import StageContext
     from course_supporter.homework.reply_humor import HumorStyle
     from course_supporter.homework.reply_source import ReplySource
@@ -217,6 +231,8 @@ async def explain_verdicts(
         submission_text=context.submission_text,
         language=context.language,
         text_type=context.stage_name in _TEXT_TYPE_STAGES,
+        current_work=context.work,
+        earlier_work=context.earlier_work,
     )
     facts = shown.facts
     explained = await ReviewExplainerAgent(context.router).explain(
@@ -288,6 +304,8 @@ async def _explain_with_replies(
         submission_text=context.submission_text,
         language=context.language,
         text_type=context.stage_name in _TEXT_TYPE_STAGES,
+        current_work=context.work,
+        earlier_work=context.earlier_work,
     )
     read = await source.replies(
         context.session,
@@ -392,6 +410,8 @@ async def explanation_input(
     submission_text: str,
     language: str | None,
     text_type: bool,
+    current_work: Sequence[WorkFile] = (),
+    earlier_work: EarlierWorkSource | None = None,
 ) -> tuple[ExplanationInput, str]:
     """What the model is shown about the submission, and its language code.
 
@@ -410,6 +430,11 @@ async def explanation_input(
             also carries the limits of examples and the remarks made before
             (task 13), and the hints' rungs (task 12b; see the module).
             ``False`` — the project's stage, whose request stays what it was.
+        current_work: The work's files as the doors read them, for the
+            changes of its structure since the previous attempt (task 13b);
+            a text type's stage alone reads them.
+        earlier_work: Where the previous attempt's work is read from
+            (``context.earlier_work``); ``None`` — no changes are shown.
 
     Returns:
         The input of :class:`ReviewExplainerAgent`, and the language of the
@@ -467,6 +492,9 @@ async def explanation_input(
                 if row.item_kind == VerdictItemKind.CRITERION
                 and row.hint_rung is not None
             },
+            work_changes=await read_work_changes(
+                session, submission, current=current_work, source=earlier_work
+            ),
         )
     return shown, code
 

@@ -994,3 +994,154 @@ class TestTheEarlierAttempt:
             )
             is None
         )
+
+
+def _kept(item_id: str, quote: str, origin: uuid.UUID) -> VerdictRecord:
+    """A row the safeguard kept: "met", the model said "not met"."""
+    return VerdictRecord(
+        item_id=item_id,
+        item_kind=VerdictItemKind.CRITERION,
+        weight=WeightCategory.MUST,
+        verdict=VerdictValue.MET,
+        model_verdict=VerdictValue.NOT_MET,
+        quote=quote,
+        quote_file="solution.py",
+        quote_lines=(2, 3),
+        safeguard_submission_id=origin,
+    )
+
+
+class TestOriginVerdicts:
+    """Where the safeguard may keep a "met" from (task 13b, step 2): the
+    latest earlier submission where the model itself said "met" — a row the
+    safeguard kept is never an origin."""
+
+    async def _origins(
+        self,
+        session: AsyncSession,
+        submission: HomeworkSubmission,
+        *,
+        source_id: uuid.UUID,
+        item_ids: tuple[str, ...] = ("c1", "c2"),
+    ) -> dict[str, SubmissionCriterionVerdict]:
+        return await SubmissionVerdictRepository(session).origin_verdicts(
+            tenant_id=submission.tenant_id,
+            submission_id=submission.id,
+            criteria_layer=CriteriaLayer.MODEL,
+            criteria_source_id=source_id,
+            item_ids=item_ids,
+        )
+
+    async def _three(
+        self,
+        session: AsyncSession,
+        tenant: Tenant,
+        student: Student,
+        root: CourseNode,
+        doc: AuthoredDocument,
+    ) -> tuple[HomeworkSubmission, HomeworkSubmission, HomeworkSubmission]:
+        made = [
+            await _submission(
+                session, tenant=tenant, student=student, root=root, doc=doc
+            )
+            for _ in range(3)
+        ]
+        return made[0], made[1], made[2]
+
+    async def test_a_kept_row_never_becomes_the_origin(
+        self,
+        db_session: AsyncSession,
+        seed_tenant: Tenant,
+        student: Student,
+        seed_root_node: CourseNode,
+        seed_material_entry: AuthoredDocument,
+    ) -> None:
+        source = uuid.uuid4()
+        one, two, three = await self._three(
+            db_session, seed_tenant, student, seed_root_node, seed_material_entry
+        )
+        await _write(db_session, one, [_met("c1", "the model's own")], source_id=source)
+        await _write(
+            db_session, two, [_kept("c1", "the model's own", one.id)], source_id=source
+        )
+
+        origins = await self._origins(db_session, three, source_id=source)
+        previous = await _previous(db_session, three, source_id=source)
+
+        assert origins["c1"].submission_id == one.id
+        assert (origins["c1"].quote_file, origins["c1"].quote_line_start) == (
+            "solution.py",
+            2,
+        )
+        # The premise: the latest earlier verdict is the kept one.
+        assert previous["c1"].submission_id == two.id
+        assert previous["c1"].safeguard_fired is True
+
+    async def test_the_latest_of_the_models_own_mets_wins(
+        self,
+        db_session: AsyncSession,
+        seed_tenant: Tenant,
+        student: Student,
+        seed_root_node: CourseNode,
+        seed_material_entry: AuthoredDocument,
+    ) -> None:
+        source = uuid.uuid4()
+        one, two, three = await self._three(
+            db_session, seed_tenant, student, seed_root_node, seed_material_entry
+        )
+        await _write(
+            db_session,
+            one,
+            [_met("c1", "first"), _met("c2", "c2 first")],
+            source_id=source,
+        )
+        await _write(
+            db_session, two, [_met("c1", "second"), _not_met("c2")], source_id=source
+        )
+
+        origins = await self._origins(db_session, three, source_id=source)
+
+        assert {item: row.submission_id for item, row in origins.items()} == {
+            "c1": two.id,
+            "c2": one.id,
+        }
+
+    async def test_only_the_items_asked_about_and_only_this_list(
+        self,
+        db_session: AsyncSession,
+        seed_tenant: Tenant,
+        student: Student,
+        seed_root_node: CourseNode,
+        seed_material_entry: AuthoredDocument,
+    ) -> None:
+        source, other = uuid.uuid4(), uuid.uuid4()
+        one, _two, three = await self._three(
+            db_session, seed_tenant, student, seed_root_node, seed_material_entry
+        )
+        await _write(
+            db_session, one, [_met("c1", "a"), _met("c2", "b")], source_id=source
+        )
+
+        assert set(
+            await self._origins(db_session, three, source_id=source, item_ids=("c2",))
+        ) == {"c2"}
+        assert (
+            await self._origins(db_session, three, source_id=source, item_ids=()) == {}
+        )
+        assert await self._origins(db_session, three, source_id=other) == {}
+
+    async def test_a_later_submission_is_no_origin(
+        self,
+        db_session: AsyncSession,
+        seed_tenant: Tenant,
+        student: Student,
+        seed_root_node: CourseNode,
+        seed_material_entry: AuthoredDocument,
+    ) -> None:
+        source = uuid.uuid4()
+        one, _two, three = await self._three(
+            db_session, seed_tenant, student, seed_root_node, seed_material_entry
+        )
+        await _write(db_session, three, [_met("c1", "later")], source_id=source)
+
+        assert await self._origins(db_session, one, source_id=source) == {}

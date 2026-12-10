@@ -336,6 +336,11 @@ class TestShippedFile:
         changed — the verdict rules, shared, went 12 -> 13, so the project's
         version ``ev1:523bf33c6ff37d36`` -> ``ev1:7ba49cf6a1fc3d42``; its
         prompts did not move.
+        Moved on purpose by task 13b, step 3 (2026-12-09), rules 13 -> 14: a
+        mark the author set is read as set, only a model's goes through the
+        net — the verdict rules, shared, went 13 -> 14, so the project's
+        version ``ev1:7ba49cf6a1fc3d42`` -> ``ev1:b543b4bd3cfb5c3b``; its
+        prompts did not move.
         """
         shipped = load_path_config(_REPO_ROOT / "config" / "submission_paths.yaml")
         before = shipped_with_todays_mentor_for(AssignmentType.PROJECT)
@@ -344,10 +349,10 @@ class TestShippedFile:
             return evaluator_version(task_type, config, prompt_base_path=_REPO_ROOT)
 
         assert version(AssignmentType.PROJECT, before) is None
-        assert version(AssignmentType.PROJECT, shipped) == "ev1:7ba49cf6a1fc3d42"
+        assert version(AssignmentType.PROJECT, shipped) == "ev1:b543b4bd3cfb5c3b"
         for text_type in (AssignmentType.TASK, AssignmentType.SHORT_TASK):
             assert version(text_type, shipped) == version(text_type, before)
-        assert criteria_verdicts.VERDICT_RULES_VERSION == 13
+        assert criteria_verdicts.VERDICT_RULES_VERSION == 14
 
     def test_the_text_types_version_is_unchanged_by_the_traces(self) -> None:
         """Lock (2026-11-16): the call traces leave the evaluator as it was.
@@ -426,11 +431,16 @@ class TestShippedFile:
         and the explanation stages on prompts v6 and v6_with_replies — one
         cause, one remark, and the list of the work's changed blocks — so
         ``ev1:c569339282d42941`` -> ``ev1:94c535e75d56ec32``.
+
+        Moved on purpose by task 13b, step 3 (2026-12-09): a mark the author
+        set is read as set, only a model's goes through the net (rules
+        13 -> 14), so ``ev1:94c535e75d56ec32`` -> ``ev1:a0de748a01ae8ed7``. No
+        prompt and no first rung moved: the code's share alone.
         """
         shipped = load_path_config(_REPO_ROOT / "config" / "submission_paths.yaml")
 
         assert (
             evaluator_version(AssignmentType.TASK, shipped, prompt_base_path=_REPO_ROOT)
-            == "ev1:94c535e75d56ec32"
+            == "ev1:a0de748a01ae8ed7"
         )
-        assert criteria_verdicts.VERDICT_RULES_VERSION == 13
+        assert criteria_verdicts.VERDICT_RULES_VERSION == 14

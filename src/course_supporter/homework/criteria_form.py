@@ -26,6 +26,9 @@ Interface:
     :func:`check_methods_for` — the check methods a task type admits.
     :class:`ItemScope` — what the verdict of an item depends on: one place of
     the work or the whole work (task 13b, step 1).
+    :data:`WHOLE_WORK_SIGNS` — the net under a model's ``place``;
+    :func:`model_scope` — the mark stored for a model's mark;
+    :func:`whole_work_sign` — the first sign of the whole work in a text.
 
 The author's own "must" (the product owner's decision of 2026-11-17):
     A criterion of the author's edit carries ``must_by_author``: whether the
@@ -49,7 +52,17 @@ What an item depends on (task 13b, step 1, ratified 2026-12-04):
     stored before. Empty is not stored, as ``must_by_author``: a list without
     the marks reads and is written byte for byte as before. Reading such a
     list is right; what an item without the mark means is the rule of the
-    next step, and no review reads the mark yet.
+    next step.
+
+Whose mark it is (task 13b, step 3, ratified 2026-12-09):
+    A model's mark — the composer's, or the administrator's marking — is
+    stored through the net (:func:`model_scope`): ``place`` on a text with a
+    sign of the whole work (:data:`WHOLE_WORK_SIGNS`) is stored as ``work``,
+    so what is stored is what the safeguard applies. A mark the author set
+    is stored as set, with ``scope_by_author`` ``True``
+    (``criteria_edit_service.apply_edit``), and neither the net nor the
+    marking's ``--remark`` touches it. ``scope_by_author`` is not stored when
+    ``None``, so a list without it is written byte for byte as before.
 
 Extending:
     The form is versioned: :data:`CRITERIA_FORM_VERSION` is stored with every
@@ -65,6 +78,7 @@ Extending:
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
@@ -158,6 +172,122 @@ class ItemScope(StrEnum):
     WORK = "work"
 
 
+WHOLE_WORK_SIGNS: Final[tuple[str, ...]] = (
+    # a count
+    "рівно",
+    "щонайменше",
+    "не менше",
+    "не більше",
+    "exactly",
+    "at least",
+    "at most",
+    "no more than",
+    # each of / all
+    "кожн",
+    "кожен",
+    "усі",
+    "усіх",
+    "всі",
+    "всіх",
+    "будь-як",
+    "each",
+    "every",
+    "all ",
+    "any ",
+    # an absence
+    "без ",
+    "немає",
+    "жодн",
+    "відсутн",
+    "no ",
+    "none",
+    "without",
+    "never",
+    # the agreement of two places
+    "узгоджен",
+    "відповідає",
+    "збігає",
+    "consistent",
+    "match",
+)
+"""The signs of an item of the whole work in its text (addendum 3, 2026-12-07).
+
+The safety net under a ``place`` mark a model wrote: the marking of the
+stored lists on prod (2026-12-07) put ``place`` on "each of the three tasks
+has a section" — the very case of 2026-12-04 the safeguard by blocks exists
+for. A model's ``place`` on a text with one of these is stored as ``work``
+(:func:`model_scope`, step 3, ratified 2026-12-09) and read as ``work`` by the
+safeguard (``criteria_verdicts.item_scopes``); a ``work`` mark and a missing
+one are never narrowed, and a mark the author set (``scope_by_author``) is
+never touched. The four kinds of the composer's rule
+(``prompts/criteria_decomposition/v3.md``): a count, "each of" / "all", an
+absence, the agreement of two places — in Ukrainian and English.
+
+Each sign is a word's beginning, read in lower case: it matches a word that
+starts with it, whatever its ending (``кожн`` — ``кожній``, ``кожного``), and
+never inside a word (``each`` is not in ``reach``). A sign that ends with a
+space is a whole word (``all`` — not ``allows``; ``без`` — not
+``безпечно``); one of two words matches across any whitespace. The net only
+ever widens: a sign read where none was meant costs a kept "met", never a
+wrong one.
+"""
+
+
+def _sign_pattern(sign: str) -> str:
+    """One sign as a pattern: a word's beginning, a whole word with a space."""
+    body = r"\s+".join(re.escape(word) for word in sign.split())
+    return rf"(?<!\w){body}" + (r"(?!\w)" if sign.endswith(" ") else "")
+
+
+# One group a sign, so a match names the sign it is (:func:`whole_work_sign`).
+_WHOLE_WORK: Final = re.compile(
+    "|".join(f"({_sign_pattern(sign)})" for sign in WHOLE_WORK_SIGNS)
+)
+
+
+def whole_work_sign(text: str) -> str | None:
+    """The first sign of the whole work in ``text``, as the net lists it.
+
+    The sign that stands first in the text (:data:`WHOLE_WORK_SIGNS`), without
+    the space that makes a sign a whole word; ``None`` — the text has none.
+
+    >>> whole_work_sign("Each of the three tasks has a Goal section")
+    'each'
+    >>> whole_work_sign("The function returns the area") is None
+    True
+    """
+    found = _WHOLE_WORK.search(text.lower())
+    if found is None or found.lastindex is None:
+        return None
+    return WHOLE_WORK_SIGNS[found.lastindex - 1].strip()
+
+
+def has_whole_work_sign(text: str) -> bool:
+    """Whether ``text`` has a sign of the whole work (:data:`WHOLE_WORK_SIGNS`)."""
+    return whole_work_sign(text) is not None
+
+
+def model_scope(scope: ItemScope | None, text: str) -> ItemScope | None:
+    """The mark to store, and to read, for a mark a model wrote on ``text``.
+
+    ``place`` on a text with a sign of the whole work (:data:`WHOLE_WORK_SIGNS`)
+    is ``work``; any other mark, or none, is as written. The one net of the
+    model's mark (step 3, ratified 2026-12-09): the composition stores it
+    (:func:`compose_criteria`), the administrator's marking writes it
+    (``criteria_scope_marking``), and the safeguard reads every mark but the
+    author's through it (``criteria_verdicts.item_scopes``) — so what is
+    stored is what is applied. A mark the author set is never passed here.
+
+    >>> model_scope(ItemScope.PLACE, "Each of the three tasks has a Goal")
+    <ItemScope.WORK: 'work'>
+    >>> model_scope(ItemScope.PLACE, "The function returns the area")
+    <ItemScope.PLACE: 'place'>
+    """
+    if scope is ItemScope.PLACE and has_whole_work_sign(text):
+        return ItemScope.WORK
+    return scope
+
+
 def check_methods_for(task_type: str) -> frozenset[CheckMethod]:
     """The check methods a criterion of a task of ``task_type`` may have.
 
@@ -208,7 +338,8 @@ def _absent(value: object) -> bool:
     """Whether an optional mark is absent — then it is neither stored nor sent.
 
     ``must_by_author`` on the model's list; ``scope`` on a list stored before
-    the mark, or on a criterion whose points carry it.
+    the mark, or on a criterion whose points carry it; ``scope_by_author`` on
+    a mark the author did not set.
     """
     return value is None
 
@@ -219,6 +350,11 @@ _SCOPE_DESCRIPTION: Final = (
     "by the item that gets a verdict: a criterion without mandatory points, "
     "or each mandatory point. Absent from a criterion with points and from a "
     "list stored before the mark."
+)
+_SCOPE_BY_AUTHOR_DESCRIPTION: Final = (
+    "``true`` — the author set this item's ``scope`` themselves, and it is "
+    "read as set; absent — the model's mark, which a ``place`` on a text with "
+    "a sign of the whole work never is (it is stored as ``work``)."
 )
 _SCOPE_EDIT_DESCRIPTION: Final = (
     "What the verdict of this item depends on: ``place`` — one place of the "
@@ -251,6 +387,12 @@ def _scope_on_the_judged_item(scope: ItemScope | None, points: int) -> None:
         )
 
 
+def _author_set_a_scope(scope: ItemScope | None, by_author: bool | None) -> None:
+    """``scope_by_author`` marks a ``scope``: without one it says nothing."""
+    if by_author is not None and scope is None:
+        raise ValueError("scope_by_author goes with a scope")
+
+
 class MandatoryPoint(BaseModel):
     """One mandatory point of a criterion — one thing a reviewer finds or not."""
 
@@ -261,6 +403,14 @@ class MandatoryPoint(BaseModel):
     scope: ItemScope | None = Field(
         default=None, exclude_if=_absent, description=_SCOPE_DESCRIPTION
     )
+    scope_by_author: bool | None = Field(
+        default=None, exclude_if=_absent, description=_SCOPE_BY_AUTHOR_DESCRIPTION
+    )
+
+    @model_validator(mode="after")
+    def _check_scope(self) -> Self:
+        _author_set_a_scope(self.scope, self.scope_by_author)
+        return self
 
 
 class Criterion(BaseModel):
@@ -279,7 +429,10 @@ class Criterion(BaseModel):
     ``scope`` (:class:`ItemScope`) is the mark of the item that gets a verdict:
     here on a criterion without mandatory points, on each point otherwise —
     a criterion with points carries none of its own. ``None`` is neither
-    stored nor answered, as ``must_by_author``.
+    stored nor answered, as ``must_by_author``. ``scope_by_author`` — ``True``
+    when the author set the mark themselves (the edit service, step 3); ``None``
+    — the model's mark, stored through the net (:func:`model_scope`). Not
+    stored when ``None``, so the lists without it are written byte for byte.
 
     >>> criterion = Criterion(
     ...     id="c1",
@@ -320,6 +473,9 @@ class Criterion(BaseModel):
     scope: ItemScope | None = Field(
         default=None, exclude_if=_absent, description=_SCOPE_DESCRIPTION
     )
+    scope_by_author: bool | None = Field(
+        default=None, exclude_if=_absent, description=_SCOPE_BY_AUTHOR_DESCRIPTION
+    )
 
     @property
     def weight_number(self) -> int:
@@ -330,6 +486,7 @@ class Criterion(BaseModel):
     def _check_consistency(self) -> Self:
         _points_follow_method(self.check_method, len(self.mandatory_points))
         _scope_on_the_judged_item(self.scope, len(self.mandatory_points))
+        _author_set_a_scope(self.scope, self.scope_by_author)
         if self.must_by_author and self.weight is not WeightCategory.MUST:
             raise ValueError(
                 f"must_by_author marks a 'must' criterion; {self.id} weighs "
@@ -587,7 +744,8 @@ def compose_criteria(
     * ``soft_descent`` marks every ``code_test`` criterion (see
       :class:`CheckMethod`).
     * ``scope`` stays where the draft put it: on the criterion, or on each of
-      its points.
+      its points — through the net (:func:`model_scope`): a ``place`` on a
+      text with a sign of the whole work is stored as ``work``.
 
     Args:
         drafts: The criteria as composed, in the composer's order.
@@ -617,11 +775,11 @@ def compose_criteria(
                     MandatoryPoint(
                         id=point_id(identifier, place),
                         text=point.text,
-                        scope=point.scope,
+                        scope=model_scope(point.scope, point.text),
                     )
                     for place, point in enumerate(draft.mandatory_points, start=1)
                 ),
-                scope=draft.scope,
+                scope=model_scope(draft.scope, draft.text),
             )
         )
     return CriteriaComposition(

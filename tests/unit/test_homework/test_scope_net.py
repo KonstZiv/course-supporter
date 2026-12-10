@@ -24,14 +24,17 @@ from course_supporter.criteria_kinds import (
     VerdictValue,
 )
 from course_supporter.homework import criteria_evaluation
-from course_supporter.homework.criteria_form import Criterion, ItemScope
+from course_supporter.homework.criteria_form import (
+    WHOLE_WORK_SIGNS,
+    Criterion,
+    ItemScope,
+    has_whole_work_sign,
+)
 from course_supporter.homework.criteria_list_service import CriteriaInForce
 from course_supporter.homework.criteria_verdicts import (
-    WHOLE_WORK_SIGNS,
     SafeguardOrigin,
     SubmittedWork,
     WorkFile,
-    has_whole_work_sign,
     item_scopes,
     judged_items,
     places_read_as_work,

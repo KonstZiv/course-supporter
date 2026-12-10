@@ -519,6 +519,10 @@ class TestRerun:
 # The marks of a second opinion: every item of the model's list the other way.
 _MODEL_REMARK = {"c1": "work", "c2.p1": "work", "c2.p2": "place"}
 _AUTHOR_REMARK = {"c1": "place"}
+# As written (step 3): a ``place`` on "Жодного циклу…" and on "Рівно три…" —
+# texts with a sign of the whole work — goes through the net as ``work``.
+_MODEL_REMARK_WRITTEN = {"c1": "work", "c2.p1": "work", "c2.p2": "work"}
+_AUTHOR_REMARK_WRITTEN = {"c1": "work"}
 
 
 def _asked(provider: AsyncMock, call: int) -> list[str]:
@@ -544,14 +548,14 @@ class TestRemark:
         )
 
         assert [(r.list_id, r.outcome, r.place, r.work) for r in report.lists] == [
-            (world["model_list"], Outcome.MARKED, 1, 2),
-            (world["edit"], Outcome.MARKED, 1, 0),
+            (world["model_list"], Outcome.MARKED, 0, 3),
+            (world["edit"], Outcome.MARKED, 0, 1),
         ]
         assert _asked(again, 0) == ["c1", "c2.p1", "c2.p2"]
         assert _asked(again, 1) == ["c1"]
         after = await _model_row(session_factory, world["model_task"])
         assert after.id == before.id, "the address the verdicts point at"
-        assert after.criteria == _marked(_MODEL_LIST, _MODEL_REMARK)
+        assert after.criteria == _marked(_MODEL_LIST, _MODEL_REMARK_WRITTEN)
         assert (
             after.form_version,
             after.source_content_hash,
@@ -565,7 +569,7 @@ class TestRemark:
         )
         [edit] = await _edit_rows(session_factory, world["author_task"])
         assert edit.id == world["edit"]
-        assert edit.criteria == _marked(_AUTHOR_EDIT, _AUTHOR_REMARK)
+        assert edit.criteria == _marked(_AUTHOR_EDIT, _AUTHOR_REMARK_WRITTEN)
         assert await _count(session_factory, world["tenant"]) == (4, 4)
 
     async def test_without_remark_a_marked_item_is_not_touched(

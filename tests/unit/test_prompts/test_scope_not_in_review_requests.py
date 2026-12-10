@@ -257,12 +257,15 @@ def test_the_premise_the_marks_are_there() -> None:
 # Moved on purpose by step 2 (task 13b, 2026-12-07): the safeguard by the
 # blocks of the work (rules 12 -> 13) and the explanation prompts v6 — before:
 # ev1:c569339282d42941 for both text types, ev1:523bf33c6ff37d36 for the project.
+# Moved on purpose by step 3 (2026-12-09): the author's mark read as set, only a
+# model's through the net (rules 13 -> 14) — before: ev1:94c535e75d56ec32 for
+# both text types, ev1:7ba49cf6a1fc3d42 for the project.
 _EVALUATOR_VERSIONS_ON_MAIN = {
-    AssignmentType.SHORT_TASK: "ev1:94c535e75d56ec32",
-    AssignmentType.TASK: "ev1:94c535e75d56ec32",
-    AssignmentType.PROJECT: "ev1:7ba49cf6a1fc3d42",
+    AssignmentType.SHORT_TASK: "ev1:a0de748a01ae8ed7",
+    AssignmentType.TASK: "ev1:a0de748a01ae8ed7",
+    AssignmentType.PROJECT: "ev1:b543b4bd3cfb5c3b",
 }
-_VERDICT_RULES_VERSION_ON_MAIN = 13
+_VERDICT_RULES_VERSION_ON_MAIN = 14
 
 
 @pytest.mark.parametrize("task_type", sorted(_EVALUATOR_VERSIONS_ON_MAIN))

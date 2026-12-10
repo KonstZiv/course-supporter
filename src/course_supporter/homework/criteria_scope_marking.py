@@ -20,11 +20,16 @@ Interface:
     :func:`read_answer` — the model's answer, or :class:`AnswerRefusedError` with
     the reason: every item asked about marked, each value ``place`` or
     ``work``, no other key.
+    :func:`scopes_to_write` — the model's marks as they are written: through
+    the net (:func:`~course_supporter.homework.criteria_form.model_scope`).
     :func:`with_scopes` — the stored document with the marks set (added, or
     replaced with ``remark``) and nothing else changed.
     :func:`estimate_usd` — what a run would cost on the stage's first rung,
     its output at the rung's ceiling.
     :func:`mark_scope` — the run: a report of every list, the dry run included.
+    :func:`scopes_to_normalize`, :func:`normalize_scope` — the command
+    ``normalize-scope`` (step 3): the stored model's ``place`` the net reads
+    as ``work`` written as ``work``, without a model call.
 
 The rules:
     * Only the items without a mark are asked about and written: a mark the
@@ -33,10 +38,16 @@ The rules:
     * Except with ``remark`` (the command's ``--remark``, addendum 3 of
       2026-12-07): every item that gets a verdict is asked about again,
       marked or not, and its mark is replaced by the answer — the way to
-      write over the marks of an earlier run. A mark carries no record of
-      who wrote it, so an author's own is replaced too. Everything else is
-      the same: the whole answer is checked, the write is conditional, the
-      dry run counts and prices what would be asked.
+      write over the marks of an earlier run. A mark the author set
+      (``scope_by_author``, step 3) is neither asked about nor replaced;
+      one stored before the flag existed carries no record of who wrote it
+      and is. Everything else is the same: the whole answer is checked, the
+      write is conditional, the dry run counts and prices what would be
+      asked.
+    * The model's marks are written through the net (step 3, ratified
+      2026-12-09; :func:`scopes_to_write`): a ``place`` on a text with a sign
+      of the whole work is written as ``work`` — what is stored is what the
+      safeguard applies. The report counts the marks as written.
     * The answer is checked whole. One item missing, one key the list does
       not have, one value that is neither ``place`` nor ``work`` — the list is
       skipped whole, a log line says why, and nothing is written. There is no
@@ -57,9 +68,18 @@ The rules:
 The rule for ``place`` and ``work`` is the composer's
 (``prompts/criteria_decomposition/v4.md``), repeated in the stage's prompt
 ``prompts/criteria_scope_marking/v2.md`` with the same block of examples. The
-safeguard reads the marks through a net
-(``criteria_verdicts.WHOLE_WORK_SIGNS``): a ``place`` on a text with a sign of
+safeguard reads every mark but the author's through a net
+(``criteria_form.WHOLE_WORK_SIGNS``): a ``place`` on a text with a sign of
 the whole work is read as ``work``.
+
+The alignment of the stored lists (``normalize-scope``, step 3):
+    The lists marked before the net was applied on writing hold a ``place``
+    the safeguard reads as ``work``. :func:`normalize_scope` writes ``work``
+    there — in the live lists of the model and the live edits of the
+    authors, only on items without ``scope_by_author`` — by the same
+    conditional write into the same row as the marking (``write_scopes``),
+    and calls no model. A dry run counts the lists and items it would change
+    and writes nothing. Running it again changes nothing.
 """
 
 from __future__ import annotations
@@ -68,7 +88,7 @@ import copy
 import json
 import uuid
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from enum import StrEnum
@@ -85,6 +105,7 @@ from course_supporter.homework.criteria_form import (
     Criterion,
     ItemScope,
     criteria_from_document,
+    model_scope,
 )
 from course_supporter.jobs.job_type import JOB_SUBJECT_TYPE, JobType
 from course_supporter.llm.error_categories import LadderExhaustedError
@@ -220,12 +241,13 @@ def items_to_mark(
     A criterion without mandatory points is judged on its own and is shown
     with ``text`` and ``evidence``; a criterion with points is not an item —
     each of its points is, shown with its ``text``. With ``remark``, the
-    items that have a mark too.
+    items that have a mark too — but for those whose mark the author set
+    (``scope_by_author``), which are never asked about.
     """
     items: list[dict[str, str]] = []
     for criterion in criteria:
         if not criterion.mandatory_points:
-            if remark or criterion.scope is None:
+            if _to_ask(criterion.scope, criterion.scope_by_author, remark=remark):
                 items.append(
                     {
                         "id": criterion.id,
@@ -237,9 +259,53 @@ def items_to_mark(
         items.extend(
             {"id": point.id, "text": point.text}
             for point in criterion.mandatory_points
-            if remark or point.scope is None
+            if _to_ask(point.scope, point.scope_by_author, remark=remark)
         )
     return tuple(items)
+
+
+def _to_ask(scope: ItemScope | None, by_author: bool | None, *, remark: bool) -> bool:
+    """Whether an item is asked about: unmarked, or any mark but the author's."""
+    if scope is None:
+        return True
+    return remark and by_author is not True
+
+
+def scopes_to_write(
+    answer: Mapping[str, ItemScope], items: Sequence[Mapping[str, str]]
+) -> dict[str, ItemScope]:
+    """The model's marks as they are written: each through the net.
+
+    ``answer`` is :func:`read_answer`'s, one mark for each of ``items``; a
+    ``place`` on an item whose text has a sign of the whole work is written
+    as ``work`` (:func:`~course_supporter.homework.criteria_form.model_scope`).
+    """
+    texts = {item["id"]: item["text"] for item in items}
+    written: dict[str, ItemScope] = {}
+    for item_id, scope in answer.items():
+        netted = model_scope(scope, texts[item_id])
+        if netted is not None:
+            written[item_id] = netted
+    return written
+
+
+def scopes_to_normalize(criteria: Sequence[Criterion]) -> dict[str, ItemScope]:
+    """The stored marks the net reads otherwise, with the mark to write.
+
+    Each item that gets a verdict, marked ``place`` and not by the author
+    (``scope_by_author``), whose text has a sign of the whole work — with
+    ``work``, the mark the net reads there; ``normalize-scope`` writes these.
+    """
+    found: dict[str, ItemScope] = {}
+    for criterion in criteria:
+        judged = criterion.mandatory_points or (criterion,)
+        for item in judged:
+            if item.scope_by_author is True:
+                continue
+            netted = model_scope(item.scope, item.text)
+            if netted is not item.scope and netted is not None:
+                found[item.id] = netted
+    return found
 
 
 def read_answer(content: str, expected: Sequence[str]) -> dict[str, ItemScope]:
@@ -344,28 +410,29 @@ def estimate_usd(
 # ── Reading ─────────────────────────────────────────────────────────
 
 
-async def find_unmarked(
-    session: AsyncSession,
-    *,
-    tenant_id: uuid.UUID | None = None,
-    limit: int | None = None,
-    remark: bool = False,
-) -> list[UnmarkedList]:
-    """The live lists with an item to mark, the model's first, oldest first.
+@dataclass(frozen=True, slots=True)
+class _LiveList:
+    """A live stored list, as read: its row, its task and its criteria."""
+
+    layer: CriteriaLayer
+    list_id: uuid.UUID
+    authored_document_id: uuid.UUID
+    tenant_id: uuid.UUID
+    course_node_id: uuid.UUID
+    document: list[dict[str, Any]]
+    criteria: tuple[Criterion, ...]
+
+
+async def _live_lists(
+    session: AsyncSession, *, tenant_id: uuid.UUID | None
+) -> AsyncIterator[_LiveList]:
+    """The live lists, the model's first, oldest first.
 
     The model's lists: live and ready. The authors' edits: live. Both of a
     live task — a deleted task's lists are soft-deleted with it. A stored
     document the form cannot read is left out with a warning: there is
-    nothing this run can safely write into it.
-
-    Args:
-        session: Reads only.
-        tenant_id: Only the lists of this tenant's tasks.
-        limit: At most this many lists.
-        remark: Every judged item is to mark, marked or not
-            (:func:`items_to_mark`).
+    nothing a run can safely write into it.
     """
-    found: list[UnmarkedList] = []
     for layer, model, ready in (
         (
             CriteriaLayer.MODEL,
@@ -407,22 +474,53 @@ async def find_unmarked(
                     list_id=str(list_id),
                 )
                 continue
-            items = items_to_mark(criteria, remark=remark)
-            if not items:
-                continue
-            found.append(
-                UnmarkedList(
-                    layer=layer,
-                    list_id=list_id,
-                    authored_document_id=task_id,
-                    tenant_id=tenant,
-                    course_node_id=node_id,
-                    document=document,
-                    items=items,
-                )
+            yield _LiveList(
+                layer=layer,
+                list_id=list_id,
+                authored_document_id=task_id,
+                tenant_id=tenant,
+                course_node_id=node_id,
+                document=document,
+                criteria=criteria,
             )
-            if limit is not None and len(found) >= limit:
-                return found
+
+
+async def find_unmarked(
+    session: AsyncSession,
+    *,
+    tenant_id: uuid.UUID | None = None,
+    limit: int | None = None,
+    remark: bool = False,
+) -> list[UnmarkedList]:
+    """The live lists with an item to mark, the model's first, oldest first.
+
+    Which lists are live, and which are left out, is :func:`_live_lists`'s.
+
+    Args:
+        session: Reads only.
+        tenant_id: Only the lists of this tenant's tasks.
+        limit: At most this many lists.
+        remark: Every judged item is to mark, marked or not, but for the
+            author's own marks (:func:`items_to_mark`).
+    """
+    found: list[UnmarkedList] = []
+    async for live in _live_lists(session, tenant_id=tenant_id):
+        items = items_to_mark(live.criteria, remark=remark)
+        if not items:
+            continue
+        found.append(
+            UnmarkedList(
+                layer=live.layer,
+                list_id=live.list_id,
+                authored_document_id=live.authored_document_id,
+                tenant_id=live.tenant_id,
+                course_node_id=live.course_node_id,
+                document=live.document,
+                items=items,
+            )
+        )
+        if limit is not None and len(found) >= limit:
+            return found
     return found
 
 
@@ -523,7 +621,7 @@ async def _ask_and_write(
 
     cost = await _job_cost(session_factory, job_id)
     try:
-        scopes = read_answer(result.content, expected)
+        scopes = scopes_to_write(read_answer(result.content, expected), unmarked.items)
         marked = with_scopes(unmarked.document, scopes)
     except (AnswerRefusedError, ValueError, ValidationError) as exc:
         reason = str(exc) if isinstance(exc, AnswerRefusedError) else type(exc).__name__
@@ -654,3 +752,78 @@ async def _job_cost(
             )
         )
     return cost
+
+
+# ── Aligning the stored marks (step 3) ──────────────────────────────
+
+
+@dataclass(slots=True)
+class NormalizeReport:
+    """What ``normalize-scope`` found and did — ids and counts, no texts.
+
+    Attributes:
+        dry_run: Nothing was written.
+        lists: The lists with a mark to change; in a real run, the ones written.
+        items: Their items whose mark changes (written, in a real run).
+        changed_meanwhile: The lists left alone because they changed between
+            the read and the write (a real run only).
+    """
+
+    dry_run: bool
+    lists: int = 0
+    items: int = 0
+    changed_meanwhile: list[uuid.UUID] = field(default_factory=list)
+
+
+async def normalize_scope(
+    session_factory: async_sessionmaker[AsyncSession], *, dry_run: bool
+) -> NormalizeReport:
+    """Write ``work`` where a stored model's ``place`` is read as ``work``.
+
+    Over every live list (:func:`_live_lists`): the items
+    :func:`scopes_to_normalize` finds are written by :func:`with_scopes` into
+    the SAME row, conditional on the document read (``write_scopes``), so the
+    list's address and every other key stay. No model is called, no job is
+    opened. A dry run only counts.
+    """
+    report = NormalizeReport(dry_run=dry_run)
+    async with session_factory() as session:
+        found = [
+            (live, fixes)
+            async for live in _live_lists(session, tenant_id=None)
+            if (fixes := scopes_to_normalize(live.criteria))
+        ]
+    for live, fixes in found:
+        if not dry_run:
+            async with session_factory() as session:
+                repository: (
+                    TaskCriteriaListRepository | TaskCriteriaOverrideRepository
+                ) = (
+                    TaskCriteriaListRepository(session)
+                    if live.layer is CriteriaLayer.MODEL
+                    else TaskCriteriaOverrideRepository(session)
+                )
+                written = await repository.write_scopes(
+                    live.list_id,
+                    seen=live.document,
+                    marked=with_scopes(live.document, fixes),
+                )
+                await session.commit()
+            if not written:
+                report.changed_meanwhile.append(live.list_id)
+                logger.warning(
+                    "criteria_scope_normalize_skipped",
+                    layer=live.layer.value,
+                    list_id=str(live.list_id),
+                    reason="the list changed while it was being aligned",
+                )
+                continue
+            logger.info(
+                "criteria_scope_normalized",
+                layer=live.layer.value,
+                list_id=str(live.list_id),
+                items=len(fixes),
+            )
+        report.lists += 1
+        report.items += len(fixes)
+    return report

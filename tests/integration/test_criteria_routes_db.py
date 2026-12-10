@@ -48,12 +48,15 @@ from course_supporter.homework.criteria_edit_service import (
 from course_supporter.homework.criteria_form import (
     CriteriaComposition,
     CriterionDraft,
+    ItemScope,
     compose_criteria,
+    criteria_from_document,
 )
 from course_supporter.homework.criteria_list_service import (
     CLAIM_SILENCE_LIMIT,
     CriteriaListService,
 )
+from course_supporter.homework.criteria_verdicts import item_scopes
 from course_supporter.homework.path_config import (
     PathConfig,
     ServedBy,
@@ -125,6 +128,30 @@ _MODEL: list[dict[str, Any]] = [
     },
 ]
 _CONTRADICTIONS = ["The node teaches loops; the task asks for recursion."]
+
+
+def _shown(
+    criteria: list[dict[str, Any]], signs: dict[str, str] | None = None
+) -> list[dict[str, Any]]:
+    """Stored criteria as the routes answer them (task 13b, step 3).
+
+    Each item that gets a verdict carries ``whole_work_sign`` — the sign named
+    in ``signs`` by its id, else null; a criterion with points carries null.
+    """
+    signs = signs or {}
+    shown = []
+    for criterion in criteria:
+        points = [
+            {**point, "whole_work_sign": signs.get(point["id"])}
+            for point in criterion["mandatory_points"]
+        ]
+        sign = None if points else signs.get(criterion["id"])
+        shown.append({**criterion, "mandatory_points": points, "whole_work_sign": sign})
+    return shown
+
+
+# "a smaller argument each time": the one sign of the whole work in _MODEL.
+_MODEL_SHOWN = _shown(_MODEL, {"c2.p2": "each"})
 _NODE_CONCEPTS = ["Recursion", "Base Case"]
 _ROOT_CONCEPTS = ["Functions"]
 _COURSE_CONCEPTS = [*_NODE_CONCEPTS, *_ROOT_CONCEPTS]
@@ -496,9 +523,9 @@ class TestTheLayersAreReadApart:
             "reason_code": None,
             "waiting_submissions": 0,
             "message": None,
-            "model": _MODEL,
+            "model": _MODEL_SHOWN,
             "author": None,
-            "in_force": {"layer": "model", "criteria": _MODEL},
+            "in_force": {"layer": "model", "criteria": _MODEL_SHOWN},
             "contradictions": _CONTRADICTIONS,
             "concepts": _COURSE_CONCEPTS,
         }
@@ -522,11 +549,11 @@ class TestTheLayersAreReadApart:
 
         # The model's "must", kept by an author who corrected a word: not
         # made mandatory (2026-11-17).
-        edit = [
-            {**_MODEL[0], "text": "Handles n = 0 and n = 1", "must_by_author": False}
-        ]
+        edit = _shown(
+            [{**_MODEL[0], "text": "Handles n = 0 and n = 1", "must_by_author": False}]
+        )
         assert body["status"] == "ready"
-        assert body["model"] == _MODEL
+        assert body["model"] == _MODEL_SHOWN
         assert body["author"] == edit
         assert body["in_force"] == {"layer": "author", "criteria": edit}
         assert body["contradictions"] == _CONTRADICTIONS
@@ -585,8 +612,8 @@ class TestAReplacementKeepsIdentifiers:
         [criterion] = resp.json()["author"]
         assert criterion["id"] == "c2"
         assert criterion["mandatory_points"] == [
-            {"id": "c2.p2", "text": "a smaller argument"},
-            {"id": "c2.p3", "text": "no loop at all"},
+            {"id": "c2.p2", "text": "a smaller argument", "whole_work_sign": None},
+            {"id": "c2.p3", "text": "no loop at all", "whole_work_sign": "no"},
         ]
 
     async def test_a_new_criterion_never_takes_an_id_the_model_gave(
@@ -814,6 +841,87 @@ class TestMustByAuthor:
         assert row.criteria == _MODEL
 
 
+class TestWhoseScopeItIs:
+    """The author's ``scope`` stored as set, with ``scope_by_author`` (step 3)."""
+
+    _EACH = "In each of the three tasks there is a Goal section"
+    _LIST: list[dict[str, Any]] = [  # noqa: RUF012 — read, never changed
+        {**_MODEL[0], "text": _EACH, "scope": "work"},
+        {**_MODEL[2], "scope": "place"},
+    ]
+
+    async def test_a_conscious_place_on_a_sign_is_stored_and_read_as_set(
+        self,
+        client: tuple[AsyncClient, Callable[[TenantContext], None]],
+        world: dict[str, uuid.UUID],
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        await _compose(session_factory, world["text_task"], self._LIST)
+        ac, _ = client
+
+        resp = await ac.put(
+            _write(world["text_task"]),
+            json={
+                "criteria": [
+                    _edited(self._LIST[0], scope="place"),
+                    _edited(self._LIST[1]),
+                ]
+            },
+        )
+
+        assert resp.status_code == 200, resp.text
+        shown = resp.json()["author"]
+        assert [
+            (c["scope"], c.get("scope_by_author"), c["whole_work_sign"]) for c in shown
+        ] == [("place", True, "each"), ("place", None, None)]
+        [row] = await _edits(session_factory, world["text_task"])
+        assert row.criteria[0]["scope_by_author"] is True
+        assert "scope_by_author" not in row.criteria[1]
+        assert item_scopes(criteria_from_document(row.criteria)) == {
+            "c1": ItemScope.PLACE,
+            "c3": ItemScope.PLACE,
+        }
+        model = resp.json()["model"]
+        assert [c["whole_work_sign"] for c in model] == ["each", None]
+
+    async def test_saving_the_same_marks_again_sets_no_flag(
+        self,
+        client: tuple[AsyncClient, Callable[[TenantContext], None]],
+        world: dict[str, uuid.UUID],
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        """The editor sends every item's mark on every save."""
+        await _compose(session_factory, world["text_task"], self._LIST)
+        ac, _ = client
+        same = {"criteria": [_edited(c) for c in self._LIST]}
+
+        for _ in range(2):
+            resp = await ac.put(_write(world["text_task"]), json=same)
+            assert resp.status_code == 200, resp.text
+            assert all("scope_by_author" not in c for c in resp.json()["author"])
+
+        rows = await _edits(session_factory, world["text_task"])
+        assert all("scope_by_author" not in c for row in rows for c in row.criteria)
+
+    async def test_an_authors_mark_stays_theirs_on_the_next_save(
+        self,
+        client: tuple[AsyncClient, Callable[[TenantContext], None]],
+        world: dict[str, uuid.UUID],
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        await _compose(session_factory, world["text_task"], self._LIST)
+        ac, _ = client
+        changed = [_edited(self._LIST[0], scope="place"), _edited(self._LIST[1])]
+        assert (
+            await ac.put(_write(world["text_task"]), json={"criteria": changed})
+        ).status_code == 200
+
+        again = await ac.put(_write(world["text_task"]), json={"criteria": changed})
+
+        assert again.status_code == 200, again.text
+        assert again.json()["author"][0]["scope_by_author"] is True
+
+
 class TestAResetIsSoft:
     async def test_the_edit_stays_as_a_snapshot_and_the_model_is_in_force(
         self,
@@ -832,7 +940,10 @@ class TestAResetIsSoft:
 
         assert reset.status_code == 200, reset.text
         assert reset.json()["author"] is None
-        assert reset.json()["in_force"] == {"layer": "model", "criteria": _MODEL}
+        assert reset.json()["in_force"] == {
+            "layer": "model",
+            "criteria": _MODEL_SHOWN,
+        }
         rows = await _edits(session_factory, world["text_task"])
         assert len(rows) == 1, "the edit is a snapshot, not gone"
         assert rows[0].deleted_at is not None
@@ -877,7 +988,7 @@ class TestANewVersionOfTheTask:
         assert stale["model"] is None
         assert stale["in_force"] is None
         assert fresh["author"] is None
-        assert fresh["in_force"] == {"layer": "model", "criteria": _MODEL}
+        assert fresh["in_force"] == {"layer": "model", "criteria": _MODEL_SHOWN}
 
     async def test_an_edit_after_a_new_version_is_made_on_the_new_list(
         self,

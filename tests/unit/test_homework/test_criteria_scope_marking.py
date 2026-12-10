@@ -23,6 +23,7 @@ from course_supporter.homework.criteria_form import (
     ItemScope,
     author_criteria_from_document,
     criteria_from_document,
+    has_whole_work_sign,
 )
 from course_supporter.homework.criteria_scope_marking import (
     STAGE_NAME,
@@ -36,7 +37,6 @@ from course_supporter.homework.criteria_scope_marking import (
     read_answer,
     with_scopes,
 )
-from course_supporter.homework.criteria_verdicts import has_whole_work_sign
 from course_supporter.llm.ladder_config import load_ladder_config
 from course_supporter.llm.prompt_loader_md import load_prompt
 from course_supporter.llm.registry import load_registry

@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Iterable
 from datetime import date, datetime
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Any, Final, Literal, Self
 
 from pydantic import (
     AfterValidator,
@@ -12,6 +13,7 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    computed_field,
     field_validator,
     model_validator,
 )
@@ -31,6 +33,8 @@ from course_supporter.homework.criteria_form import (
     MAX_TEXT_CHARS,
     Criterion,
     CriterionEdit,
+    MandatoryPoint,
+    whole_work_sign,
 )
 from course_supporter.homework.test_completeness import IncompleteCode
 from course_supporter.homework.test_object import PublicationState
@@ -1194,13 +1198,63 @@ class CriteriaOverrideRequest(BaseModel):
         return value
 
 
+_WHOLE_WORK_SIGN_DESCRIPTION: Final = (
+    "On an item that gets a verdict (a criterion without mandatory points, or "
+    "a mandatory point): the first sign of the whole work found in its text "
+    "(``each``, ``кожн``, ``at least``, ``no`` — the net's list, a word's "
+    "beginning), or null when the text has none; always null on a criterion "
+    "with points. Computed on reading, never stored. For the editor: a "
+    "``place`` the author sets on an item that carries a sign is kept as set "
+    "(``scope_by_author``), and the editor warns that the text reads as the "
+    "whole work; a model's ``place`` there is stored as ``work``."
+)
+
+
+class MandatoryPointView(MandatoryPoint):
+    """A mandatory point as the author's criteria screen reads it (task 13b, step 3)."""
+
+    @computed_field(description=_WHOLE_WORK_SIGN_DESCRIPTION)  # type: ignore[prop-decorator]
+    @property
+    def whole_work_sign(self) -> str | None:
+        """The first sign of the whole work in the point's text."""
+        return whole_work_sign(self.text)
+
+
+class CriterionView(Criterion):
+    """A criterion as the author's criteria screen reads it (task 13b, step 3).
+
+    The stored form and, on each item that gets a verdict, ``whole_work_sign``
+    — the data of the editor's warning; computed, never stored.
+    """
+
+    mandatory_points: Annotated[
+        tuple[MandatoryPointView, ...], Field(max_length=MAX_POINTS)
+    ]
+
+    @computed_field(description=_WHOLE_WORK_SIGN_DESCRIPTION)  # type: ignore[prop-decorator]
+    @property
+    def whole_work_sign(self) -> str | None:
+        """The first sign of the whole work in the text; null with points."""
+        return None if self.mandatory_points else whole_work_sign(self.text)
+
+    @classmethod
+    def of(cls, criterion: Criterion) -> CriterionView:
+        """The stored criterion, as the screen reads it."""
+        return cls.model_validate(criterion.model_dump())
+
+
+def criteria_views(criteria: Iterable[Criterion]) -> list[CriterionView]:
+    """Each criterion of a list as the author's criteria screen reads it."""
+    return [CriterionView.of(criterion) for criterion in criteria]
+
+
 class CriteriaInForceResponse(BaseModel):
     """The list a review of the task's current version uses, and whose it is."""
 
     layer: CriteriaLayer = Field(
         description="``author`` — the author's edit; ``model`` — the model's list."
     )
-    criteria: list[Criterion]
+    criteria: list[CriterionView]
 
 
 class CriteriaViewResponse(BaseModel):
@@ -1241,20 +1295,21 @@ class CriteriaViewResponse(BaseModel):
             "in Ukrainian; null otherwise."
         ),
     )
-    model: list[Criterion] | None = Field(
+    model: list[CriterionView] | None = Field(
         default=None,
         description=(
             "The model's list for the current version of the task; null while "
             "none is composed."
         ),
     )
-    author: list[Criterion] | None = Field(
+    author: list[CriterionView] | None = Field(
         default=None,
         description=(
             "The author's edit for the current version; null when there is none. "
             "An edit of an earlier version is not shown: it is not carried to a "
             "new one. Each criterion carries ``must_by_author``: which ``must`` "
-            "criteria the author made mandatory for the pass."
+            "criteria the author made mandatory for the pass; an item whose "
+            "``scope`` the author set carries ``scope_by_author``."
         ),
     )
     in_force: CriteriaInForceResponse | None = Field(

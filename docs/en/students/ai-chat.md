@@ -8,7 +8,7 @@ keywords:
   - AI chat
   - review
   - learning
-last_updated: 2026-12-04
+last_updated: 2026-12-15
 ---
 
 # Why not just ask an AI chat
@@ -25,7 +25,7 @@ A chat easily hands out ready code or text — and the assignment looks done, bu
 
 ## It remembers your earlier attempts {#attempts}
 
-A chat starts from a blank page every time. The review of an assignment compares the work with your previous attempt and sorts the remarks into "Fixed", "Still open", "No longer works" and "New remarks". So you see what already works and what is still to be done. All attempts and reviews are kept in "My attempts".
+A chat starts from a blank page every time. The review of an assignment compares the work with your previous attempt and sorts the remarks into "Fixed", "Still open", "No longer works" and "New remarks". So you see what already works and what is still to be done. All attempts and reviews are kept in "My attempts". If several remarks have one and the same cause, the review explains it once, and the other remarks refer to that explanation briefly.
 
 ## The score cannot be talked up {#fair}
 

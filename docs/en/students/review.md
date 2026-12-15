@@ -8,7 +8,7 @@ keywords:
   - score
   - pass
   - Mentor
-last_updated: 2026-12-03
+last_updated: 2026-12-15
 ---
 
 # The Mentor's review
@@ -32,4 +32,4 @@ Below the review is the question "Did this review help you?" with the answers "I
 
 ## The next attempt {#next}
 
-Fix the work and send it again — a new attempt and a new review will appear. In the review of an assignment, you can also disagree with a Mentor's remark or ask about it — with replies ([Replies to a review](index.md#replies)); the answer will come with the review of your next submission.
+Fix the work and send it again — a new attempt and a new review will appear. In the review of an assignment, you can also disagree with a Mentor's remark or ask about it — with replies ([Replies to a review](index.md#replies)); the answer will come with the review of your next submission. If several remarks have one and the same cause, the review explains it once, and the other remarks refer to that explanation briefly.

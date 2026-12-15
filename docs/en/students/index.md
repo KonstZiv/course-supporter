@@ -9,7 +9,7 @@ keywords:
   - test
   - review
   - replies
-last_updated: 2026-12-03
+last_updated: 2026-12-15
 ---
 
 # For students
@@ -74,7 +74,7 @@ If you do not have enough units, instead of the submit button the portal shows "
 
 If the author of the course pays for the review of your work, the portal says "The course author pays for the review of this work (Перевірку цієї роботи оплачує автор курсу)", and there is no "Units" item in the menu. If the author does not have enough units, the work is still accepted but it waits: "Waiting for review (Чекає перевірки)" — the review starts when the author buys units. You do not have to submit the work again.
 
-When you are running low on units, the portal reminds you on the "My courses" and "Units" pages and tells you roughly how many reviews they will cover; it also reminds you when some units are about to expire: a package is valid for six months from the day of purchase.
+When you are running low on units, the portal reminds you on the "My courses" and "Units" pages and tells you roughly how many reviews they will cover; it also reminds you when some units are about to expire: a package is valid for six months from the day of purchase. A hold on units — while a payment refund or a payment dispute is being resolved — is shown in "Unit history (Рухи юнітів)" as a grey number with no sign, and "Remaining after (Залишок після)" in such a row does not go down: while the case is open, these units stay yours but are unavailable. "Next expiry (Найближче згорання)" counts available units only.
 
 ## Replies to a review {#replies}
 

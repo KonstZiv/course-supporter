@@ -9,7 +9,7 @@ keywords:
   - Generate description
   - Approve
   - running again
-last_updated: 2026-11-27
+last_updated: 2026-12-15
 ---
 
 # Section descriptions: the Methodist
@@ -20,7 +20,7 @@ This page describes how everything works as of November 2026. The platform is de
 
 ## When and how to run it {#when}
 
-Run the Methodist when all materials, assignments and tests have been uploaded to the course and all materials are in the "Done (Готово)" state. The Methodist silently skips materials that are still being processed or have an error, and when they finish processing, the section description becomes outdated. The Methodist does not read tests at all. The Methodist's work also uses units from your package ([Costs and history](costs-history.md#what-you-pay)), so do not run it too early: to take changes into account, you will have to run it again, and that costs units too. And run it before you add students: the Mentor reviews work submitted before the Methodist against the assignment text alone, without the requirements from your guide.
+Run the Methodist when all materials, assignments and tests have been uploaded to the course and all materials are in the "Ready (Готово)" state. The Methodist silently skips materials that are still being processed or have an error, and when they finish processing, the section description becomes outdated. The Methodist does not read tests at all. The Methodist's work also uses units from your package ([Costs and history](costs-history.md#what-you-pay)), so do not run it too early: to take changes into account, you will have to run it again, and that costs units too. And run it before you add students: the Mentor reviews work submitted before the Methodist against the assignment text alone, without the requirements from your guide.
 
 Right-click the course card and choose "Generate description (Згенерувати опис)" (below the item's name it says "Layer 3 (Шар 3)"). Starting from the course card covers the whole course; starting from a section card — that section and everything below it.
 
@@ -32,27 +32,27 @@ The order is simple: all materials and tests — before the first run of the Met
 
 ## What happens during generation {#progress}
 
-At the bottom right, a "Generating description · "…"" («Генерація опису · «…»») card appears (instead of the three dots — the name of the course or section) with the "Processing (Обробляється)" state and a "node N of M" («вузол N з M») counter. The Methodist goes through the covered part of the course twice — first from the deepest sections up to the card you started it from, then from that card down — so M is twice the number of cards the run covers: the card you started it from and all the cards below it. For the first few minutes the counter may stay at zero: this is normal.
+At the bottom right, a "Generating the description · "…"" («Генерація опису · «…»») card appears (instead of the three dots — the name of the course or section) with the "Processing (Обробляється)" state and a "node N of M" («вузол N з M») counter. The Methodist goes through the covered part of the course twice — first from the deepest sections up to the card you started it from, then from that card down — so M is twice the number of cards the run covers: the card you started it from and all the cards below it. For the first few minutes the counter may stay at zero: this is normal.
 
 Generation takes a long time: for a large course — tens of minutes. If the platform is busy with other heavy processing at that time, generation starts when its turn comes.
 
 While generation is running, do not close or refresh the course page: the card will disappear. Generation itself does not stop because of this. That the Methodist is still working, you can see at the top, in the "Recent jobs (Останні роботи)" strip: a "Processing" row with the name of the course or section you started it from. In a narrow window, the strip is collapsed to an icon — press it. Do not start the Methodist a second time.
 
-When the card shows "Done", refresh the page: "Draft (Чернетка)" labels appear on the section cards.
+When the card shows "Ready", refresh the page: "Draft (Чернетка)" labels appear on the section cards.
 
 If the card shows an error for a section, the error text may be in English and technical. Copy it word for word and send it to the platform administrator — [how to do it](troubleshooting.md#contact).
 
 ## If the run is rejected {#rejected}
 
-Instead of the generation card, a "Rejected (Відхилено)" card may appear with the text "There are outdated nodes outside the subtree (…). Go to them to review, or generate anyway with a forced run." («Поза піддеревом є застарілі вузли (…). Перейдіть до них, щоб переглянути, або згенеруйте все одно з примусовим прогоном.») (in brackets — the number of such sections) and the "Generate with force (Згенерувати з force)" button.
+Instead of the generation card, a "Rejected (Відхилено)" card may appear with the text "There are outdated nodes outside the subtree (…). Go to them to review, or generate anyway with a forced run." («Поза піддеревом є застарілі вузли (…). Перейдіть до них, щоб переглянути, або згенеруйте все одно з примусовим прогоном.») (in brackets — the number of such sections) and the "Generate anyway (Згенерувати з force)" button.
 
 The idea of this check is to warn you that the course has sections with outdated descriptions that your run does not cover. But as of November 2026, the check also counts sections of other courses — all those your access key opens. So, if you have several courses, you may see the refusal even when everything is fine with this course. If the list on the card shows short strings of letters and digits instead of names, these are sections of other courses.
 
-If you are running the Methodist from the course card, press "Generate with force": descriptions will be generated only for this course.
+If you are running the Methodist from the course card, press "Generate anyway": descriptions will be generated only for this course.
 
 ## What a section description contains {#fields}
 
-Click the section card and, in the panel, press "View/edit description (Переглянути/редагувати опис)". The button appears when a description already exists; before the first run of the Methodist, it is not there. The "Node description — … (Опис вузла — …)" window opens, with the section title.
+Click the section card and, in the panel, press "View/edit the description (Переглянути/редагувати опис)". The button appears when a description already exists; before the first run of the Methodist, it is not there. The "Node description — … (Опис вузла — …)" window opens, with the section title.
 
 | Field on the screen | What is in it | Does the Mentor read it | Can you edit it |
 |---|---|---|---|
@@ -107,7 +107,7 @@ The observations are written tersely and in places with technical words. For exa
 
 At the top of the description window is the state — "Draft — not approved (Чернетка — не затверджено)" or "Approved (Затверджено)" — and three buttons.
 
-- **"Edit (Редагувати)"** turns on "Edit mode (Режим редагування)". In lists, each point is a separate row; "Add (Додати)" adds a point, the bin icon removes it. In the "Knowledge (will know)" and "Skills (will be able to)" fields, a point has two parts — "Name (Назва)" and "Description (Опис)", and the button is called "Add pair (Додати пару)". When you are done, press "Save (Зберегти)"; "Cancel (Скасувати)" puts everything back as it was.
+- **"Edit (Редагувати)"** turns on "Edit mode (Режим редагування)". In lists, each point is a separate row; "Add (Додати)" adds a point, the bin icon removes it. In the "Knowledge (will know)" and "Skills (will be able to)" fields, a point has two parts — "Name (Назва)" and "Description (Опис)", and the button is called "Add a pair (Додати пару)". When you are done, press "Save (Зберегти)"; "Cancel (Скасувати)" puts everything back as it was.
 - **"Approve (Затвердити)"** marks that you have checked the description. The state becomes "Approved", and the same label appears on the section card. Your edits stay.
 - **"Accept generated (Прийняти згенероване)"** puts the Methodist's text back in place of your edits and approves it straight away.
 
@@ -117,7 +117,7 @@ Approval is a label for you, so that you do not get lost among the descriptions.
 
 After pressing "Approve" or "Accept generated", check that the top of the window says "Approved". If the app said nothing and the state did not change, press the button again or refresh the page.
 
-The "Compare with previous version (Порівняти з попередньою версією)" button appears if the Methodist rewrote the description during a repeated generation. It marks with the word "changed" («змінено») the fields that differ from the previous version. The app does not show the previous text itself, and it cannot be restored. After "Approve", the previous version disappears for good: the compare button will no longer be there once you open the description window again.
+The "Compare with the previous version (Порівняти з попередньою версією)" button appears if the Methodist rewrote the description during a repeated generation. It marks with the word "changed" («змінено») the fields that differ from the previous version. The app does not show the previous text itself, and it cannot be restored. After "Approve", the previous version disappears for good: the compare button will no longer be there once you open the description window again.
 
 ## When an edit of the description reaches the review {#timing}
 

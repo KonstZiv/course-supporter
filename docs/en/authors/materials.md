@@ -10,7 +10,7 @@ keywords:
   - methodological material
   - processing states
   - upload errors
-last_updated: 2026-12-07
+last_updated: 2026-12-15
 ---
 
 # Materials
@@ -69,7 +69,7 @@ Every material has a role, and it is the first thing you choose in the window. U
 - **"Educational (Навчальний)"** — a material for the student. The student will see it in the course as soon as the material is processed.
 - **"Methodological (Методичний)"** — a material for the platform's assistants. The student will never see it. Put review guides, model solutions, answer keys to assignments, lesson scripts here. This is the only way to set review requirements so that the student does not see them — more [below](#methodical).
 
-The captions next to the roles in the window itself — "Conveys information to the student" («Доносить інформацію студенту») and "Declares the course's intentions" («Декларує наміри курсу») — do not say who will see the material. So remember: **the student sees educational materials, not methodological ones.** A material with the "Test (Тест)" type is always educational: the app says so itself.
+The captions next to the roles in the window itself — "Conveys information to the student" («Доносить інформацію студенту») and "States the course’s intent" («Декларує наміри курсу») — do not say who will see the material. So remember: **the student sees educational materials, not methodological ones.** A material with the "Test (Тест)" type is always educational: the app says so itself.
 
 Below the roles, the window asks whether the material is a specific assignment. If not, leave "Not an assignment (Не завдання)". About assignment types — on the [Assignments](tasks.md) page.
 
@@ -126,10 +126,10 @@ Next to each material in the section panel, you can see its state.
 | "Queued (У черзі)" | the material is waiting its turn for processing | wait |
 | "Processing (Обробляється)" | the platform is turning the material into text and working out its structure | wait; below the row you can see the progress of the current step or how long processing has been running |
 | "Awaiting confirmation (Очікує підтвердження)" | happens only with materials with code — both an archive and a separate file: the roles of the files have to be confirmed | press "Confirm roles (Підтвердити ролі)" — see [Confirm the roles](code-materials.md#confirm) |
-| "Done (Готово)" | the material is processed; an educational one is already visible to students | nothing |
+| "Ready (Готово)" | the material is processed; an educational one is already visible to students | nothing |
 | "Error (Помилка)" | processing failed | read the message and act according to the table below |
 
-<!-- frame 11: a section with materials in different states — "Queued (У черзі)", "Processing (Обробляється)" with duration, "Done (Готово)" -->
+<!-- frame 11: a section with materials in different states — "Queued (У черзі)", "Processing (Обробляється)" with duration, "Ready (Готово)" -->
 
 Heavy processing — above all videos and large materials — is done when the order of jobs allows it and resources are free. At peak hours this can take up to a day; usually it is much faster. You can close the page: processing continues without you.
 
@@ -156,7 +156,7 @@ A refusal comes in one of two places: during upload — the app does not accept 
 | "Could not process this material — try again. If it happens again, write to us and we will sort it out." («Не вдалося обробити цей матеріал — спробуйте ще раз. Якщо повториться, напишіть нам, ми розберемося.») | a failure during processing; it can be on the platform's side or in the file | press "Retry processing (Повторити обробку)" (see below); if the error has repeated twice, write to the Course Supporter platform administrator |
 | "Processing has not started: there were not enough units for it. The material has been saved — after buying units, start the processing again." (Обробку не почато: на неї не вистачило юнітів. Матеріал збережено — після купівлі юнітів запустіть обробку ще раз.) | the author's package does not have enough units for processing; this is not a failure of the material | press "Buy units (Купити юніти)" under the message (or open "Units (Юніти)"), buy a package and press "Retry processing (Повторити обробку)"; the "no more than twice" limit does not apply here |
 
-The buttons in a material's row are icons: they appear when you hover over the row, and the icon's name is shown in the tooltip. "Retry processing" is the icon with a circular arrow; a material in the "Error" state has it. A material in the "Done" state has "Restart processing (force) (Перезапустити обробку (force))" — the word force here means "anyway": process it again and replace the current result. The third icon is "Delete (Видалити)".
+The buttons in a material's row are icons: they appear when you hover over the row, and the icon's name is shown in the tooltip. "Retry processing" is the icon with a circular arrow; a material in the "Error" state has it. A material in the "Ready" state has "Restart processing (force) (Перезапустити обробку (force))" — the word force here means "anyway": process it again and replace the current result. The third icon is "Delete (Видалити)".
 
 Important: repeated processing goes through all the steps from the beginning. Units are charged for processing that finished: if processing fails, none are charged, while "Restart processing (force) (Перезапустити обробку (force))" for a finished material is paid for like ordinary processing (see [Who pays for processing](#cost)). Do not repeat it more than twice in a row: if the error has not gone away, look for the cause together with the platform administrator rather than by retrying. The exception is a shortage of units: after buying a package, start the processing again.
 

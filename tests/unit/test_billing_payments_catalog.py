@@ -327,12 +327,17 @@ class TestFeeTariff:
             (1500, 59 + 40),  # 58.5: half up, not to even
             (2000, 78 + 40),  # 78.0
             (1210, 47 + 40),  # 47.19
-            (0, 40),
         ],
     )
     def test_the_formula(self, paid: int, fee: int) -> None:
         tariff = FeeTariff(percent=Decimal("3.9"), fixed_minor={"USD": 40})
         assert tariff.fee_minor(paid, "USD") == fee
+
+    def test_zero_payment_has_no_fee(self) -> None:
+        tariff = FeeTariff(percent=Decimal("3.9"), fixed_minor={"EUR": 37, "USD": 40})
+        assert tariff.fee_minor(0, "EUR") == 0
+        assert tariff.fee_minor(0, "USD") == 0
+        assert tariff.fee_minor(0, "GBP") is None
 
     def test_a_currency_without_a_fixed_part_has_no_fee(self) -> None:
         tariff = FeeTariff(percent=Decimal("3.9"), fixed_minor={"USD": 40, "EUR": None})

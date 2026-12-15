@@ -1325,6 +1325,33 @@ class TestCreemFeeByTariff:
         as_json = json.loads(json_out)
         assert as_json["notes"] == [partner_report.TARIFF_FX_NOTE]
 
+    async def test_zh_zero_amount_eur_batch_has_zero_tariff_fee(
+        self, session_factory: Factory, schools: list[School]
+    ) -> None:
+        """A 0 EUR purchase (100% discount code) has no payment and thus 0
+        tariff fee, not the fixed 37 cents."""
+        school = await _school(session_factory, schools, ["Python"], {"ann": False})
+        await _buy(
+            session_factory,
+            school,
+            "ann",
+            units=100,
+            paid=0,
+            tax=0,
+            currency="EUR",
+            at=SEP_1,
+        )
+        await _review(session_factory, school, "ann", "Python", 40)
+
+        report = await _report(session_factory, school)
+        line = _line(report.totals, "EUR")
+        assert (
+            line.gross_minor,
+            line.tax_minor,
+            line.fee_minor,
+            line.net_minor,
+        ) == (0, 0, 0, 0)
+
     async def test_zh_report_without_tariff_fee_omits_disclaimer_in_all_formats(
         self, session_factory: Factory, schools: list[School]
     ) -> None:

@@ -29,7 +29,7 @@ from structlog.testing import capture_logs
 
 from course_supporter import boot
 from course_supporter.billing.public_numbers import PublicNumbersStore
-from course_supporter.config import Settings
+from course_supporter.config import Settings, get_settings
 from course_supporter.llm import factory
 from course_supporter.storage import s3 as s3_module
 from course_supporter.storage.s3 import S3Client
@@ -194,3 +194,32 @@ class TestStartupLogEvents:
             "llm_provider_registered",
             "worker_started",
         ]
+
+
+class TestPublicNumbersSettings:
+    """The API passes ``public_numbers_*`` settings into ``compute_with``."""
+
+    async def test_lifespan_passes_public_numbers_thresholds(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("PUBLIC_NUMBERS_MIN_SAMPLE", "7")
+        monkeypatch.setenv("PUBLIC_NUMBERS_WINDOW_DAYS", "45")
+        get_settings.cache_clear()
+        try:
+            monkeypatch.setattr(app_module, "settings", get_settings())
+        finally:
+            get_settings.cache_clear()
+
+        async def _compute() -> None:
+            return None
+
+        spy = MagicMock(return_value=_compute)
+        monkeypatch.setattr(app_module, "compute_with", spy)
+
+        await _start_api()
+
+        spy.assert_called_once_with(
+            app_module.async_session,
+            window_days=45,
+            min_sample=7,
+        )

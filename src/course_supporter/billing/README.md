@@ -534,7 +534,8 @@ uv run python scripts/billing_admin.py partner-report --tenant <id|назва> -
 продукту 27.11): розділ `provider_fees` у `config/billing_packages.yaml` — `percent` і `fixed_minor`
 за валютою, біля кожного числа джерело й дата. Комісія партії =
 `round_half_up(amount_paid_minor × percent / 100) + fixed_minor[валюта]` — відсоток від суми з
-податком, фіксована частина один раз на оплату (`payments.catalog.FeeTariff.fee_minor`). Валюта без
+податком, фіксована частина один раз на оплату (`payments.catalog.FeeTariff.fee_minor`). Замовлення
+на 0 € (код знижки 100 %) комісії не має. Валюта без
 фіксованої частини (`null` чи немає) — комісія не рахується. Комісія, яку дав API чи подія
 посередника (`fee_minor` таблиці вище), має перевагу над розрахунковою. Порт
 (`payments.port.TransactionLookup`) комісію переносить — для посередника, що її дає.

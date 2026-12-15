@@ -28,11 +28,7 @@ Two of the four requirements are met.
 
 ## Виправлено
 
-*файл main.py*
-
-- **Що не так:** The loop read past the end of the list.
-- **Чому це важливо:** It crashed on an empty input.
-- **Що зробити:** It is fixed — the bound is now len(items).
+- The loop read past the end of the list.
 
 ## Нові зауваження
 

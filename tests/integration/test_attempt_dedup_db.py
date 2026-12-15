@@ -102,7 +102,9 @@ from course_supporter.llm.providers import PROVIDER_REGISTRY
 from course_supporter.models import review_structure
 from course_supporter.models.review_schema import REVIEW_SCHEMA_VERSION
 from course_supporter.models.review_structure import (
+    Position,
     Reference,
+    Remark,
     ReviewStructureV1,
     Verdict,
 )
@@ -2300,3 +2302,59 @@ class TestCourseLinksOfTheCopy:
         }
         submission = await _row(session_factory, second.id)
         assert submission.course_node_id == task_world["node_id"]
+
+
+class TestTheFixedSectionOfTheCopy:
+    """The copy prints ``fixed`` as the assembler does: substance only (15.12)."""
+
+    async def test_a_fixed_remark_of_the_source_is_one_line_in_the_copy(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        task_world: dict[str, Any],
+        tmp_path: Path,
+    ) -> None:
+        first = await _first_review(session_factory, task_world, tmp_path)
+        assert first.review_result is not None
+        review = ReviewStructureV1.model_validate(first.review_result)
+        review.fixed = [
+            Remark(
+                what="У файлі лише дві задачі замість трьох.",
+                why="WHY-OF-THE-FIXED",
+                todo="TODO-OF-THE-FIXED",
+                read=[Reference(title=_OUTSIDE_TITLE, url=_OUTSIDE_URL)],
+                position=Position(kind="file", value="solution.py"),
+                item_id="c1",
+            )
+        ]
+        async with session_factory() as session:
+            await session.execute(
+                update(HomeworkSubmission)
+                .where(HomeworkSubmission.id == first.id)
+                .values(
+                    review_result=review.model_dump(mode="json"),
+                    review_markdown=assemble_review(review),
+                )
+            )
+            await session.commit()
+
+        second = await _copy_of(session_factory, task_world, tmp_path)
+
+        assert second.review_markdown is not None
+        structure = ReviewStructureV1.model_validate(second.review_result)
+        assert structure.fixed == review.fixed
+        assert second.review_markdown == assemble_review(structure)
+        lines = second.review_markdown.splitlines()
+        start = lines.index("## Виправлено")
+        assert lines[start : start + 4] == [
+            "## Виправлено",
+            "",
+            "- У файлі лише дві задачі замість трьох.",
+            "",
+        ]
+        for absent in (
+            "WHY-OF-THE-FIXED",
+            "TODO-OF-THE-FIXED",
+            "solution.py",
+            _OUTSIDE_TITLE,
+        ):
+            assert absent not in second.review_markdown

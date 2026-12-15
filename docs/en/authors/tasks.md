@@ -10,7 +10,7 @@ keywords:
   - starter archive
   - list of criteria
   - methodological guide
-last_updated: 2026-11-27
+last_updated: 2026-12-15
 ---
 
 # Assignments
@@ -37,12 +37,12 @@ The student submits a "Short assignment" and an "Assignment" in the same way: on
 
 ## Worth knowing before uploading {#before-upload}
 
-- **The type is chosen once.** After uploading, the app does not show it and does not let you change it. You can tell only two types: a project has a line about the starter archive below it, and a test has an "Open test (Відкрити тест)" button. This matters: a material that got an assignment type by mistake becomes, for the student, an assignment with a work submission form. If you made a mistake, delete the material and upload it again with the right type (units will be charged again for the new processing — see [Who pays for processing](materials.md#cost)), or write to the Course Supporter platform administrator ([how to contact them](../index.md#authors)): they can change the type without processing it again. The type of a test cannot be changed: a test can only be hidden. This is how the platform works as of October 2026.
+- **The type is chosen once.** After uploading, the app does not show it and does not let you change it. You can tell only two types: a project has a line about the starter archive below it, and a test has an "Open the test (Відкрити тест)" button. This matters: a material that got an assignment type by mistake becomes, for the student, an assignment with a work submission form. If you made a mistake, delete the material and upload it again with the right type (units will be charged again for the new processing — see [Who pays for processing](materials.md#cost)), or write to the Course Supporter platform administrator ([how to contact them](../index.md#authors)): they can change the type without processing it again. The type of a test cannot be changed: a test can only be hidden. This is how the platform works as of October 2026.
 - **Each file is a separate assignment.** The basic and advanced levels are two files and two assignments.
 - **An assignment has to be an educational material.** The student will not see an assignment with the "Methodological (Методичний)" role. About roles — [Materials](materials.md#role).
 - **The assignment text is the content of the file itself.** There is no separate field for the brief, so the file must say what exactly to submit and in what form.
 - **A test from a file is accepted only in YAML format.** For any other file with the "Test" type, the app says: "A test is uploaded only as a YAML file (.yaml or .yml). Choose another kind of assignment or upload a YAML file." («Тест завантажується лише файлом YAML (.yaml чи .yml). Оберіть інший вид завдання або завантажте файл YAML.») It is simpler to create a test with the "New test (Новий тест)" button — see [Tests](tests.md).
-- **When the student can submit work.** When the assignment is in the "Done (Готово)" state. A test also has to be published, and a project with a starter archive needs at least one version of the archive to be ready.
+- **When the student can submit work.** When the assignment is in the "Ready (Готово)" state. A test also has to be published, and a project with a starter archive needs at least one version of the archive to be ready.
 
 ## How your requirements reach the Mentor {#requirements}
 
@@ -62,25 +62,25 @@ A project is an assignment in which the student submits an archive with a whole 
 
 A project review is paid for in units, just like reviews of other work: from the student's package, or from yours if you pay for this student's reviews ([Costs and history](costs-history.md)).
 
-In the section panel, below the project row, there is "No starter archive attached." («Базовий архів не прикріплено.») and the "Attach starter archive (Прикріпити базовий архів)" button. A `.zip`, `.tar.gz`, `.tgz` or `.gz` archive of up to 100 MB will do.
+In the section panel, below the project row, there is "No starter archive is attached." («Базовий архів не прикріплено.») and the "Attach a starter archive (Прикріпити базовий архів)" button. A `.zip`, `.tar.gz`, `.tgz` or `.gz` archive of up to 100 MB will do.
 
-<!-- frame 16: a project in the section panel — "Starter archive, version 1 (Базовий архів, версія 1)", state "Done (Готово)", buttons "Manifest (Маніфест)" and "Again (Повторно)" -->
+<!-- frame 16: a project in the section panel — "Starter archive, version 1 (Базовий архів, версія 1)", state "Ready (Готово)", buttons "Manifest (Маніфест)" and "Upload again (Повторно)" -->
 
-After uploading, a state appears next to it: "Normalising… (Нормалізація…)", then "Done" or "Error (Помилка)". The "Manifest (Маніфест)" button shows which files went into the base and which were excluded and why — in the "Included (Включено)" and "Excluded (Виключено)" groups. The "Again (Повторно)" button uploads a new version of the archive.
+After uploading, a state appears next to it: "Preparing… (Нормалізація…)", then "Ready" or "Error (Помилка)". The "Manifest (Маніфест)" button shows which files went into the base and which were excluded and why — in the "Included (Включено)" and "Excluded (Виключено)" groups. The "Upload again (Повторно)" button uploads a new version of the archive.
 
 <!-- frame 17: the "Manifest (Маніфест)" window of a starter archive — groups "Included (Включено)" and "Excluded (Виключено)" -->
 
 A new version does not cancel the previous ones: work that students have already submitted stays tied to its version, and the student will see that the base has been updated. Students always get the latest ready version.
 
-Important: if a starter archive is attached but none of its versions is in the "Done" state yet — preparation is still going on or an error occurred — students will not be able to submit the project. Upload a version that processes successfully.
+Important: if a starter archive is attached but none of its versions is in the "Ready" state yet — preparation is still going on or an error occurred — students will not be able to submit the project. Upload a version that processes successfully.
 
-If the starter archive could not be prepared, the app shows the cause as a technical line in English — as of October 2026, this is how it is. Check that it really is a `.zip`, `.tar.gz`, `.tgz` or `.gz` archive, that it is not damaged and that it is no larger than 200 MB unpacked; create the archive again and press "Again". If that does not help, send this line to the platform administrator. An archive larger than 100 MB is rejected by the app straight away: "The archive is too large — the limit is 100 MB." («Архів завеликий — ліміт 100 МБ.»)
+If the starter archive could not be prepared, the app shows the cause as a technical line in English — as of October 2026, this is how it is. Check that it really is a `.zip`, `.tar.gz`, `.tgz` or `.gz` archive, that it is not damaged and that it is no larger than 200 MB unpacked; create the archive again and press "Upload again". If that does not help, send this line to the platform administrator. An archive larger than 100 MB is rejected by the app straight away: "The archive is too large — the limit is 100 MB." («Архів завеликий — ліміт 100 МБ.»)
 
 ## The assignment's list of criteria {#criteria}
 
 The Mentor reviews work on an assignment against a list of criteria. The platform puts the list together itself — from the assignment text, the section's "Description" field and the core concepts of the section and the course.
 
-It does so when the first piece of work arrives for the assignment. After that, all work on this assignment, from all students, is reviewed against the same list.
+It does so when the first piece of work arrives for the assignment — or earlier, if you press "Compose the list now (Скласти перелік зараз)" on the "Criteria (Критерії)" screen. Composing the list is paid for with units from your package, just as when a student’s first submission composes it. After that, all work on this assignment, from all students, is reviewed against the same list.
 
 Important: an edit of the section's "Description" field after the first piece of work is submitted no longer reaches the list. So get the "Description" of a section with an assignment right before students — or you yourself, on behalf of a test student — start submitting work. The Mentor does not read the other description fields (more — [How the platform understands your course](how-it-works.md#summary)).
 
@@ -88,7 +88,9 @@ Important: an edit of the section's "Description" field after the first piece of
 
 The platform will put together a new list if the assignment itself changes — its text or type.
 
-You can view and edit the list in the author app: in the node panel, next to the assignment, press "Criteria (Критерії)". It shows the system’s list or yours, the pass rule and what the system noticed in the assignment; "Edit the list (Правити перелік)" opens editing, and "Return to the system’s list (Повернути перелік системи)" cancels your edit. The list appears after a student’s first submission. The same can be done with API requests — on the page [Tests and criteria via the API](api.md).
+You can view and edit the list in the author app: in the node panel, next to the assignment, press "Criteria (Критерії)". It shows the system’s list or yours, the pass rule and what the system noticed in the assignment; "Edit the list (Правити перелік)" opens editing, and "Return to the system’s list (Повернути перелік системи)" cancels your edit. The list appears after a student’s first submission — or earlier, if you compose it with the "Compose the list now (Скласти перелік зараз)" button. The same can be done with API requests — on the page [Tests and criteria via the API](api.md).
+
+**Where it shows.** Every criterion without mandatory points and every mandatory point has the mark "Where it shows (Де видно виконання)": "In one place of the work (В одному місці роботи)" or "Across the whole work (У всій роботі)". The first means that being met shows in one place — in one function or paragraph, for example. The second means that checking it needs the whole work: how many of something there are, whether it is in every place, whether something is absent, whether two places agree. The system suggests the mark, and you can correct it while editing the list. If you set "In one place of the work" on a text whose wording usually concerns the whole work (words such as "every", "all", "at least", "without"), the editor warns you and asks whether to keep your mark; the decision stays yours. The mark matters for later attempts: a point marked "In one place of the work" is reviewed again only when the place of the work it refers to has changed, while a point marked "Across the whole work", or with no mark, is reviewed again as soon as the student changes any part of the work.
 
 ## What the Mentor does with a piece of work {#review}
 
@@ -96,7 +98,7 @@ As of November 2026, this is how work of the "Short assignment", "Assignment" an
 
 First, the platform runs a security check on the work, and on the first submission it also checks whether the work looks like an attempt at this particular assignment. Then the Mentor assesses the work against each criterion of the list separately.
 
-For each criterion that is not met, the review gives a comment in three parts: how it is done now, what the problem is, how it should be. In addition, up to three links to places in your course where this topic is explained can be added to a criterion: a time in a video or audio (minutes and seconds), a slide, a paragraph or a file. The platform picks the links by the criterion's core concepts, so a criterion whose concepts did not match the course's concepts will have no links. Only educational materials in the "Done" state go into the links; assignments, tests and service files do not.
+For each criterion that is not met, the review gives a comment in three parts: how it is done now, what the problem is, how it should be. If several unmet criteria have one and the same cause, the review gives one full remark, and the rest refer to it briefly. In addition, up to three links to places in your course where this topic is explained can be added to a criterion: a time in a video or audio (minutes and seconds), a slide, a paragraph or a file. The platform picks the links by the criterion's core concepts, so a criterion whose concepts did not match the course's concepts will have no links. Only educational materials in the "Ready" state go into the links; assignments, tests and service files do not.
 
 **Whether the work is passed.** Each criterion in the list has a weight: a major criterion weighs 3, a moderate one 2, a minor one 1. The work's score is the share of the weights of the criteria met, as a percentage, rounded down. A minor criterion is a plus, not a requirement: when met, it adds to the score; when not met, it does not lower the score and gives no remark in the review. So work in which all major and moderate criteria are met gets 100. Usually the work is passed when the score is at least 80. The review tells the student the score, the pass mark and the rule by which the decision was made.
 

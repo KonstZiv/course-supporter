@@ -12,7 +12,7 @@ keywords:
   - publishing
   - pass mark
   - explanations
-last_updated: 2026-11-24
+last_updated: 2026-12-15
 ---
 
 # Tests
@@ -57,7 +57,7 @@ is the model's explanation, and the model has doubts about the marks of the seco
   press "Save draft (Зберегти чернетку)". The test appears in the section: "Test created. Students
   will not see it until you publish it." («Тест створено. Студенти не побачать його, доки ви його не
   опублікуєте.»)
-- The arrow to the left of the title ("Back to course (До курсу)") takes you back to the course.
+- The arrow to the left of the title ("Back to the course (До курсу)") takes you back to the course.
 
 ### Title, pass mark and questions {#editor-questions}
 
@@ -88,8 +88,8 @@ title shows "There are unsaved changes (Є незбережені зміни)", 
 "Leave without saving? (Піти без збереження?)". After saving — "All changes saved (Усі зміни
 збережено)".
 
-- **Yellow hints** show what is left to finish: "Type the question text." («Впишіть текст
-  питання.»), "Type the option text." («Впишіть текст варіанта.»), "Add options: at least two are
+- **Yellow hints** show what is left to finish: "Enter the question text." («Впишіть текст
+  питання.»), "Enter the option text." («Впишіть текст варіанта.»), "Add options: at least two are
   needed." («Додайте варіанти: потрібно щонайменше два.»), "Mark at least one correct option."
   («Позначте хоча б один правильний варіант.»). These are not errors: a draft with them is saved. You
   can check and publish the test when no yellow hints are left.
@@ -104,7 +104,7 @@ title shows "There are unsaved changes (Є незбережені зміни)", 
 "Check with the model (Перевірити моделлю)" orders, for the saved draft, an explanation for each
 question and the model's doubts about your marks. Students see none of this: the check publishes
 nothing. When the button is unavailable, the reason is given next to it: "Save the test first."
-(«Спершу збережіть тест.»), "Save your changes first." («Спершу збережіть зміни.»), "To check or
+(«Спершу збережіть тест.»), "Save the changes first." («Спершу збережіть зміни.»), "To check or
 publish the test, finish the marked places." («Щоб перевірити чи опублікувати тест, завершіть
 позначені місця.») or "The draft has already been checked." («Чернетку вже перевірено.»).
 
@@ -121,7 +121,7 @@ the label becomes "Checked by the model (Перевірено моделлю)":
 - a question whose marks the model has doubts about gets the "Model's doubt (Сумнів моделі)" label
   and a hint on what to do: check the marks; if they are correct, write your own explanation (see
   [Doubt](#doubt));
-- "Use the model's text as a starting point (Взяти текст моделі за основу)" copies the model's
+- "Start from the model’s text (Взяти текст моделі за основу)" copies the model's
   explanation into your own explanation so that you can edit it; the model's explanation stays as it
   was.
 
@@ -149,12 +149,12 @@ students see the previous version until you publish this one.*
 ### Publish {#editor-publish}
 
 "Publish (Опублікувати)" first asks "Publish the test? (Опублікувати тест?)" and says what will
-change: the first publication — "Students of the course will see the test." («Тест побачать студенти
+change: the first publication — "Students in the course will see the test." («Тест побачать студенти
 курсу.»), a new version — "Students will see the new version of the test. Attempts already made will
 keep the grades they got." («Студенти побачать нову версію тесту. Спроби, які вже зроблено, лишаться
 з тими оцінками, які отримали.»)
 
-- **A checked draft** is published at no extra charge: "The model's explanations are already ready."
+- **A checked draft** is published at no extra charge: "The model’s explanations are ready."
   («Пояснення моделі вже готові.»)
 - **An unchecked draft** can be published too — the window warns that you have not seen the model's
   explanations and doubts yet: the explanations will appear a few minutes after publishing, and anyone
@@ -172,10 +172,10 @@ publishing.*
 
 ### YAML and hiding {#editor-yaml}
 
-- "Download YAML (Вивантажити YAML)" saves the draft, together with the title, to a YAML file. The
+- "Export YAML (Вивантажити YAML)" saves the draft, together with the title, to a YAML file. The
   file contains the correct answers — do not give it to students.
-- "Replace from YAML… (Замінити з YAML…)" replaces the draft with the content of a file after the
-  confirmation "Replace the draft with the file? (Замінити чернетку файлом?)". The published version
+- "Replace from a YAML file… (Замінити з YAML…)" replaces the draft with the content of a file after the
+  confirmation "Replace the draft with a file? (Замінити чернетку файлом?)". The published version
   does not change until you publish the test again. The file format — see
   [How to write a test](#yaml).
 - "Hide test (Приховати тест)", after the confirmation "Hide the test? (Приховати тест?)", removes the

@@ -9,7 +9,7 @@ keywords:
   - subsection
   - section menu
   - order of sections
-last_updated: 2026-11-22
+last_updated: 2026-12-15
 ---
 
 # Course structure
@@ -73,7 +73,7 @@ The platform does not lock the next materials: any of them can be opened, so the
 
 <!-- frame 5: the section menu opened with a right click — all seven items -->
 
-- "Add subsection (Додати підрозділ)" — opens the "New subsection (Новий підрозділ)" window: type the title and press "Create (Створити)".
+- "Add a subsection (Додати підрозділ)" — opens the "New subsection (Новий підрозділ)" window: type the title and press "Create (Створити)".
 - "Upload material (Завантажити матеріал)" — adds materials to the section; about them — [Materials](materials.md).
 - "New test (Новий тест)" — opens the test editor; about it — [Tests](tests.md).
 - "Process materials (Обробити матеріали)" with the caption "Layer 1 + 2 (Шар 1 + 2)" — repeats processing only for the section's materials in the "Error (Помилка)" state; it is not needed before the Methodist (see [The three processing steps](how-it-works.md#layers)).
@@ -83,7 +83,7 @@ The platform does not lock the next materials: any of them can be opened, so the
 
 <!-- frame 6: the "New subsection (Новий підрозділ)" window -->
 
-<!-- frame 7: the section panel after clicking a card — "View/edit description (Переглянути/редагувати опис)", the "Drag files here (Перетягніть файли сюди)" zone, the link field, "New test (Новий тест)", the list of materials -->
+<!-- frame 7: the section panel after clicking a card — "View/edit the description (Переглянути/редагувати опис)", the "Drag files here (Перетягніть файли сюди)" zone, the link field, "New test (Новий тест)", the list of materials -->
 
 ## Order of sections {#order}
 

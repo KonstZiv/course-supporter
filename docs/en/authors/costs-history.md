@@ -9,7 +9,7 @@ keywords:
   - units
   - paying for processing
   - materials history
-last_updated: 2026-11-27
+last_updated: 2026-12-15
 ---
 
 # Costs and history
@@ -44,7 +44,7 @@ A unit is not money and not a means of payment, but an amount of prepaid work by
 
 You buy a package in the author app, in the "Units (Юніти)" section: choose a package, confirm the terms — once, and again whenever the terms are updated — and pay on the checkout page. After payment, the checkout page takes you back to "Units", and the app shows whether the units have arrived.
 
-The "Units (Юніти)" page has three blocks. "Remaining units (Залишок)" — how many units are available, how many are reserved for actions in progress, and when some units are about to expire. "Packages (Пакети)" — what you can buy: the size of a package in units, the price in euros excluding taxes (the final amount is shown on the checkout page before payment), the validity period. "Unit movements (Рухи юнітів)" — every arrival and charge with a note of what it was: buying a package, processing materials, preparing an assignment, reviewing work, a payment refund, the end of a package's validity. After payment the app checks by itself whether the units have arrived: first you see "Adding… (Зараховуємо…)", then how many units were added and how many are now available.
+The "Units (Юніти)" page has three blocks. "Remaining units (Залишок)" — how many units are available, how many are reserved for actions in progress, and when some units are about to expire. "Packages (Пакети)" — what you can buy: the size of a package in units, the price in euros excluding taxes (the final amount is shown on the checkout page before payment), the validity period. "Unit history (Рухи юнітів)" — every arrival and charge with a note of what it was: buying a package, processing materials, preparing an assignment, reviewing work, a payment refund, the end of a package's validity. After payment the app checks by itself whether the units have arrived: first you see "Adding… (Зараховуємо…)", then how many units were added and how many are now available. A hold on units — while a payment refund or a payment dispute is being resolved — is shown in "Unit history (Рухи юнітів)" as a grey number with no sign, and "Remaining after (Залишок після)" in such a row does not go down: while the case is open, these units stay yours but are unavailable. "Next expiry (Найближче згорання)" counts available units only.
 
 The detailed payment rules are in the platform's [Terms of Use](https://pythoncourse.me/en/terms/) and on the [pricing page](https://pythoncourse.me/en/pricing/).
 
@@ -55,7 +55,8 @@ Costs are shown on two pages of the author app; their names are in the header.
 | Page | What is on it |
 |---|---|
 | "Costs (Витрати)" | the units charged to your package in the chosen month (arrows next to the month name): the line "Spent in … (Витрачено за …)" and a table by course — "Material processing (Обробка матеріалів)", "Task preparation (Підготовка завдань)", "Work reviews (Перевірки робіт)", "Total spent (Разом витрачено)", "Covered (Покрито)" |
-| "Homework costs (Витрати ДЗ)" (on the page itself — "Homework review costs (Витрати на перевірку ДЗ)") | the same costs by assignment: a course expands to show assignments with the columns "Reviews (Перевірок)", "Spent (Витрачено)" and "Covered (Покрито)". Only the units charged to your package are here (task preparation and the reviews you pay for under an arrangement); students' own units are not shown |
+| "Homework costs (Витрати ДЗ)" (on the page itself — "Homework review costs (Витрати на перевірку ДЗ)") | the same costs by assignment: a course expands to show assignments with the columns "Reviews (Перевірок)", "Spent (Витрачено)" and "Covered (Покрито)". Only the units charged to your package are here (task preparation and the reviews you pay for under an arrangement); students' own units are not shown; reviews that students paid for themselves are in the "Students' money" row below |
+| "Students' money (Гроші студентів)" (the button with that name on the "Students (Студенти)" page) | reviews that students paid for from their own package: how many units went on them and how much money that is at the price of the package the units came from, tax included. Reviews you pay for, and test students, are not included |
 
 All amounts on these pages are shown in units, the way you pay. "Covered (Покрито)" means units that the platform took on or that are covered by an arrangement: they were not charged to your package. These pages have no overspending warning, but on the "Units (Юніти)" and "My courses (Мої курси)" pages the app reminds you when, at your pace, your units will last only a short time and when a package is about to expire; and if reviews of your students' work that you pay for are waiting for units, a message about it appears under the header of every page.
 
@@ -77,6 +78,6 @@ The "Materials history (Історія матеріалів)" page answers the q
 
 ## If a charge seems wrong {#questions}
 
-First look at "Unit movements (Рухи юнітів)" on the "Units (Юніти)" page: it shows every charge, its kind and its date. Write to the Course Supporter platform administrator ([how to contact them](../index.md#authors)): name the course, the material and the time. By decision of support, units may be returned to the package.
+First look at "Unit history (Рухи юнітів)" on the "Units (Юніти)" page: it shows every charge, its kind and its date. Write to the Course Supporter platform administrator ([how to contact them](../index.md#authors)): name the course, the material and the time. By decision of support, units may be returned to the package.
 
 Next — [If something goes wrong](troubleshooting.md).

@@ -8,7 +8,7 @@ keywords:
   - author's path
   - Methodist
   - Mentor
-last_updated: 2026-12-03
+last_updated: 2026-12-15
 ---
 
 # For authors
@@ -45,7 +45,7 @@ Two rules of order will save you time and money.
 
 **First all materials and tests, then the Methodist, then editing the descriptions.** A material or test added after the Methodist marks the section description as outdated, and running the Methodist again overwrites your edits in that section. The Methodist does not read the tests themselves, but a new test also makes the description outdated.
 
-**Get the descriptions of sections with assignments right before the first piece of work is submitted.** An assignment's list of criteria is put together with the first submitted piece of work, and a later edit of the section description no longer reaches it.
+**Get the descriptions of sections with assignments right before the first piece of work is submitted.** An assignment's list of criteria is put together with the first submitted piece of work — or earlier, with the "Compose the list now (Скласти перелік зараз)" button on the "Criteria (Критерії)" screen — and a later edit of the section description no longer reaches it.
 
 ## Pages in this section {#pages}
 

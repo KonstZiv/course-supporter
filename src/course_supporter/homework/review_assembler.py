@@ -216,6 +216,19 @@ def _remarks_section(
     return lines
 
 
+def _fixed_section(remarks: Sequence[Remark]) -> list[str]:
+    """What the student has fixed: each remark's substance, one list item each.
+
+    A fixed remark reminds the student what was wrong; it no longer teaches
+    what to do. Printed whole — "why it matters", "what to do", what to read
+    and the place, in the present tense — it reads as still open, beside a
+    verdict that says the work is passed (acceptance of 2026-12-15). So only
+    ``what`` is printed, with no label: the section's heading already says
+    these are fixed.
+    """
+    return [f"- {remark.what}" for remark in remarks]
+
+
 def _replies_section(
     replies: Sequence[Reply], phrases: Mapping[str, str], language: str
 ) -> list[str]:
@@ -403,7 +416,12 @@ def _section(
             test, phrases, language, with_score=structure.verdict is None
         )
 
-    if section in {"fixed", "new_remarks", "open", "broken"}:
+    if section == "fixed":
+        if not structure.fixed:
+            return None
+        return heading(), _fixed_section(structure.fixed)
+
+    if section in {"new_remarks", "open", "broken"}:
         remarks: Sequence[Remark] = getattr(structure, section)
         if not remarks:
             return None

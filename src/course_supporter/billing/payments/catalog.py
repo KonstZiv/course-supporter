@@ -119,11 +119,14 @@ class FeeTariff(_Frozen):
         return value
 
     def fee_minor(self, amount_paid_minor: int, currency: str) -> int | None:
-        """``round_half_up(amount_paid_minor x percent / 100) + fixed_minor``;
-        None when the currency's fixed part is not set."""
+        """``round_half_up(amount_paid_minor x percent / 100) + fixed_minor``,
+        or 0 for a zero-amount order; None when the currency's fixed part is
+        not set."""
         fixed = self.fixed_minor.get(currency)
         if fixed is None:
             return None
+        if amount_paid_minor == 0:
+            return 0
         share = Fraction(amount_paid_minor) * Fraction(self.percent) / 100
         return math.floor(share + Fraction(1, 2)) + fixed
 

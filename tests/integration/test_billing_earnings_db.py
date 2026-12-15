@@ -622,6 +622,24 @@ async def test_v_the_earnings_are_after_tax_and_fee_minus_dollars_in_euro(
         assert level.earnings_minor == 358
 
 
+async def test_v_zero_amount_eur_batch_has_zero_tariff_fee(
+    session_factory: Factory, schools: list[School]
+) -> None:
+    """(в) A 0 EUR purchase (100% discount code) has 0 tariff fee in EUR."""
+    school = await _school(session_factory, schools, ["Python"], {"ann": False})
+    await _buy(session_factory, school.accounts["ann"], units=100, paid=0, tax=0)
+    await _review(session_factory, school, "ann", "Python", 40)
+
+    row = _only(await _report(session_factory, school))
+    line = _eur(row.figures)
+    assert (line.total.gross_minor, line.total.tax_minor, line.total.fee_minor) == (
+        0,
+        0,
+        0,
+    )
+    assert line.total.net_minor == 0
+
+
 async def test_v_the_platform_share_of_the_cost_is_subtracted_from_the_earnings(
     session_factory: Factory, schools: list[School]
 ) -> None:

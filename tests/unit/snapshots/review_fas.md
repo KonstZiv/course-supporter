@@ -28,11 +28,7 @@ Two of the four requirements are met.
 
 ## اصلاح شد
 
-*فایل main.py*
-
-- **مشکل چیست:** The loop read past the end of the list.
-- **چرا این موضوع مهم است:** It crashed on an empty input.
-- **چه کاری باید انجام داد:** It is fixed — the bound is now len(items).
+- The loop read past the end of the list.
 
 ## ملاحظات جدید
 

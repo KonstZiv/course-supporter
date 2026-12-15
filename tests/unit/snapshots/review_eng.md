@@ -28,11 +28,7 @@ Try the test again.
 
 ## Fixed
 
-*file main.py*
-
-- **What's wrong:** The loop read past the end of the list.
-- **Why it matters:** It crashed on an empty input.
-- **What to do:** It is fixed — the bound is now len(items).
+- The loop read past the end of the list.
 
 ## New remarks
 

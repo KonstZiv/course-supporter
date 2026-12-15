@@ -224,8 +224,10 @@ class TestAcceptance:
         was paid for in sixty languages. The reviews below are all it takes
         to reach every key: the maximal one, a passing verdict, which is the
         only thing the first cannot be at the same time, a course link, a
-        review repeated for unchanged work (task 13), and a verdict under each
-        branch of the pass rule of a criteria list (2026-11-12).
+        review repeated for unchanged work (task 13), a verdict under each
+        branch of the pass rule of a criteria list (2026-11-12), and a remark
+        placed in a file — the maximal review places one only in ``fixed``,
+        which prints no place (2026-12-15).
         """
         passed = ReviewStructureV1(
             schema_version=REVIEW_SCHEMA_VERSION,
@@ -237,6 +239,20 @@ class TestAcceptance:
             + assemble_review(passed)
             + assemble_review(review_with_a_course_link("ukr"))
             + assemble_review(passed.model_copy(update={"unchanged_from_attempt": 1}))
+            + assemble_review(
+                passed.model_copy(
+                    update={
+                        "open": [
+                            Remark(
+                                what="W.",
+                                why="Y.",
+                                todo="T.",
+                                position=Position(kind="file", value="main.py"),
+                            )
+                        ]
+                    }
+                )
+            )
             + "".join(
                 assemble_review(
                     passed.model_copy(
@@ -561,6 +577,134 @@ class TestSections:
 
         assert "Checked by running" in assembled
         assert "Checked by reading" not in assembled
+
+
+def _fixed_review(*fixed: Remark, **more: Any) -> ReviewStructureV1:
+    return ReviewStructureV1(
+        schema_version=REVIEW_SCHEMA_VERSION,
+        language="ukr",
+        verdict=Verdict(passed=True, why="Усе виконано."),
+        fixed=list(fixed),
+        **more,
+    )
+
+
+class TestTheFixedSection:
+    """``fixed`` prints each remark's substance only (acceptance of 2026-12-15).
+
+    A fixed remark reminds what was wrong; "why", "what to do", what to read
+    and the place, in the present tense, read to the student as still open.
+    """
+
+    def test_one_remark_is_one_list_item(self) -> None:
+        assembled = assemble_review(
+            _fixed_review(Remark(what="Лише дві задачі.", why="Y.", todo="T."))
+        )
+
+        heading = assembled.splitlines().index("## Виправлено")
+        assert assembled.splitlines()[heading:] == [
+            "## Виправлено",
+            "",
+            "- Лише дві задачі.",
+        ]
+
+    def test_several_remarks_each_one_line_in_order(self) -> None:
+        assembled = assemble_review(
+            _fixed_review(
+                Remark(what="Перше.", why="Y1.", todo="T1."),
+                Remark(what="Друге.", why="Y2.", todo="T2."),
+                Remark(what="Третє.", why="Y3.", todo="T3."),
+            )
+        )
+
+        heading = assembled.splitlines().index("## Виправлено")
+        assert assembled.splitlines()[heading + 2 :] == [
+            "- Перше.",
+            "- Друге.",
+            "- Третє.",
+        ]
+
+    def test_no_place_no_reading_no_why_no_todo(self) -> None:
+        remark = Remark(
+            what="Цикл виходив за межі списку.",
+            why="WHY-TEXT",
+            todo="TODO-TEXT",
+            read=[Reference(title="READ-TITLE", url="https://example.test/r")],
+            position=Position(kind="file", value="main.py"),
+        )
+
+        assembled = assemble_review(_fixed_review(remark))
+
+        assert "- Цикл виходив за межі списку." in assembled.splitlines()
+        for absent in (
+            "WHY-TEXT",
+            "TODO-TEXT",
+            "READ-TITLE",
+            "example.test",
+            "main.py",
+            "**Що не так:**",
+            "**Чому це важливо:**",
+            "**Що зробити:**",
+            "**Де почитати:**",
+        ):
+            assert absent not in assembled
+
+    def test_the_other_remark_sections_print_as_before(self) -> None:
+        """``new_remarks``, ``open`` and ``broken`` byte for byte as before.
+
+        ``review_without_fixed_ukr.md`` is what the assembler of main
+        (``e1906ba``) printed for this review BEFORE the change — generated
+        once from the old code, never by this file.
+        """
+        review = full_review("ukr").model_copy(update={"fixed": []})
+
+        expected = (SNAPSHOTS / "review_without_fixed_ukr.md").read_text(
+            encoding="utf-8"
+        )
+        assert assemble_review(review) == expected
+
+    def test_with_fixed_the_other_sections_are_unchanged(self) -> None:
+        """Adding ``fixed`` changes nothing but the lines of its own section."""
+        without = assemble_review(full_review("ukr").model_copy(update={"fixed": []}))
+        lines = assemble_review(full_review("ukr")).splitlines()
+
+        start = lines.index("## Виправлено")
+        assert lines[start : start + 4] == [
+            "## Виправлено",
+            "",
+            "- The loop read past the end of the list.",
+            "",
+        ]
+        assert lines[:start] + lines[start + 4 :] == without.splitlines()
+
+    def test_broken_keeps_the_full_form(self) -> None:
+        review = full_review("ukr")
+
+        lines = assemble_review(review).splitlines()
+
+        start = lines.index("## Зламалося")
+        assert lines[start + 2 : start + 5] == [
+            "- **Що не так:** Sorting no longer keeps equal items in order.",
+            "- **Чому це важливо:** It worked in the previous submission.",
+            "- **Що зробити:** Use a stable sort.",
+        ]
+
+    def test_a_repeated_review_prints_fixed_the_same_way(self) -> None:
+        """The copy of an unchanged work (task 13) goes through this assembler."""
+        remark = Remark(
+            what="Лише дві задачі.",
+            why="WHY-TEXT",
+            todo="TODO-TEXT",
+            position=Position(kind="file", value="main.py"),
+        )
+
+        assembled = assemble_review(_fixed_review(remark, unchanged_from_attempt=2))
+
+        lines = assembled.splitlines()
+        heading = lines.index("## Виправлено")
+        assert lines[heading:] == ["## Виправлено", "", "- Лише дві задачі."]
+        assert "TODO-TEXT" not in assembled
+        assert "main.py" not in assembled
 
 
 class TestPlaceholders:

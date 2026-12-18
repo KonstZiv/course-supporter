@@ -38,8 +38,8 @@ Failure:
     for a webhook caller, and the exception on to the seam, which fails the job.
     ``arq.Retry`` is not a failure but a re-queue, and passes through untouched.
     A review already complete or delivered is not failed, and its reserve is
-    not released: a settlement that raised is logged, and the next entry of
-    the run settles it (M-47, P5, P6).
+    not released: a settlement that raised is logged, and only a later entry
+    of the run settles it — none is made for it (M-47, P5, P6).
 """
 
 from __future__ import annotations
@@ -323,10 +323,12 @@ async def _settle_completed(port: FundsPort, context: SubmissionContext) -> None
 
     The review stands either way (M-47, P5): a settlement that fails leaves
     the reserve active — it is not released, which would charge nothing for
-    a review the student has — and the next entry of the run settles it
-    (a ``completed`` re-entry delivers and settles, a ``delivered`` one only
-    settles). Left alone, the stale-reserve release of
-    ``billing_stale_reserves`` ends it.
+    a review the student has. Only a later entry of the run settles it (a
+    ``completed`` re-entry delivers and settles, a ``delivered`` one only
+    settles), and nothing here makes one: the run returns, and its job
+    ends. Without one — the usual case — the stale-reserve release of
+    ``billing_stale_reserves`` ends the reserve, and the review is charged
+    nothing, as under S3.
     """
     try:
         await port.release_remainder(context, SubmissionOutcome.COMPLETED)

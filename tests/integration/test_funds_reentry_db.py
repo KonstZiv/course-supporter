@@ -1,11 +1,15 @@
-"""M-44, task 1, step 1: the funds port on a re-entry into the path.
+"""M-44/M-47, task 1: the funds port on a re-entry into the path.
 
-Reproductions, not fixes. Each test states the RIGHT behaviour of a run that
-enters the new path again -- a continuation after a hold, an ``arq.Retry``, a
-restarted worker, the startup pass (``path_continuation.py``) -- and is marked
-``xfail(strict=True)`` while the code on ``b64732a8`` behaves otherwise; the
-mark names the finding (zone 1 of the review). Once a fix lands, the strict
-mark fails the run and has to be taken off.
+Step 1 (M-44) reproduced the findings of zone 1 of the review as strict
+``xfail`` tests; step 2 (M-47) fixed them, and each test states the RIGHT
+behaviour of a run that enters the new path again -- a continuation after a
+hold, an ``arq.Retry``, a restarted worker, the startup pass
+(``path_continuation.py``). The class names the finding; the rules of the
+journal (billing's P1-P8) have classes of their own below the findings.
+
+Removed in step 2: the second half of No 2 (a re-entry after the stale
+release is charged) -- not a defect: no charge there is the operator's
+decision S3 (2026-11-15).
 
 Built on the walk of ``test_path_e2e_stages_db.py``: the ARQ task, the
 execution seam, the body and the checkpoint are real; the router and, where a
@@ -36,14 +40,23 @@ import pytest
 from arq import Retry
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from structlog.testing import capture_logs
 
 from course_supporter.billing import admin, charging, funds, ledger
 from course_supporter.billing.accounts import (
     get_or_create_author_account,
     get_or_create_student_account,
 )
-from course_supporter.billing.kinds import ActionKind, MovementKind, RuleScope
+from course_supporter.billing.kinds import (
+    ActionKind,
+    MovementKind,
+    PayerSource,
+    ReservationState,
+    RuleScope,
+)
 from course_supporter.billing.stale_reserves import release_stale_reservations
+from course_supporter.call_outcome import FundsDecision
+from course_supporter.funds_port import SubmissionContext, SubmissionOutcome
 from course_supporter.homework import path_runner
 from course_supporter.homework.path_checkpoint import (
     FreezeReason,
@@ -56,6 +69,7 @@ from course_supporter.llm.error_categories import LadderExhaustedError, LadderSt
 from course_supporter.models.source import AssignmentType
 from course_supporter.storage.orm import (
     AuthoredDocument,
+    BillingAccount,
     BillingMovement,
     BillingReservation,
     HomeworkSubmission,
@@ -183,6 +197,142 @@ async def _buy(
         await session.commit()
 
 
+async def _consistent(
+    session_factory: async_sessionmaker[AsyncSession], tenant_id: uuid.UUID
+) -> None:
+    """P7: every account of the tenant adds up, after the step just taken.
+
+    ``available = balance - reserved - held``, and ``reserved`` (the batches'
+    reserved parts) is the sum of the account's ACTIVE reserves.
+    """
+    async with session_factory() as session:
+        accounts = (
+            await session.execute(
+                select(BillingAccount.id).where(BillingAccount.tenant_id == tenant_id)
+            )
+        ).scalars()
+        for account_id in list(accounts):
+            found = await ledger.balance(session, account_id)
+            active = await session.scalar(
+                select(func.coalesce(func.sum(BillingReservation.units), 0)).where(
+                    BillingReservation.account_id == account_id,
+                    BillingReservation.state == ReservationState.ACTIVE.value,
+                )
+            )
+            assert found.available == found.balance - found.reserved - found.held, (
+                account_id,
+                found,
+            )
+            assert found.reserved == int(active or 0), (account_id, found, active)
+
+
+async def _accounts(
+    session_factory: async_sessionmaker[AsyncSession], tenant_id: uuid.UUID
+) -> set[uuid.UUID]:
+    async with session_factory() as session:
+        return set(
+            (
+                await session.execute(
+                    select(BillingAccount.id).where(
+                        BillingAccount.tenant_id == tenant_id
+                    )
+                )
+            ).scalars()
+        )
+
+
+async def _movements_of(
+    session_factory: async_sessionmaker[AsyncSession], account_id: uuid.UUID
+) -> list[BillingMovement]:
+    async with session_factory() as session:
+        return list(
+            (
+                await session.execute(
+                    select(BillingMovement).where(
+                        BillingMovement.account_id == account_id,
+                        BillingMovement.action_kind == ActionKind.REVIEW.value,
+                    )
+                )
+            ).scalars()
+        )
+
+
+async def _fact(
+    session_factory: async_sessionmaker[AsyncSession], submission_id: uuid.UUID
+) -> int:
+    """F: the review's fact in units, as its end settles it."""
+    async with session_factory() as session:
+        return charging.fact_of(await charging.review_fact_usd(session, submission_id))
+
+
+async def _ended_completed(
+    session_factory: async_sessionmaker[AsyncSession], submission_id: uuid.UUID
+) -> BillingReservation:
+    """P4, COMPLETED, for a payer without credit: settled at F within R."""
+    held = await _reservation(session_factory, submission_id)
+    fact = await _fact(session_factory, submission_id)
+    moved = await _moved(session_factory, submission_id)
+    units = held.units
+    charged = min(fact, units)
+    assert (held.state, held.fact_units) == ("settled", fact), (held.state, moved)
+    assert moved.get(MovementKind.RESERVE.value, 0) == units, moved
+    assert moved.get(MovementKind.DEBIT.value, 0) == charged, moved
+    assert moved.get(MovementKind.RESERVE_RELEASE.value, 0) == units - charged, moved
+    assert moved.get(MovementKind.PLATFORM_COVERED.value, 0) == max(0, fact - units)
+    assert moved.get(MovementKind.DIFFERENCE_ARISEN.value, 0) == 0, moved
+    assert charged + (units - charged) == units
+    return held
+
+
+async def _ended_failed(
+    session_factory: async_sessionmaker[AsyncSession], submission_id: uuid.UUID
+) -> None:
+    """P4, FAILED: released whole, charged nothing."""
+    held = await _reservation(session_factory, submission_id)
+    moved = await _moved(session_factory, submission_id)
+    assert held.state == "released", moved
+    assert moved.get(MovementKind.RESERVE_RELEASE.value, 0) == held.units, moved
+    assert moved.get(MovementKind.DEBIT.value, 0) == 0, moved
+
+
+async def _reserved_once(
+    session_factory: async_sessionmaker[AsyncSession],
+    submission_id: uuid.UUID,
+    units: int,
+) -> None:
+    """P1: one reservation of the key, its units as made, reserved once."""
+    async with session_factory() as session:
+        rows = int(
+            await session.scalar(
+                select(func.count(BillingReservation.id)).where(
+                    BillingReservation.action_kind == ActionKind.REVIEW.value,
+                    BillingReservation.action_key == str(submission_id),
+                )
+            )
+            or 0
+        )
+    assert rows == 1
+    held = await _reservation(session_factory, submission_id)
+    moved = await _moved(session_factory, submission_id)
+    assert held.units == units
+    assert moved.get(MovementKind.RESERVE.value, 0) == units, moved
+
+
+async def _orphaned(
+    session_factory: async_sessionmaker[AsyncSession], job_id: uuid.UUID
+) -> None:
+    """The job a dead worker leaves in flight; the orphan sweep re-dispatches it."""
+    async with session_factory() as session:
+        await session.execute(
+            update(Job).where(Job.id == job_id).values(status="active")
+        )
+        await session.commit()
+
+
+class _WorkerDied(BaseException):
+    """The worker process went away: nothing of the body's ``except`` runs."""
+
+
 @pytest.fixture()
 async def journal(
     session_factory: async_sessionmaker[AsyncSession],
@@ -231,14 +381,10 @@ async def _first_run_requeued(
         )
 
 
-# ── No 2: the run's own reserve, and a released one ───────────────────
+# ── No 2, first half: the run's own reserve ───────────────────────────
 
 
 class TestTheRunsOwnReserveOnReentry:
-    @pytest.mark.xfail(
-        strict=True,
-        reason="М-44 з1 № 2: власний резерв блокує повторний вхід (awaiting_funds)",
-    )
     async def test_a_retry_is_not_held_for_the_reserve_it_made_itself(
         self,
         session_factory: async_sessionmaker[AsyncSession],
@@ -251,6 +397,7 @@ class TestTheRunsOwnReserveOnReentry:
         router = _RouterDouble(session_factory, script=_exhausted_once(), once=True)
         await _first_run_requeued(session_factory, journal, router, answers)
 
+        await _consistent(session_factory, journal["tenant_id"])
         held = await _reservation(session_factory, journal["submission_id"])
         async with session_factory() as session:
             left = await ledger.balance(session, journal["student_account"])
@@ -267,56 +414,9 @@ class TestTheRunsOwnReserveOnReentry:
             config=_paid_config(),
         )
 
+        await _consistent(session_factory, journal["tenant_id"])
         submission = await _submission(session_factory, journal["submission_id"])
         assert submission.status == "delivered"
-
-    @pytest.mark.xfail(
-        strict=True,
-        reason=(
-            "М-44 з1 № 2: після звільнення резерву за часом повторний вхід "
-            "отримує звільнену резервацію, рецензія без списання"
-        ),
-    )
-    async def test_a_reentry_after_the_stale_release_is_charged(
-        self,
-        session_factory: async_sessionmaker[AsyncSession],
-        journal: dict[str, Any],
-        tmp_path: Path,
-    ) -> None:
-        """The run asks the port again after the nightly release: a new hold.
-
-        Not ``test_billing_charging_db``'s S3 case: there nothing re-enters the
-        path after the release and the end is charged nothing by decision.
-        Here the re-entry asks the port again, is allowed, and runs paid
-        stages.
-        """
-        await _buy(session_factory, journal["student_account"], 10_000)
-        answers = _answers(tmp_path)
-        router = _RouterDouble(session_factory, script=_exhausted_once(), once=True)
-        await _first_run_requeued(session_factory, journal, router, answers)
-        async with session_factory() as session:
-            await release_stale_reservations(
-                session,
-                datetime.now(UTC) + timedelta(days=2),
-                older_than=timedelta(hours=24),
-            )
-            await session.commit()
-
-        await _run(
-            session_factory,
-            router,
-            journal["port"],
-            journal,
-            answers,
-            job_try=2,
-            config=_paid_config(),
-        )
-
-        submission = await _submission(session_factory, journal["submission_id"])
-        assert submission.status == "delivered"
-        assert router.count("attempt_classifier") == 2, "paid stages ran again"
-        moved = await _moved(session_factory, journal["submission_id"])
-        assert moved.get(MovementKind.DEBIT.value, 0) > 0, moved
 
 
 # ── No 3: a failure after the review was completed ────────────────────
@@ -332,10 +432,6 @@ def _settling_fails(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class TestAFailureAfterTheReviewWasCompleted:
-    @pytest.mark.xfail(
-        strict=True,
-        reason="М-44 з1 № 3: збій після завершення переводить completed у failed",
-    )
     async def test_the_completed_review_is_not_turned_into_failed(
         self,
         session_factory: async_sessionmaker[AsyncSession],
@@ -357,17 +453,11 @@ class TestAFailureAfterTheReviewWasCompleted:
             config=_paid_config(),
         )
 
+        await _consistent(session_factory, journal["tenant_id"])
         assert router.calls == _STAGES, "every stage ran and was paid for"
         submission = await _submission(session_factory, journal["submission_id"])
         assert submission.status == "completed"
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason=(
-            "М-44 з1 № 3: збій після завершення звільняє резерв без списання "
-            "(release_remainder(FAILED))"
-        ),
-    )
     async def test_the_reserve_is_not_released_without_a_charge(
         self,
         session_factory: async_sessionmaker[AsyncSession],
@@ -389,6 +479,7 @@ class TestAFailureAfterTheReviewWasCompleted:
             config=_paid_config(),
         )
 
+        await _consistent(session_factory, journal["tenant_id"])
         assert router.calls == _STAGES, "every stage ran and was paid for"
         held = await _reservation(session_factory, journal["submission_id"])
         moved = await _moved(session_factory, journal["submission_id"])
@@ -405,10 +496,6 @@ class TestAnEndedSubmissionRunAgain:
     writes ``failed -> queued`` on the JOB only); the seed's queued job stands
     for it."""
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="М-44 з1 № 4: подача в кінцевому статусі проходить платні стадії",
-    )
     @pytest.mark.parametrize("ended_as", _ENDED)
     async def test_no_paid_stage_runs(
         self,
@@ -425,10 +512,6 @@ class TestAnEndedSubmissionRunAgain:
 
         assert router.calls == []
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="М-44 з1 № 4: подача в кінцевому статусі закінчується ValueError",
-    )
     @pytest.mark.parametrize("ended_as", _ENDED)
     async def test_the_run_does_not_end_in_a_transition_error(
         self,
@@ -450,13 +533,6 @@ class TestAnEndedSubmissionRunAgain:
 
 
 class TestTheStartupPassLeavesAnEndedSubmission:
-    @pytest.mark.xfail(
-        strict=True,
-        reason=(
-            "М-44 з1 № 7: frozen_reason переноситься в новий джоб, обхід "
-            "запускає failed-подачу знову"
-        ),
-    )
     async def test_a_continuation_that_failed_is_not_swept_again(
         self,
         session_factory: async_sessionmaker[AsyncSession],
@@ -514,10 +590,6 @@ _AFTER_THE_LAST_STAGE = ["reviewing", "completed"]
 
 
 class TestAReentryAfterTheLastStage:
-    @pytest.mark.xfail(
-        strict=True,
-        reason="М-44 з1 № 8: повторний вхід у reviewing/completed питає порт коштів",
-    )
     @pytest.mark.parametrize("entered_as", _AFTER_THE_LAST_STAGE)
     async def test_the_funds_port_is_not_asked(
         self,
@@ -543,13 +615,6 @@ class TestAReentryAfterTheLastStage:
         assert router.calls == []
         assert port.reserved == []
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason=(
-            "М-44 з1 № 8: відмова порту на повторному вході веде "
-            "completed -> awaiting_funds -> ValueError -> failed"
-        ),
-    )
     @pytest.mark.parametrize("entered_as", _AFTER_THE_LAST_STAGE)
     async def test_a_refusing_port_does_not_change_its_status(
         self,
@@ -581,13 +646,6 @@ class TestAReentryAfterTheLastStage:
 
 
 class TestThePayerChangedBetweenTheRuns:
-    @pytest.mark.xfail(
-        strict=True,
-        reason=(
-            "М-44 з1 № 9: ключ зарезервовано на іншому рахунку, "
-            "BillingConflictError -> failed (очікування уточнить Білінг)"
-        ),
-    )
     async def test_the_work_does_not_fail_on_an_uncaught_conflict(
         self,
         session_factory: async_sessionmaker[AsyncSession],
@@ -599,6 +657,7 @@ class TestThePayerChangedBetweenTheRuns:
         answers = _answers(tmp_path)
         router = _RouterDouble(session_factory, script=_exhausted_once(), once=True)
         await _first_run_requeued(session_factory, journal, router, answers)
+        await _consistent(session_factory, journal["tenant_id"])
         held = await _reservation(session_factory, journal["submission_id"])
         assert held.account_id == journal["student_account"]
 
@@ -630,6 +689,7 @@ class TestThePayerChangedBetweenTheRuns:
             config=_paid_config(),
         )
 
+        await _consistent(session_factory, journal["tenant_id"])
         submission = await _submission(session_factory, journal["submission_id"])
         job = await _job(session_factory, journal["job_id"])
         assert submission.status != "failed", job.error_message
@@ -639,10 +699,6 @@ class TestThePayerChangedBetweenTheRuns:
 
 
 class TestAContinuationTheDoorsRefuse:
-    @pytest.mark.xfail(
-        strict=True,
-        reason="М-44 з1 № 15: продовжена робота, відкинута дверима, тримає резерв",
-    )
     async def test_its_reserve_is_released(
         self,
         session_factory: async_sessionmaker[AsyncSession],
@@ -660,6 +716,7 @@ class TestAContinuationTheDoorsRefuse:
         answers = _answers(tmp_path)
         router = _RouterDouble(session_factory, script=_exhausted_once(), once=True)
         await _first_run_requeued(session_factory, journal, router, answers)
+        await _consistent(session_factory, journal["tenant_id"])
         monkeypatch.setattr(e2e, "_SOURCE", "")  # what the download reads now
 
         await _run(
@@ -672,20 +729,16 @@ class TestAContinuationTheDoorsRefuse:
             config=_paid_config(),
         )
 
+        await _consistent(session_factory, journal["tenant_id"])
         refused = await _submission(session_factory, journal["submission_id"])
         assert refused.status == "rejected"
-        held = await _reservation(session_factory, journal["submission_id"])
-        assert held.state == "released"
+        await _ended_failed(session_factory, journal["submission_id"])
 
 
 # ── No 24: the frozen stage after a round trip through JSONB ──────────
 
 
 class TestTheFrozenStageAfterJsonb:
-    @pytest.mark.xfail(
-        strict=True,
-        reason="М-44 з1 № 24: frozen_stage залежить від порядку ключів JSONB",
-    )
     async def test_a_second_hold_names_the_first_unfinished_stage_of_the_path(
         self,
         session_factory: async_sessionmaker[AsyncSession],
@@ -717,3 +770,575 @@ class TestTheFrozenStageAfterJsonb:
         second_hold = await _checkpoint(session_factory, continuation)
         assert second_hold.frozen_reason is FreezeReason.AWAITING_FUNDS
         assert second_hold.frozen_stage == "attempt_classifier"
+
+
+# ── The rules of the journal (billing, P1-P8) ─────────────────────────
+
+
+def _stopped_once(stop: LadderStop) -> dict[str, Any]:
+    """A router script: ``attempt_classifier`` ends with ``stop``."""
+    return {
+        "attempt_classifier": lambda: LadderExhaustedError(
+            "attempt_classifier", [("mistral", "m", "a limit")], stop=stop
+        )
+    }
+
+
+class TestP1OneReserveForTheSubmission:
+    async def test_however_many_runs_one_reserve_never_topped_up(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        journal: dict[str, Any],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """An ``arq.Retry``, a hold at the money ceiling continued by the
+        startup pass, a restarted worker: one reservation, reserved once, its
+        units as made -- though the estimate doubled between the runs."""
+        submission_id = journal["submission_id"]
+        config = _paid_config()
+        await _buy(session_factory, journal["student_account"], 10_000)
+        answers = _answers(tmp_path)
+
+        router = _RouterDouble(session_factory, script=_exhausted_once(), once=True)
+        await _first_run_requeued(session_factory, journal, router, answers)
+        await _reserved_once(session_factory, submission_id, RESERVE)
+        await _consistent(session_factory, journal["tenant_id"])
+
+        monkeypatch.setattr(path_runner, "review_e_usd", lambda **_: 2 * E)
+        await _run(
+            session_factory,
+            _RouterDouble(
+                session_factory, script=_stopped_once(LadderStop.MONEY_CEILING)
+            ),
+            journal["port"],
+            journal,
+            answers,
+            job_try=2,
+            config=config,
+        )
+        held = await _checkpoint(session_factory, journal["job_id"])
+        assert held.frozen_reason is FreezeReason.STAGE_MONEY_CEILING
+        await _reserved_once(session_factory, submission_id, RESERVE)
+        await _consistent(session_factory, journal["tenant_id"])
+
+        await sweep_frozen_revisions(session_factory, _queue(), config=config)
+        continuation = (await _jobs(session_factory, submission_id))[-1].id
+        assert continuation != journal["job_id"]
+        await _run(
+            session_factory,
+            _RouterDouble(session_factory),
+            journal["port"],
+            journal,
+            answers,
+            job_id=continuation,
+            config=config,
+        )
+        assert (await _submission(session_factory, submission_id)).status == (
+            "delivered"
+        )
+        await _reserved_once(session_factory, submission_id, RESERVE)
+        await _consistent(session_factory, journal["tenant_id"])
+        settled = await _moved(session_factory, submission_id)
+
+        await _orphaned(session_factory, continuation)
+        await _run(
+            session_factory,
+            _RouterDouble(session_factory),
+            journal["port"],
+            journal,
+            answers,
+            job_id=continuation,
+            config=config,
+        )
+
+        await _reserved_once(session_factory, submission_id, RESERVE)
+        await _ended_completed(session_factory, submission_id)
+        assert await _moved(session_factory, submission_id) == settled
+        await _consistent(session_factory, journal["tenant_id"])
+
+
+class TestP2TheRunsOwnReserveDoesNotHoldIt:
+    async def test_a_balance_equal_to_the_reserve_is_continued_and_charged(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        journal: dict[str, Any],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """100 units, P = 60, 2E = 100: the first run takes every unit."""
+        e_usd = Decimal("0.0555")
+        assert (charging.price_of(e_usd), charging.reserve_request(e_usd, None)) == (
+            60,
+            100,
+        )
+        monkeypatch.setattr(path_runner, "review_e_usd", lambda **_: e_usd)
+        submission_id = journal["submission_id"]
+        await _buy(session_factory, journal["student_account"], 100)
+        answers = _answers(tmp_path)
+        router = _RouterDouble(session_factory, script=_exhausted_once(), once=True)
+
+        await _first_run_requeued(session_factory, journal, router, answers)
+
+        async with session_factory() as session:
+            left = await ledger.balance(session, journal["student_account"])
+        assert (left.balance, left.reserved, left.available) == (100, 100, 0)
+        await _consistent(session_factory, journal["tenant_id"])
+
+        await _run(
+            session_factory,
+            router,
+            journal["port"],
+            journal,
+            answers,
+            job_try=2,
+            config=_paid_config(),
+        )
+
+        submission = await _submission(session_factory, submission_id)
+        assert submission.status == "delivered", submission.status
+        assert router.count("attempt_classifier") == 2
+        await _reserved_once(session_factory, submission_id, 100)
+        held = await _ended_completed(session_factory, submission_id)
+        assert held.fact_units == 9, "safety $0.004 + attempt_classifier $0.006"
+        await _consistent(session_factory, journal["tenant_id"])
+
+
+async def _course_rule(
+    session_factory: async_sessionmaker[AsyncSession], world: dict[str, Any]
+) -> tuple[uuid.UUID, uuid.UUID]:
+    """The author takes the course's reviews on: (the rule, the author's account)."""
+    submission = await _submission(session_factory, world["submission_id"])
+    async with session_factory() as session:
+        task = await session.get(AuthoredDocument, submission.authored_document_id)
+        assert task is not None
+        rule = await admin.create_payment_rule(
+            session,
+            actor="test-admin",
+            tenant_id=world["tenant_id"],
+            scope=RuleScope.COURSE,
+            action_kind=ActionKind.REVIEW,
+            course_node_id=task.course_root_id,
+        )
+        author = await get_or_create_author_account(
+            session, tenant_id=world["tenant_id"]
+        )
+        await session.commit()
+        return rule.id, author.id
+
+
+class TestP3ThePayerChangedBetweenTheRuns:
+    """X reserved; today's rule of payment names Y. Y has no units: a
+    threshold read on Y, or a reserve asked of it, would show."""
+
+    async def test_a_rule_that_began_while_it_waited_is_settled_on_the_student(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        journal: dict[str, Any],
+        tmp_path: Path,
+    ) -> None:
+        submission_id = journal["submission_id"]
+        student = journal["student_account"]
+        await _buy(session_factory, student, 10_000)
+        answers = _answers(tmp_path)
+        router = _RouterDouble(session_factory, script=_exhausted_once(), once=True)
+        await _first_run_requeued(session_factory, journal, router, answers)
+        _, author = await _course_rule(session_factory, journal)
+        accounts = await _accounts(session_factory, journal["tenant_id"])
+        await _consistent(session_factory, journal["tenant_id"])
+
+        await _run(
+            session_factory,
+            router,
+            journal["port"],
+            journal,
+            answers,
+            job_try=2,
+            config=_paid_config(),
+        )
+
+        assert (await _submission(session_factory, submission_id)).status == (
+            "delivered"
+        )
+        assert await _accounts(session_factory, journal["tenant_id"]) == accounts
+        held = await _ended_completed(session_factory, submission_id)
+        assert held.account_id == student
+        assert await _movements_of(session_factory, author) == []
+        debits = [
+            m
+            for m in await _movements_of(session_factory, student)
+            if m.kind == MovementKind.DEBIT.value
+        ]
+        assert debits
+        assert {(m.payer_source, m.rule_id) for m in debits} == {
+            (PayerSource.DEFAULT.value, None)
+        }
+        await _consistent(session_factory, journal["tenant_id"])
+
+    async def test_a_rule_that_ended_while_it_waited_is_settled_on_the_author(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        journal: dict[str, Any],
+        tmp_path: Path,
+    ) -> None:
+        submission_id = journal["submission_id"]
+        student = journal["student_account"]
+        rule, author = await _course_rule(session_factory, journal)
+        await _buy(session_factory, author, 10_000)
+        answers = _answers(tmp_path)
+        router = _RouterDouble(session_factory, script=_exhausted_once(), once=True)
+        await _first_run_requeued(session_factory, journal, router, answers)
+        async with session_factory() as session:
+            await admin.end_payment_rule(session, rule, actor="test-admin")
+            await session.commit()
+        accounts = await _accounts(session_factory, journal["tenant_id"])
+        await _consistent(session_factory, journal["tenant_id"])
+
+        await _run(
+            session_factory,
+            router,
+            journal["port"],
+            journal,
+            answers,
+            job_try=2,
+            config=_paid_config(),
+        )
+
+        assert (await _submission(session_factory, submission_id)).status == (
+            "delivered"
+        )
+        assert await _accounts(session_factory, journal["tenant_id"]) == accounts
+        held = await _ended_completed(session_factory, submission_id)
+        assert held.account_id == author
+        assert await _movements_of(session_factory, student) == []
+        debits = [
+            m
+            for m in await _movements_of(session_factory, author)
+            if m.kind == MovementKind.DEBIT.value
+        ]
+        assert debits
+        assert {(m.payer_source, m.rule_id) for m in debits} == {
+            (PayerSource.COURSE_RULE.value, rule)
+        }
+        await _consistent(session_factory, journal["tenant_id"])
+
+    async def test_a_reserve_released_on_the_former_payer_charges_nobody(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        journal: dict[str, Any],
+        tmp_path: Path,
+    ) -> None:
+        submission_id = journal["submission_id"]
+        student = journal["student_account"]
+        await _buy(session_factory, student, 10_000)
+        answers = _answers(tmp_path)
+        router = _RouterDouble(session_factory, script=_exhausted_once(), once=True)
+        await _first_run_requeued(session_factory, journal, router, answers)
+        async with session_factory() as session:
+            await release_stale_reservations(
+                session,
+                datetime.now(UTC) + timedelta(days=2),
+                older_than=timedelta(hours=24),
+            )
+            await session.commit()
+        _, author = await _course_rule(session_factory, journal)
+        accounts = await _accounts(session_factory, journal["tenant_id"])
+        await _consistent(session_factory, journal["tenant_id"])
+
+        await _run(
+            session_factory,
+            router,
+            journal["port"],
+            journal,
+            answers,
+            job_try=2,
+            config=_paid_config(),
+        )
+
+        assert (await _submission(session_factory, submission_id)).status == (
+            "delivered"
+        )
+        assert router.count("attempt_classifier") == 2, "the re-entry was let in"
+        assert await _accounts(session_factory, journal["tenant_id"]) == accounts
+        held = await _reservation(session_factory, submission_id)
+        assert (held.account_id, held.state) == (student, "released")
+        assert await _moved(session_factory, submission_id) == {
+            MovementKind.RESERVE.value: RESERVE,
+            MovementKind.RESERVE_RELEASE.value: RESERVE,
+        }, "S3: no charge"
+        assert await _movements_of(session_factory, author) == []
+        await _consistent(session_factory, journal["tenant_id"])
+
+
+class TestP4OneOfTwoEnds:
+    """COMPLETED: ``_ended_completed``, asserted by P1, P2, P3, P5 and P6.
+    FAILED: here, and in No 15."""
+
+    async def test_a_failure_releases_the_reserve_whole(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        journal: dict[str, Any],
+        tmp_path: Path,
+    ) -> None:
+        await _buy(session_factory, journal["student_account"], 10_000)
+        router = _RouterDouble(
+            session_factory,
+            script={"attempt_classifier": lambda: RuntimeError("the SDK broke")},
+        )
+
+        await _run(
+            session_factory,
+            router,
+            journal["port"],
+            journal,
+            _answers(tmp_path),
+            config=_paid_config(),
+        )
+
+        assert (
+            await _submission(session_factory, journal["submission_id"])
+        ).status == ("failed")
+        await _ended_failed(session_factory, journal["submission_id"])
+        await _consistent(session_factory, journal["tenant_id"])
+
+
+class TestP5ASettlementThatFailsKeepsTheReview:
+    async def test_the_reserve_stays_active_and_the_next_entry_settles_it(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        journal: dict[str, Any],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        submission_id = journal["submission_id"]
+        await _in_app(session_factory, submission_id)
+        await _buy(session_factory, journal["student_account"], 10_000)
+        answers = _answers(tmp_path)
+        settles = charging.finish
+        _settling_fails(monkeypatch)
+
+        with capture_logs() as logs:
+            await _run(
+                session_factory,
+                _RouterDouble(session_factory),
+                journal["port"],
+                journal,
+                answers,
+                config=_paid_config(),
+            )
+
+        assert (await _submission(session_factory, submission_id)).status == (
+            "completed"
+        )
+        held = await _reservation(session_factory, submission_id)
+        assert held.state == "active"
+        assert await _moved(session_factory, submission_id) == {
+            MovementKind.RESERVE.value: RESERVE
+        }
+        assert [e["log_level"] for e in logs if e["event"] == "path_settle_failed"] == [
+            "error"
+        ]
+        await _consistent(session_factory, journal["tenant_id"])
+
+        monkeypatch.setattr(charging, "finish", settles)
+        await _orphaned(session_factory, journal["job_id"])
+        await _run(
+            session_factory,
+            _RouterDouble(session_factory),
+            journal["port"],
+            journal,
+            answers,
+            config=_paid_config(),
+        )
+
+        assert (await _submission(session_factory, submission_id)).status == (
+            "completed"
+        )
+        await _ended_completed(session_factory, submission_id)
+        await _consistent(session_factory, journal["tenant_id"])
+
+
+class _DiesBeforeSettling(funds.LedgerFundsPort):
+    """The journal's port in a worker that dies once the review is delivered."""
+
+    async def release_remainder(
+        self, context: SubmissionContext, outcome: SubmissionOutcome
+    ) -> None:
+        if outcome is SubmissionOutcome.COMPLETED:
+            raise _WorkerDied
+        await super().release_remainder(context, outcome)
+
+
+class TestP6ADeliveredReviewIsSettled:
+    async def test_the_reentry_settles_it_and_a_second_writes_nothing(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        journal: dict[str, Any],
+        tmp_path: Path,
+    ) -> None:
+        submission_id = journal["submission_id"]
+        await _buy(session_factory, journal["student_account"], 10_000)
+        answers = _answers(tmp_path)
+        router = _RouterDouble(session_factory)
+        with pytest.raises(_WorkerDied):
+            await _run(
+                session_factory,
+                router,
+                _DiesBeforeSettling(session_factory),
+                journal,
+                answers,
+                config=_paid_config(),
+            )
+        assert (await _submission(session_factory, submission_id)).status == (
+            "delivered"
+        )
+        assert (await _reservation(session_factory, submission_id)).state == "active"
+        await _consistent(session_factory, journal["tenant_id"])
+
+        await _run(
+            session_factory,
+            router,
+            journal["port"],
+            journal,
+            answers,
+            config=_paid_config(),
+        )
+
+        assert router.calls == _STAGES, "nothing ran again"
+        await _ended_completed(session_factory, submission_id)
+        settled = await _moved(session_factory, submission_id)
+        await _consistent(session_factory, journal["tenant_id"])
+
+        await _run(
+            session_factory,
+            router,
+            journal["port"],
+            journal,
+            answers,
+            config=_paid_config(),
+        )
+
+        assert await _moved(session_factory, submission_id) == settled
+        await _consistent(session_factory, journal["tenant_id"])
+
+
+def _review_of(world: dict[str, Any], task_type: AssignmentType) -> SubmissionContext:
+    return SubmissionContext(
+        tenant_id=world["tenant_id"],
+        student_id=world["student_id"],
+        submission_id=world["submission_id"],
+        path_key=PathKey(task_type, SubmissionState.FIRST),
+        expected_usd=E,
+    )
+
+
+class TestP8WhatThisDoesNotChange:
+    """Locks of today's behaviour. The third has a twin that stays as it was:
+    ``test_billing_charging_db.py::TestStudentReview::
+    test_a_reserve_released_while_held_charges_nothing``."""
+
+    async def test_the_paths_test_mode_reserves_and_charges_nothing(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        journal: dict[str, Any],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(funds, "in_test_mode", lambda *a, **k: True)
+        await _buy(session_factory, journal["student_account"], 10_000)
+        answers = _answers(tmp_path)
+        router = _RouterDouble(session_factory, script=_exhausted_once(), once=True)
+
+        await _first_run_requeued(session_factory, journal, router, answers)
+        await _consistent(session_factory, journal["tenant_id"])
+        await _run(
+            session_factory,
+            router,
+            journal["port"],
+            journal,
+            answers,
+            job_try=2,
+            config=_paid_config(),
+        )
+
+        assert (
+            await _submission(session_factory, journal["submission_id"])
+        ).status == ("delivered")
+        assert await _movements_of(session_factory, journal["student_account"]) == []
+        assert await _moved(session_factory, journal["submission_id"]) == {}
+        await _consistent(session_factory, journal["tenant_id"])
+
+    async def test_a_test_without_a_model_is_free_while_the_balance_is_above_zero(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        journal: dict[str, Any],
+    ) -> None:
+        port = journal["port"]
+        context = _review_of(journal, AssignmentType.TEST)
+
+        empty = await port.check_and_reserve(context, 1.0)
+        await _buy(session_factory, journal["student_account"], 1)
+        first = await port.check_and_reserve(context, 1.0)
+        again = await port.check_and_reserve(context, 1.0)  # a re-entry
+        await port.release_remainder(context, SubmissionOutcome.COMPLETED)
+
+        assert [a.decision for a in (empty, first, again)] == [
+            FundsDecision.REFUSED,
+            FundsDecision.ALLOWED,
+            FundsDecision.ALLOWED,
+        ]
+        assert await _moved(session_factory, journal["submission_id"]) == {}
+        async with session_factory() as session:
+            left = await ledger.balance(session, journal["student_account"])
+        assert left.available == 1
+        await _consistent(session_factory, journal["tenant_id"])
+
+    async def test_a_reserve_released_on_the_same_payer_reads_the_threshold(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        journal: dict[str, Any],
+    ) -> None:
+        """S3 on today's payer: the threshold is read again, the released
+        reserve is handed back (no new one), the end charges nothing."""
+        port = journal["port"]
+        student = journal["student_account"]
+        context = _review_of(journal, AssignmentType.TASK)
+        await _buy(session_factory, student, BALANCE)
+        assert (await port.check_and_reserve(context, 1.0)).decision is (
+            FundsDecision.ALLOWED
+        )
+        async with session_factory() as session:
+            await release_stale_reservations(
+                session,
+                datetime.now(UTC) + timedelta(days=2),
+                older_than=timedelta(hours=24),
+            )
+            await ledger.reserve(  # another action takes what the threshold reads
+                session,
+                action_kind=ActionKind.REVIEW,
+                action_key="another-review",
+                account_id=student,
+                units=BALANCE - PRICE + 1,
+            )
+            await session.commit()
+        await _consistent(session_factory, journal["tenant_id"])
+
+        short = await port.check_and_reserve(context, 1.0)
+        async with session_factory() as session:
+            await ledger.release(
+                session, action_kind=ActionKind.REVIEW, action_key="another-review"
+            )
+            await session.commit()
+        enough = await port.check_and_reserve(context, 1.0)
+        await port.release_remainder(context, SubmissionOutcome.COMPLETED)
+
+        assert (short.decision, enough.decision) == (
+            FundsDecision.REFUSED,
+            FundsDecision.ALLOWED,
+        )
+        held = await _reservation(session_factory, journal["submission_id"])
+        assert held.state == "released"
+        await _reserved_once(session_factory, journal["submission_id"], RESERVE)
+        moved = await _moved(session_factory, journal["submission_id"])
+        assert MovementKind.DEBIT.value not in moved, "S3: no charge"
+        await _consistent(session_factory, journal["tenant_id"])

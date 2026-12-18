@@ -122,6 +122,55 @@ screen's category — ``suspicious_unicode`` (direction overrides, tag or
 control characters) or ``charset_violation``. A phrase addressed to a model
 is not refused here: it is a flag for Stage 2 (task 11)."""
 
+ORIGINAL_FILENAME_MAX_LENGTH = 500
+"""Width of ``HomeworkSubmission.original_filename`` (``String(500)``)."""
+
+_UPLOAD_STEM = "upload"
+
+
+def _homework_extension(filename: str | None) -> str:
+    """Lowercase upload extension from ``filename``, keeping ``.tar.gz`` whole.
+
+    Uses :func:`file_extension` (the same parser :func:`validate_homework_file`
+    runs) against :data:`ALLOWED_HOMEWORK_EXTENSIONS` so unaccepted suffixes
+    and unsafe characters never enter an S3 key.
+    """
+    if not filename:
+        return ""
+    if filename.lower().endswith(".tar.gz"):
+        return ".tar.gz"
+    ext = file_extension(filename)
+    if ext in ALLOWED_HOMEWORK_EXTENSIONS:
+        return ext
+    return ""
+
+
+def homework_upload_key(
+    tenant_id: uuid.UUID | str,
+    submission_id: uuid.UUID | str,
+    filename: str | None,
+) -> str:
+    """Build the S3 object key for an uploaded homework file.
+
+    Always uses ``upload<ext>`` under ``homework/<tenant_id>/<submission_id>/``
+    so client-supplied filenames (including ``#``, ``?``, ``;``, ``..``, or
+    ``snapshot.zip``) stay out of S3 keys and ``file_url``.
+    """
+    ext = _homework_extension(filename)
+    return f"homework/{tenant_id}/{submission_id}/{_UPLOAD_STEM}{ext}"
+
+
+def clamp_original_filename(filename: str | None) -> str | None:
+    """Truncate ``filename`` to 500 characters while preserving its extension."""
+    if filename is None or len(filename) <= ORIGINAL_FILENAME_MAX_LENGTH:
+        return filename
+    ext = _homework_extension(filename)
+    if ext and len(filename) > len(ext):
+        suffix = filename[-len(ext) :]
+        stem_budget = ORIGINAL_FILENAME_MAX_LENGTH - len(suffix)
+        return filename[:stem_budget] + suffix
+    return filename[:ORIGINAL_FILENAME_MAX_LENGTH]
+
 
 def _door_refusal(code: ErrorCategory, details: str) -> dict[str, str]:
     """Body shape for a refusal at the submission door.
@@ -425,8 +474,7 @@ async def create_and_dispatch_submission(
     """
     note = check_student_note(student_note)
     submission_id = uuid.uuid4()
-    filename = file.filename or "upload"
-    key = f"homework/{tenant_id}/{submission_id}/{filename}"
+    key = homework_upload_key(tenant_id, submission_id, file.filename)
     content_type = file.content_type or "application/octet-stream"
 
     stream, hasher = await _hashing_upload(file)
@@ -468,7 +516,7 @@ async def create_and_dispatch_submission(
         key=key,
         s3_url=s3_url,
         content_type=content_type,
-        original_filename=file.filename,
+        original_filename=clamp_original_filename(file.filename),
         file_hash=file_hash,
         deduplicate=not same_work_reaches_the_new_path(task_type),
         delivery_mode=delivery_mode,

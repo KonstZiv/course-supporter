@@ -18,7 +18,7 @@ from typing import Any
 import aiosmtplib
 import structlog
 
-from course_supporter.api.schemas import single_email_address
+from course_supporter.email_address import single_email_address
 from course_supporter.services.email_service import send_email
 from course_supporter.services.email_text import render_email
 

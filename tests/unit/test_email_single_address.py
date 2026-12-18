@@ -12,11 +12,8 @@ from __future__ import annotations
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
-from course_supporter.api.schemas import (
-    JoinEmail,
-    RecoveryEmailRequest,
-    single_email_address,
-)
+from course_supporter.api.schemas import JoinEmail, RecoveryEmailRequest
+from course_supporter.email_address import single_email_address
 
 #: Not one plain address: a list, a display name, a line break, a quoted
 #: local part, an address literal, a second ``@``.

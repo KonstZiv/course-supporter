@@ -51,7 +51,12 @@ from course_supporter.billing.estimates import (
     preparation_e_usd,
     processing_e_usd,
 )
-from course_supporter.billing.kinds import AccountKind, ActionKind, MovementKind
+from course_supporter.billing.kinds import (
+    AccountKind,
+    ActionKind,
+    MovementKind,
+    ReservationState,
+)
 from course_supporter.billing.quotes import NOTHING_PRICED_THRESHOLD, ceiling_threshold
 from course_supporter.cost_estimate.shadow import (
     preparation_key,
@@ -120,6 +125,55 @@ async def _task_of_submission(
     ).scalar_one_or_none()
 
 
+async def _let_through_before(
+    session: AsyncSession,
+    context: SubmissionContext,
+    task: AuthoredDocument | None,
+) -> bool:
+    """Did an earlier run of this review start on a reserve that settles it?
+
+    Every run of one submission has one key (:func:`review_key`), so a re-entry
+    of the path — ``arq.Retry``, a continuation after a hold, a restarted
+    worker — finds the reserve of its first run. Yes, and the re-entry starts
+    with no threshold and no new reserve, on the account that reserved:
+
+    * an ACTIVE reserve, on any account (M-47, P2, P3a): the threshold read
+      ``available``, from which this very reserve is already taken, and held
+      the run for its own units; a payer that changed since (a payment rule
+      began or ended) would meet the key on another account in the journal.
+      The end settles it on that account (:func:`.charging.finish`).
+    * a RELEASED reserve on an account that is not today's payer (P3b): the
+      review is charged nothing (operator 2026-11-15, S3), and today's payer
+      is not asked for a reserve the key cannot take.
+
+    A RELEASED reserve on today's payer goes on as before (P8): the threshold
+    is read, and the journal hands back the released reserve. Reads only: no
+    account is created, nothing is locked.
+    """
+    held = await charging.reservation_of(
+        session, ActionKind.REVIEW, review_key(context.submission_id)
+    )
+    if held is None or held.state == ReservationState.SETTLED.value:
+        return False
+    if held.state == ReservationState.RELEASED.value:
+        today = await charging.find_payer_of(
+            session,
+            action_kind=ActionKind.REVIEW,
+            tenant_id=context.tenant_id,
+            course_node_id=task.course_root_id if task is not None else None,
+            student_id=context.student_id,
+        )
+        if today.account_id == held.account_id:
+            return False
+    logger.info(
+        "billing_review_reentry_on_its_reserve",
+        submission_id=str(context.submission_id),
+        state=held.state,
+        units=held.units,
+    )
+    return True
+
+
 # ── The funds port on the journal ─────────────────────────────────────
 
 
@@ -137,7 +191,9 @@ class LedgerFundsPort:
     estimate fell to the ceiling (``expected_usd`` is ``None``) needs the
     task's typical price to start, else ``available > 0``
     (:func:`.quotes.ceiling_threshold`), and reserves ``min(N, available)``,
-    N the ceiling in units. A failure releases everything.
+    N the ceiling in units. A failure releases everything. A re-entry of a
+    review that started on a reserve is let through on it, with no threshold
+    and no new reserve (:func:`_let_through_before`).
     The numbers of every answer are also kept on the funds-port row of the
     call register, as by the first implementation. A payer charging does not
     apply to (:func:`.charging.charged_payer_of`) is answered as by
@@ -180,6 +236,8 @@ class LedgerFundsPort:
         e_usd = ceiling if context.expected_usd is None else context.expected_usd
         async with self._session_factory() as session:
             task = await _task_of_submission(session, context.submission_id)
+            if await _let_through_before(session, context, task):
+                return FundsAnswer.allowed()
             payer = await charging.charged_payer_of(
                 session,
                 action_kind=ActionKind.REVIEW,

@@ -38,8 +38,14 @@ Failure:
     for a webhook caller, and the exception on to the seam, which fails the job.
     ``arq.Retry`` is not a failure but a re-queue, and passes through untouched.
     A review already complete or delivered is not failed, and its reserve is
-    not released: a settlement that raised is logged, and only a later entry
-    of the run settles it — none is made for it (M-47, P5, P6).
+    not released (M-47, P5). A settlement that raised re-queues the run
+    (``arq.Retry``, at least :data:`_SETTLE_RETRY_DEFER_S` later, at most
+    :data:`_SETTLE_RETRIES` times and never on the queue's last attempt): the
+    re-entry finds the review ``completed`` or ``delivered``, calls no model,
+    delivers what is stored and settles (P6). Once the retries are spent the
+    review stays as it is, the reserve active, and an ERROR names the
+    submission and its action key; the stale-reserve release then ends the
+    reserve, and the review is charged nothing, as under S3.
 """
 
 from __future__ import annotations
@@ -54,6 +60,7 @@ from pydantic import ValidationError
 
 from course_supporter.billing.estimates import review_e_usd
 from course_supporter.cost_estimate.hooks import shadow_review
+from course_supporter.cost_estimate.shadow import review_key
 from course_supporter.funds_port import (
     SubmissionContext,
     SubmissionOutcome,
@@ -104,6 +111,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
 
+    from arq import Retry
     from arq.connections import ArqRedis
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -177,6 +185,13 @@ The road of such a submission has ended, and nothing re-opens it
 pay for stages and then fail on a status edge that does not exist (M-47,
 finding 4). ``delivered`` has a re-entry of its own (:func:`_run_path`).
 """
+
+#: How many times a review's failed settlement re-queues its run (M-47, P5,
+#: Billing's answer of 18.12), counted apart from the stages' own retries.
+_SETTLE_RETRIES = 3
+
+#: The least pause before a settlement is asked again, in seconds.
+_SETTLE_RETRY_DEFER_S = 60
 
 
 def _nothing_is_switched(config: PathConfig) -> bool:
@@ -321,26 +336,102 @@ async def _release_after_failure(port: FundsPort, context: SubmissionContext) ->
         )
 
 
-async def _settle_completed(port: FundsPort, context: SubmissionContext) -> None:
-    """Tell the port the review is complete; whatever it raises is logged only.
+async def _settle_completed(port: FundsPort, context: SubmissionContext) -> bool:
+    """Tell the port the review is complete; ``False`` when it raised.
 
     The review stands either way (M-47, P5): a settlement that fails leaves
     the reserve active — it is not released, which would charge nothing for
-    a review the student has. Only a later entry of the run settles it (a
-    ``completed`` re-entry delivers and settles, a ``delivered`` one only
-    settles), and nothing here makes one: the run returns, and its job
-    ends. Without one — the usual case — the stale-reserve release of
-    ``billing_stale_reserves`` ends the reserve, and the review is charged
-    nothing, as under S3.
+    a review the student has. What raised is logged here; whether the run is
+    re-queued to settle again is :func:`_settle_or_retry`'s.
     """
     try:
         await port.release_remainder(context, SubmissionOutcome.COMPLETED)
     except Exception:
-        logger.error(
+        logger.warning(
             "path_settle_failed",
             submission_id=str(context.submission_id),
             exc_info=True,
         )
+        return False
+    return True
+
+
+async def _settle_or_retry(
+    session: AsyncSession,
+    port: FundsPort,
+    context: SubmissionContext,
+    *,
+    job_id: uuid.UUID,
+    checkpoint: PathCheckpoint | None,
+    retried: int,
+    job_try: int,
+) -> Retry | None:
+    """Settle a review given; the re-queue to raise when that failed, or ``None``.
+
+    M-47, P5 (Billing's answer of 18.12). A settlement that raised is asked
+    again by the run itself: the re-queue goes back to the caller, which
+    raises it once the rest of its finish is done. ``retried`` is how many
+    times the settlement has re-queued the run so far; it is kept in the
+    checkpoint's ``retries`` — after the review is complete no stage runs
+    again, and the stages' count has no further use. No more than
+    :data:`_SETTLE_RETRIES` of them, none on the queue's last attempt
+    (``worker_max_tries``: the seam fails the job on a re-queue there), each
+    at least :data:`_SETTLE_RETRY_DEFER_S` seconds later.
+
+    Once they are spent, the review stays as it is, the reserve active, and
+    an ERROR names the submission and its action key; nothing is raised. The
+    stale-reserve release (``billing_stale_reserves``) ends the reserve, and
+    the review is charged nothing, as under S3.
+    """
+    from arq import Retry
+
+    from course_supporter.config import get_settings
+
+    if await _settle_completed(port, context):
+        return None
+    settings = get_settings()
+    if retried < _SETTLE_RETRIES and job_try < settings.worker_max_tries:
+        if checkpoint is not None:
+            await save_checkpoint(
+                session,
+                job_id,
+                checkpoint.model_copy(update={"retries": retried + 1}),
+                current_stage=None,
+            )
+        logger.warning(
+            "path_settle_retrying",
+            submission_id=str(context.submission_id),
+            retries=retried + 1,
+            limit=_SETTLE_RETRIES,
+        )
+        return Retry(
+            defer=max(_SETTLE_RETRY_DEFER_S, settings.submission_path_retry_defer_s)
+        )
+    logger.error(
+        "path_settle_given_up",
+        submission_id=str(context.submission_id),
+        action_key=review_key(context.submission_id),
+        retries=retried,
+        job_try=job_try,
+    )
+    return None
+
+
+def _settle_retries(
+    entered_as: str, checkpoint: PathCheckpoint | None, job_try: int
+) -> int:
+    """How many times the settlement of this review has re-queued its run.
+
+    None in the run that completes the review. A re-entry of a review given
+    reads the count from the checkpoint (:func:`_settle_or_retry`); one with
+    no checkpoint counts every earlier attempt of the job as one — never
+    more re-queues than :data:`_SETTLE_RETRIES`.
+    """
+    if entered_as not in _REVIEW_GIVEN:
+        return 0
+    if checkpoint is None:
+        return job_try - 1
+    return checkpoint.retries
 
 
 def _choice_from(checkpoint: PathCheckpoint, config: PathConfig) -> PathChoice | None:
@@ -405,6 +496,7 @@ async def _run_path(
         msg = f"HomeworkSubmission {submission_id} not found"
         raise ValueError(msg)
     student, tenant = await _student_and_tenant(session, submission)
+    job_try = int(ctx.get("job_try", 1))
     # What the port hears at the end; ``expected_usd`` is for its start alone.
     ending = SubmissionContext(
         tenant_id=submission.tenant_id,
@@ -418,7 +510,17 @@ async def _run_path(
         # to run or to deliver; the settlement may be (M-47, P6) — a repeated
         # one writes nothing.
         log.info("path_already_delivered")
-        await _settle_completed(port, ending)
+        again = await _settle_or_retry(
+            session,
+            port,
+            ending,
+            job_id=job_id,
+            checkpoint=resumed,
+            retried=_settle_retries(submission.status, resumed, job_try),
+            job_try=job_try,
+        )
+        if again is not None:
+            raise again
         return
     if submission.status in _ENDED_WITHOUT_A_REVIEW:
         log.info("path_already_ended", status=submission.status)
@@ -451,15 +553,19 @@ async def _run_path(
         # anything is paid for; never a refusal of the work. On every run: only
         # a reply not judged yet is judged, and a type that takes no replies
         # reads nothing at all.
-        screened = await screen_replies(
-            session,
-            submission=submission,
-            task_type=choice.key.task_type,
-            router=router,
-            config=config,
-        )
-        if screened.judged:
-            await session.commit()
+        # Not on a re-entry of a complete review (M-47, P5): it only delivers
+        # and settles, and asks no model — a reply written under the review
+        # since is the next submission's to judge.
+        if entered_as != HomeworkStatus.COMPLETED.value:
+            screened = await screen_replies(
+                session,
+                submission=submission,
+                task_type=choice.key.task_type,
+                router=router,
+                config=config,
+            )
+            if screened.judged:
+                await session.commit()
         # ── The same work again (task 13, K3): its review, nothing paid ──
         # Before the estimate, the funds port and every stage: a repeated
         # review calls no model and costs nothing. Asked only on a run with no
@@ -589,7 +695,14 @@ async def _run_path(
             )
             if not outcome.carry_on:
                 await _end_path_early(session, hw_repo, submission_id, outcome, log=log)
-                await _settle_completed(port, context)
+                # No re-queue here: a re-entry of a refused or mismatched
+                # submission ends at its door and settles nothing (finding 4).
+                if not await _settle_completed(port, context):
+                    log.error(
+                        "path_settle_given_up",
+                        action_key=review_key(submission_id),
+                        retries=0,
+                    )
                 return
 
         # ── The result, then the finish ──
@@ -632,9 +745,19 @@ async def _run_path(
             completed=entered_as == HomeworkStatus.COMPLETED.value,
             log=log,
         )
-        await _settle_completed(port, context)
+        again = await _settle_or_retry(
+            session,
+            port,
+            context,
+            job_id=job_id,
+            checkpoint=checkpoint,
+            retried=_settle_retries(entered_as, checkpoint, job_try),
+            job_try=job_try,
+        )
         if builder is not None:
             await _after_delivery(builder, build_context, log=log)
+        if again is not None:
+            raise again
     finally:
         if file_path is not None and file_path.exists():
             file_path.unlink()

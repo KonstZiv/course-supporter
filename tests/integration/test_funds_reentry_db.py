@@ -35,7 +35,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from arq import Retry
@@ -1270,16 +1270,21 @@ class TestP5ASettlementThatFailsIsAskedAgain:
         assert paid > 0
 
         monkeypatch.setattr(charging, "finish", settles)
-        await _run(
-            session_factory,
-            router,
-            journal["port"],
-            journal,
-            answers,
-            job_try=2,
-            config=_paid_config(),
-        )
+        # The re-entry opens no door: no file, no reading, nothing to fail on
+        # before the settlement.
+        doors = AsyncMock(side_effect=AssertionError("the doors were opened"))
+        with patch.object(path_runner, "_open_the_doors", doors):
+            await _run(
+                session_factory,
+                router,
+                journal["port"],
+                journal,
+                answers,
+                job_try=2,
+                config=_paid_config(),
+            )
 
+        assert doors.await_count == 0
         assert router.calls == _STAGES, "no stage ran again"
         assert await _paid_calls(session_factory, submission_id) == paid
         assert (await _submission(session_factory, submission_id)).status == (
@@ -1374,6 +1379,50 @@ class TestP5ASettlementThatFailsIsAskedAgain:
         assert given_up["action_key"] == str(submission_id)
         assert given_up["retries"] == requeues
         await _consistent(session_factory, journal["tenant_id"])
+
+
+async def test_a_count_that_cannot_be_saved_still_requeues() -> None:
+    """P5: the outage that failed the settlement may fail the checkpoint's
+    write too -- the re-queue stands, the count is only logged as lost."""
+
+    class _Refusing:
+        async def release_remainder(self, *_args: Any, **_kwargs: Any) -> None:
+            raise RuntimeError("the journal did not answer")
+
+    session = AsyncMock()
+    checkpoint = PathCheckpoint.started(
+        PathKey(AssignmentType.TASK, SubmissionState.FIRST), list(_STAGES)
+    )
+    with (
+        patch.object(
+            path_runner,
+            "save_checkpoint",
+            AsyncMock(side_effect=RuntimeError("the database went away")),
+        ),
+        capture_logs() as logs,
+    ):
+        again = await path_runner._settle_or_retry(
+            session,
+            _Refusing(),  # type: ignore[arg-type]
+            SubmissionContext(
+                tenant_id=uuid.uuid4(),
+                student_id=uuid.uuid4(),
+                submission_id=uuid.uuid4(),
+                path_key=PathKey(AssignmentType.TASK, SubmissionState.FIRST),
+            ),
+            job_id=uuid.uuid4(),
+            checkpoint=checkpoint,
+            retried=0,
+            job_try=1,
+        )
+
+    assert isinstance(again, Retry)
+    session.rollback.assert_awaited_once()
+    assert [e["event"] for e in logs if e["log_level"] == "warning"] == [
+        "path_settle_failed",
+        "path_settle_count_not_saved",
+        "path_settle_retrying",
+    ]
 
 
 class _DiesBeforeSettling(funds.LedgerFundsPort):

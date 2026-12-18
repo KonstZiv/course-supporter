@@ -687,7 +687,7 @@ class TestTheStageKeepsItsAnswers:
         current: HomeworkSubmission,
         doc: AuthoredDocument,
     ) -> None:
-        """The answers, the marks and the explanation share the body's
+        """The answers and the explanation share the body's
         transaction: when the stage fails, none of them stays."""
         await _with_verdicts(db_session, current, doc)
         await db_session.flush()
@@ -697,7 +697,7 @@ class TestTheStageKeepsItsAnswers:
         real = build_remark_comment_repository(db_session)
 
         class _FailingAfterTheFirst:
-            """The store, failing after it wrote the first answer and its mark."""
+            """The store, failing after it wrote the first answer."""
 
             def __getattr__(self, name: str) -> Any:
                 return getattr(real, name)

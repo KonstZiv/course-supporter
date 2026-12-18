@@ -96,6 +96,9 @@ from course_supporter.models.source import AssignmentType
 from course_supporter.models.stored_read import problems_without_values
 from course_supporter.storage.homework_repository import HomeworkRepository
 from course_supporter.storage.orm import HomeworkStatus
+from course_supporter.storage.remark_comment_repository import (
+    SqlRemarkCommentRepository,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -618,6 +621,7 @@ async def _run_path(
             await _record_evaluator_version(
                 hw_repo, submission_id, choice, config, log=log
             )
+            await _mark_replies_answered(session, submission)
             await session.commit()
         await _finish(
             session,
@@ -650,8 +654,10 @@ async def _repeat_unchanged(
     """Give unchanged work its earlier review, and finish; ``False`` otherwise.
 
     :func:`~course_supporter.homework.attempt_dedup.repeat_unchanged_review`
-    flushes the copy and the receipt; ``reviewing`` is committed with them,
-    then the revision finishes exactly as a reviewed one does (:func:`_finish`).
+    flushes the copy, its answers to the replies and the receipt;
+    ``reviewing`` and the replies' marks (:func:`_mark_replies_answered`) are
+    committed with them, then the revision finishes exactly as a reviewed
+    one does (:func:`_finish`).
     A run re-entered after that commit starts the finish where the first run
     stopped, as the body's own finish does (:data:`_RESULT_UNDER_WAY`). No
     stage runs, the funds port is not asked, and the builder's follow-up does
@@ -662,6 +668,7 @@ async def _repeat_unchanged(
         return False
     if entered_as not in _RESULT_UNDER_WAY:
         await hw_repo.update_status(submission.id, "reviewing")
+    await _mark_replies_answered(session, submission)
     await session.commit()
     await _finish(
         session,
@@ -674,6 +681,22 @@ async def _repeat_unchanged(
     )
     log.info("path_repeated_unchanged_review", dedup_of=repeated)
     return True
+
+
+async def _mark_replies_answered(
+    session: AsyncSession, submission: HomeworkSubmission
+) -> None:
+    """Mark the replies this review answered, in the commit of its result.
+
+    The stages keep their answers to the student's replies with the
+    checkpoint, and so before the result; the mark that a reply is answered
+    waits for the result, flushed here and committed with it (M-47,
+    finding 13). A run that fails between the two leaves the replies pending,
+    and the next review answers them; a review run again keeps its marks.
+    """
+    await SqlRemarkCommentRepository(session).mark_answered_by(
+        tenant_id=submission.tenant_id, submission_id=submission.id
+    )
 
 
 async def _record_evaluator_version(

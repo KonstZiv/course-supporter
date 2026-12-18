@@ -25,7 +25,10 @@ Interface:
 
 What "the replies to answer" are:
     The student's replies that no review has answered yet
-    (``answered_in_submission_id`` empty) to the remarks of ANY of their
+    (``answered_in_submission_id`` empty; a review marks the replies it
+    answered only with its result, so the answers of a review that failed
+    before its result leave a reply to answer — M-47, finding 13) to the
+    remarks of ANY of their
     attempts at the task read against the version of the task in force now
     — every live submission of theirs on the task that got a review, the
     attempt ledger's own notion
@@ -149,9 +152,10 @@ class RemarkCommentRepository(Protocol):
     ) -> None:
         """Keep the Mentor's answers given in the review of ``submission_id``.
 
-        Each under its reply, which is marked answered by that submission;
-        once per reply and review — an answer given again is rewritten in
-        place (task 12a, K4).
+        Each under its reply; once per reply and review — an answer given
+        again is rewritten in place (task 12a, K4). The reply is not marked
+        answered here: the body of the path marks it in the commit that
+        stores the review's result (M-47, finding 13).
         """
         ...
 

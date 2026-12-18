@@ -19,12 +19,15 @@ Interface:
     :class:`MentorAnswer` — the Mentor's answer to one reply, as a review
     hands it in; :class:`AnsweredReply` — a reply and the answer a review
     gave it (task 12a, K4).
-    :class:`SqlRemarkCommentRepository` — eight methods: ``lock_replies``,
+    :class:`SqlRemarkCommentRepository` — nine methods: ``lock_replies``,
     ``count_student_replies``, ``add_student_reply``, ``thread``,
-    ``unanswered_student_replies``, ``mark_screened``, and K4's
-    ``answer_replies`` and ``answers_in_review``. It is the store behind the
-    port ``homework.remark_comments.RemarkCommentRepository``, chosen by
-    ``homework.remark_comments.build_remark_comment_repository``.
+    ``unanswered_student_replies``, ``mark_screened``, K4's
+    ``answer_replies`` and ``answers_in_review``, and ``mark_answered_by``.
+    The first eight are the store behind the port
+    ``homework.remark_comments.RemarkCommentRepository``, chosen by
+    ``homework.remark_comments.build_remark_comment_repository``;
+    ``mark_answered_by`` is the body of the path's own, called on the store
+    itself in the commit that keeps the review (M-47, finding 13).
 
     Writes ``flush`` and never commit: the caller owns the transaction (the
     route commits a reply, the body of the path commits the screen's marks).
@@ -36,7 +39,11 @@ Interface:
     holds the string the column holds and does not import the security layer.
     The Mentor's answers (K4) are written by ``answer_replies`` — under each
     reply, in the review that answers it — and read back, with their replies,
-    by ``answers_in_review``.
+    by ``answers_in_review``. A reply is marked answered
+    (``answered_in_submission_id``) only by ``mark_answered_by``, in the
+    transaction that stores the review with those answers: a review that
+    fails after its answers were kept and before its result leaves the reply
+    unanswered, and the next review answers it (M-47, finding 13).
 """
 
 from __future__ import annotations
@@ -342,15 +349,16 @@ class SqlRemarkCommentRepository:
         Each answer is a comment of the Mentor (``kind = answer``) under its
         reply (``parent_id``), on the reply's item and in the reply's branch —
         its student, task and version — attached to ``submission_id``, the
-        review that gives it; the reply is marked answered by that submission
-        (``answered_in_submission_id``).
+        review that gives it. The reply is NOT marked answered here: the mark
+        waits for the review's result (:meth:`mark_answered_by`, M-47,
+        finding 13), so a run that fails between the two leaves it pending.
 
         Once per reply and review: an answer ``submission_id`` already gave a
         reply is rewritten in place, so the stage run again in one
         transaction leaves one answer, never two — and nothing is deleted, so
         no comment written under an answer goes with it. Flushes, never
-        commits: the answers and the marks are committed with what the caller
-        commits next, or rolled back with it, all together.
+        commits: the answers are committed with what the caller commits next,
+        or rolled back with it, all together.
 
         Raises:
             ValueError: an answer names no student's reply of this tenant, or
@@ -412,7 +420,39 @@ class SqlRemarkCommentRepository:
                         body=answer.body,
                     )
                 )
-            reply.answered_in_submission_id = submission_id
+        await self._session.flush()
+
+    async def mark_answered_by(
+        self, *, tenant_id: uuid.UUID, submission_id: uuid.UUID
+    ) -> None:
+        """Mark answered by ``submission_id`` each reply its review answered.
+
+        The student's replies under an answer (``kind = answer``) that the
+        Mentor gave in the review of ``submission_id``, not yet marked by any
+        review. Called by the body of the path in the transaction that stores
+        the review with those answers — never earlier (M-47, finding 13). A
+        reply another review has marked keeps its mark; called again, it
+        changes nothing. Flushes, never commits; the objects of the session
+        read the new marks.
+        """
+        answered = select(RemarkComment.parent_id).where(
+            RemarkComment.tenant_id == tenant_id,
+            RemarkComment.submission_id == submission_id,
+            RemarkComment.author == _MENTOR,
+            RemarkComment.kind == CommentKind.ANSWER.value,
+            RemarkComment.parent_id.is_not(None),
+        )
+        await self._session.execute(
+            update(RemarkComment)
+            .where(
+                RemarkComment.tenant_id == tenant_id,
+                RemarkComment.author == _STUDENT,
+                RemarkComment.id.in_(answered),
+                RemarkComment.answered_in_submission_id.is_(None),
+            )
+            .values(answered_in_submission_id=submission_id)
+            .execution_options(synchronize_session="fetch")
+        )
         await self._session.flush()
 
     async def answers_in_review(

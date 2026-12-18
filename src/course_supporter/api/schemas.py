@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import unicodedata
 import uuid
 from collections.abc import Iterable
 from datetime import date, datetime
@@ -1786,11 +1787,14 @@ class AuthorInterfaceLanguageResponse(BaseModel):
 class RecoveryEmailRequest(BaseModel):
     """Request body for POST /portal/recovery-email (set/change; protected).
 
-    The email is validated only minimally — a single ``@`` with a non-empty
-    local part and domain (RP6): deliverability is proven by the confirm flow
+    The email is validated only minimally — exactly one address: a single
+    ``@`` with a non-empty local part and domain, and none of the characters
+    that would make it a list, a display name or a header injection
+    (:func:`single_email_address`). Deliverability is proven by the confirm flow
     (the mail must arrive and its token be redeemed), not a strict RFC
-    validator, so no ``email-validator`` dependency is pulled in. ``max_length``
-    mirrors the ``String(320)`` column so an overflow is a 422, not a DB error.
+    validator, so no ``email-validator`` dependency is pulled in. The case is
+    kept as typed. ``max_length`` mirrors the ``String(320)`` column so an
+    overflow is a 422, not a DB error.
     """
 
     email: str = Field(
@@ -1802,11 +1806,7 @@ class RecoveryEmailRequest(BaseModel):
     @field_validator("email")
     @classmethod
     def _validate_email_shape(cls, v: str) -> str:
-        local, sep, domain = v.strip().partition("@")
-        if not sep or not local or not domain:
-            msg = "email must contain a local part and a domain (e.g. name@example.com)"
-            raise ValueError(msg)
-        return v.strip()
+        return single_email_address(v)
 
 
 class RecoveryEmailResponse(BaseModel):
@@ -2010,14 +2010,40 @@ class StudentEnrollmentsResponse(BaseModel):
 # --- Open courses (O-1): enrollment by a course link ---
 
 
-def _email_shape(raw: str) -> str:
-    """A single ``@`` with a local part and a domain (as the recovery email;
-    the confirm mail proves the rest); lower-cased, as stored."""
-    local, sep, domain = raw.strip().partition("@")
-    if not sep or not local or not domain:
-        msg = "email must contain a local part and a domain (e.g. name@example.com)"
+#: Characters that turn one address into a list, a display name, a quoted or
+#: bracketed form or a header — none is allowed anywhere in the address.
+_ADDRESS_FORBIDDEN = frozenset(',;<>()"\\[]:')
+
+
+def single_email_address(raw: str) -> str:
+    """Return ``raw`` stripped, if it is exactly one plain address.
+
+    The shape is one ``@`` with a non-empty local part and domain. Refused
+    anywhere in the value: whitespace of any kind, control characters (a
+    control character at an end is refused too, not stripped), the characters
+    ``, ; < > ( ) " \\ [ ] :`` and a second ``@`` — so a list of addresses, a
+    display name or an injected header never reaches ``To:``. Nothing else is
+    checked (no dot in the domain, no IDN rules): the confirm mail proves the
+    rest. The case is kept; the message never repeats the value.
+    """
+    value = raw.strip()
+    local, sep, domain = value.partition("@")
+    if (
+        not sep
+        or not local
+        or not domain
+        or "@" in domain
+        or any(unicodedata.category(c) == "Cc" for c in raw)
+        or any(c.isspace() or c in _ADDRESS_FORBIDDEN for c in value)
+    ):
+        msg = "email must be a single address (e.g. name@example.com)"
         raise ValueError(msg)
-    return raw.strip().lower()
+    return value
+
+
+def _email_shape(raw: str) -> str:
+    """One plain address (:func:`single_email_address`), lower-cased, as stored."""
+    return single_email_address(raw).lower()
 
 
 def _must_be_adult(value: bool) -> bool:

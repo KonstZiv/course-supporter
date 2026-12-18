@@ -59,7 +59,7 @@ async def arq_send_email(
     """
     log = logger.bind(message_id=message_id)
     try:
-        single_email_address(to)
+        to = single_email_address(to)
     except ValueError:
         log.warning("email_send.bad_recipient")
         return {"sent": False, "error": "bad_recipient"}

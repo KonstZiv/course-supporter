@@ -948,3 +948,71 @@ class TestSubmitHomeworkOpenAPI:
         body_model = form["$ref"].split("/")[-1]
         props = schema["components"]["schemas"][body_model]["properties"]
         assert "student_note" in props
+
+
+class TestSafeUploadKeyAndFilename:
+    """HTTP submit writes ``upload.<ext>`` to S3 and bounds ``original_filename``."""
+
+    @pytest.mark.parametrize(
+        ("filename", "expected_leaf", "expected_original"),
+        [
+            ("ДЗ #3.zip", "upload.zip", "ДЗ #3.zip"),
+            ("a" * 597 + ".py", "upload.py", "a" * 497 + ".py"),
+        ],
+    )
+    async def test_submit_uses_safe_key_and_clamped_original_filename(
+        self,
+        client: AsyncClient,
+        course_node_id: uuid.UUID,
+        node_id: uuid.UUID,
+        mock_s3: AsyncMock,
+        filename: str,
+        expected_leaf: str,
+        expected_original: str,
+    ) -> None:
+        student = _mock_student()
+        created = _mock_submission(student_id=student.id)
+
+        def get_node_by_id(requested_id: uuid.UUID) -> MagicMock | None:
+            if requested_id == course_node_id:
+                return _mock_node(node_id=course_node_id)
+            if requested_id == node_id:
+                return _mock_node(node_id=node_id, parent_id=course_node_id)
+            return None
+
+        with (
+            patch.object(CourseNodeRepository, "get_by_id", side_effect=get_node_by_id),
+            patch.object(
+                AuthoredDocumentRepository,
+                "get_by_id",
+                return_value=_mock_task_doc(course_root_id=course_node_id),
+            ),
+            patch.object(
+                DocumentSummaryRepository,
+                "get_by_authored_document_id",
+                return_value=_mock_summary(status="ready"),
+            ),
+            patch.object(
+                StudentRepository,
+                "get_or_create",
+                return_value=(student, True),
+            ),
+            patch.object(HomeworkRepository, "find_duplicate", return_value=None),
+            patch.object(
+                HomeworkRepository, "create", return_value=created
+            ) as mock_create,
+            patch.object(HomeworkRepository, "set_job_id", return_value=None),
+            patch(CREATE_JOB_FUNC, new_callable=AsyncMock, return_value=_mock_job()),
+            patch(DISPATCH_FUNC, new_callable=AsyncMock, return_value=None),
+        ):
+            resp = await client.post(
+                "/api/v1/homework/submit",
+                data=_submit_form(course_node_id=course_node_id, node_id=node_id),
+                files={"file": (filename, io.BytesIO(b"print(1)"), "text/x-python")},
+            )
+
+        assert resp.status_code == 202, resp.text
+        upload_key = mock_s3.upload_smart.call_args.kwargs["key"]
+        assert upload_key.startswith(f"homework/{STUB_TENANT.tenant_id}/")
+        assert upload_key.endswith(f"/{expected_leaf}")
+        assert mock_create.call_args.kwargs["original_filename"] == expected_original

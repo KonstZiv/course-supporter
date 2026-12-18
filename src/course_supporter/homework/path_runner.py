@@ -151,15 +151,15 @@ Both lead only to ``received`` or ``failed``, so every other status a run
 writes — the hold again included — is reachable only once the hold is gone.
 """
 
-_RESULT_UNDER_WAY: frozenset[str] = frozenset(
-    {HomeworkStatus.REVIEWING.value, HomeworkStatus.COMPLETED.value}
-)
+_RESULT_UNDER_WAY: frozenset[str] = frozenset({HomeworkStatus.REVIEWING.value})
 """Statuses a run can only be re-entered in after its last stage.
 
-The worker died while the result was being built (``reviewing``) or delivered
-(``completed``), and an orphaned job is run again from its checkpoint. Neither
-may be entered a second time, so the finish starts from where the first run
-stopped (task 09b, ``PRE-FLIGHT.md`` 9.11 (2), decided 2026-10-02).
+The worker died while the result was being built (``reviewing``), and an
+orphaned job is run again from its checkpoint. It may not be entered a second
+time, so the finish starts from where the first run stopped (task 09b,
+``PRE-FLIGHT.md`` 9.11 (2), decided 2026-10-02). A review already complete
+(``completed``, ``delivered``) never reaches the doors: the entry of
+:func:`_run_path` delivers and settles it (M-47, P5, P6).
 
 The funds port is not asked again on such a re-entry: the run was let through
 and paid for its stages before, and a refusal now could only hold a finished
@@ -392,12 +392,23 @@ async def _settle_or_retry(
     settings = get_settings()
     if retried < _SETTLE_RETRIES and job_try < settings.worker_max_tries:
         if checkpoint is not None:
-            await save_checkpoint(
-                session,
-                job_id,
-                checkpoint.model_copy(update={"retries": retried + 1}),
-                current_stage=None,
-            )
+            try:
+                await save_checkpoint(
+                    session,
+                    job_id,
+                    checkpoint.model_copy(update={"retries": retried + 1}),
+                    current_stage=None,
+                )
+            except Exception:
+                # Often the same outage that failed the settlement. The
+                # re-queue stands: it, not the count, is what settles the
+                # review; ``job_try`` still bounds it.
+                await session.rollback()
+                logger.warning(
+                    "path_settle_count_not_saved",
+                    submission_id=str(context.submission_id),
+                    exc_info=True,
+                )
         logger.warning(
             "path_settle_retrying",
             submission_id=str(context.submission_id),
@@ -422,10 +433,12 @@ def _settle_retries(
 ) -> int:
     """How many times the settlement of this review has re-queued its run.
 
-    None in the run that completes the review. A re-entry of a review given
-    reads the count from the checkpoint (:func:`_settle_or_retry`); one with
-    no checkpoint counts every earlier attempt of the job as one — never
-    more re-queues than :data:`_SETTLE_RETRIES`.
+    Zero in the run that completes the review. A re-entry of a review given
+    reads the count from the checkpoint: the commit of the review sets it
+    to zero, and each re-queue of :func:`_settle_or_retry` adds one. A review
+    with no checkpoint, or none of its result (a type without a builder),
+    counts every earlier attempt of the job as one, or keeps its stages'
+    count — fewer re-queues, never more than :data:`_SETTLE_RETRIES`.
     """
     if entered_as not in _REVIEW_GIVEN:
         return 0
@@ -504,12 +517,27 @@ async def _run_path(
         submission_id=submission.id,
         path_key=choice.key,
     )
-    if submission.status == HomeworkStatus.DELIVERED.value:
-        # Re-entered after the review reached the caller: the worker died
-        # between the delivery and the seam's end of the job. Nothing is left
-        # to run or to deliver; the settlement may be (M-47, P6) — a repeated
-        # one writes nothing.
-        log.info("path_already_delivered")
+    if submission.status in _REVIEW_GIVEN:
+        # Re-entered after the review was complete: the worker died before
+        # the seam's end of the job, or the settlement re-queued the run
+        # (M-47, P5). Nothing is left to run — no door, no model, no file:
+        # a ``completed`` review is delivered from what is stored, a
+        # ``delivered`` one not again, and either is settled (P6) — a
+        # repeated settlement writes nothing. The builder's follow-up is not
+        # run again: the run that completed the review ran it.
+        if submission.status == HomeworkStatus.COMPLETED.value:
+            log.info("path_already_completed")
+            await _finish(
+                session,
+                hw_repo,
+                submission=submission,
+                student=student,
+                tenant=tenant,
+                completed=True,
+                log=log,
+            )
+        else:
+            log.info("path_already_delivered")
         again = await _settle_or_retry(
             session,
             port,
@@ -550,22 +578,19 @@ async def _run_path(
         await session.commit()
         # ── The student's replies to the last review (task 12a, K3) ──
         # Judged before the rule of the same work reads them and before
-        # anything is paid for; never a refusal of the work. On every run: only
-        # a reply not judged yet is judged, and a type that takes no replies
+        # anything is paid for; never a refusal of the work. On every run up
+        # to the result (a review already complete never comes here): only a
+        # reply not judged yet is judged, and a type that takes no replies
         # reads nothing at all.
-        # Not on a re-entry of a complete review (M-47, P5): it only delivers
-        # and settles, and asks no model — a reply written under the review
-        # since is the next submission's to judge.
-        if entered_as != HomeworkStatus.COMPLETED.value:
-            screened = await screen_replies(
-                session,
-                submission=submission,
-                task_type=choice.key.task_type,
-                router=router,
-                config=config,
-            )
-            if screened.judged:
-                await session.commit()
+        screened = await screen_replies(
+            session,
+            submission=submission,
+            task_type=choice.key.task_type,
+            router=router,
+            config=config,
+        )
+        if screened.judged:
+            await session.commit()
         # ── The same work again (task 13, K3): its review, nothing paid ──
         # Before the estimate, the funds port and every stage: a repeated
         # review calls no model and costs nothing. Asked only on a run with no
@@ -708,8 +733,7 @@ async def _run_path(
         # ── The result, then the finish ──
         # A run re-entered after its last stage starts the finish where the
         # first run stopped: from ``reviewing`` it builds the result again (no
-        # model is asked — the stages are behind it), from ``completed`` it
-        # only delivers what is stored.
+        # model is asked — the stages are behind it).
         if entered_as not in _RESULT_UNDER_WAY:
             await hw_repo.update_status(submission_id, "reviewing")
             await session.commit()
@@ -722,7 +746,7 @@ async def _run_path(
             review_language=language,
             redis=ctx.get("redis"),
         )
-        if builder is not None and entered_as != HomeworkStatus.COMPLETED.value:
+        if builder is not None:
             built = await builder.build(build_context)
             await hw_repo.store_review_result(
                 submission_id,
@@ -735,14 +759,16 @@ async def _run_path(
                 hw_repo, submission_id, choice, config, log=log
             )
             await _mark_replies_answered(session, submission)
-            await session.commit()
+            # Committed with the review: from here on the checkpoint's count
+            # is the settlement's (P5) — no stage runs after the result.
+            checkpoint = checkpoint.model_copy(update={"retries": 0})
+            await save_checkpoint(session, job_id, checkpoint, current_stage=None)
         await _finish(
             session,
             hw_repo,
             submission=submission,
             student=student,
             tenant=tenant,
-            completed=entered_as == HomeworkStatus.COMPLETED.value,
             log=log,
         )
         again = await _settle_or_retry(
@@ -799,7 +825,6 @@ async def _repeat_unchanged(
         submission=submission,
         student=student,
         tenant=tenant,
-        completed=entered_as == HomeworkStatus.COMPLETED.value,
         log=log,
     )
     log.info("path_repeated_unchanged_review", dedup_of=repeated)

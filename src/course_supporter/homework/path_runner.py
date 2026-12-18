@@ -37,6 +37,9 @@ Failure:
     does (task 07, decision 15): ``failed`` with a short code, a ``failed`` event
     for a webhook caller, and the exception on to the seam, which fails the job.
     ``arq.Retry`` is not a failure but a re-queue, and passes through untouched.
+    A review already complete or delivered is not failed, and its reserve is
+    not released: a settlement that raised is logged, and the next entry of
+    the run settles it (M-47, P5, P6).
 """
 
 from __future__ import annotations
@@ -95,6 +98,7 @@ from course_supporter.storage.homework_repository import HomeworkRepository
 from course_supporter.storage.orm import HomeworkStatus
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
 
     from arq.connections import ArqRedis
@@ -145,6 +149,30 @@ The worker died while the result was being built (``reviewing``) or delivered
 (``completed``), and an orphaned job is run again from its checkpoint. Neither
 may be entered a second time, so the finish starts from where the first run
 stopped (task 09b, ``PRE-FLIGHT.md`` 9.11 (2), decided 2026-10-02).
+
+The funds port is not asked again on such a re-entry: the run was let through
+and paid for its stages before, and a refusal now could only hold a finished
+review (M-47, finding 8).
+"""
+
+_REVIEW_GIVEN: frozenset[str] = frozenset(
+    {HomeworkStatus.COMPLETED.value, HomeworkStatus.DELIVERED.value}
+)
+"""Statuses in which the student has the review: a failure never replaces it."""
+
+_ENDED_WITHOUT_A_REVIEW: frozenset[str] = frozenset(
+    {
+        HomeworkStatus.REJECTED.value,
+        HomeworkStatus.MISMATCH.value,
+        HomeworkStatus.FAILED.value,
+    }
+)
+"""Statuses a run leaves as they are, before it opens a door.
+
+The road of such a submission has ended, and nothing re-opens it
+(``/jobs/{id}/reactivate`` re-queues the JOB only): a run that went on would
+pay for stages and then fail on a status edge that does not exist (M-47,
+finding 4). ``delivered`` has a re-entry of its own (:func:`_run_path`).
 """
 
 
@@ -256,18 +284,20 @@ async def run_new_path_if_switched(
             raise
         except Exception as exc:
             await session.rollback()
-            await _fail_the_submission(session_factory, submission_id, exc)
-            # The reserve goes back at once, not at the nightly release of
-            # hanging reserves (BIL-E): a failure is charged nothing.
-            await _release_after_failure(
-                port,
-                SubmissionContext(
-                    tenant_id=tenant_id,
-                    student_id=student_id,
-                    submission_id=submission_id,
-                    path_key=choice.key,
-                ),
-            )
+            if await _fail_the_submission(session_factory, submission_id, exc):
+                # The reserve goes back at once, not at the nightly release of
+                # hanging reserves (BIL-E): a failure is charged nothing. Only
+                # a submission that did fail here: a review that was already
+                # complete keeps its reserve for its settlement (M-47, P5).
+                await _release_after_failure(
+                    port,
+                    SubmissionContext(
+                        tenant_id=tenant_id,
+                        student_id=student_id,
+                        submission_id=submission_id,
+                        path_key=choice.key,
+                    ),
+                )
             raise
     return True
 
@@ -283,6 +313,26 @@ async def _release_after_failure(port: FundsPort, context: SubmissionContext) ->
     except Exception:
         logger.warning(
             "path_failed_release_skipped",
+            submission_id=str(context.submission_id),
+            exc_info=True,
+        )
+
+
+async def _settle_completed(port: FundsPort, context: SubmissionContext) -> None:
+    """Tell the port the review is complete; whatever it raises is logged only.
+
+    The review stands either way (M-47, P5): a settlement that fails leaves
+    the reserve active — it is not released, which would charge nothing for
+    a review the student has — and the next entry of the run settles it
+    (a ``completed`` re-entry delivers and settles, a ``delivered`` one only
+    settles). Left alone, the stale-reserve release of
+    ``billing_stale_reserves`` ends it.
+    """
+    try:
+        await port.release_remainder(context, SubmissionOutcome.COMPLETED)
+    except Exception:
+        logger.error(
+            "path_settle_failed",
             submission_id=str(context.submission_id),
             exc_info=True,
         )
@@ -350,11 +400,23 @@ async def _run_path(
         msg = f"HomeworkSubmission {submission_id} not found"
         raise ValueError(msg)
     student, tenant = await _student_and_tenant(session, submission)
+    # What the port hears at the end; ``expected_usd`` is for its start alone.
+    ending = SubmissionContext(
+        tenant_id=submission.tenant_id,
+        student_id=submission.student_id,
+        submission_id=submission.id,
+        path_key=choice.key,
+    )
     if submission.status == HomeworkStatus.DELIVERED.value:
         # Re-entered after the review reached the caller: the worker died
         # between the delivery and the seam's end of the job. Nothing is left
-        # to run, to pay for or to deliver.
+        # to run or to deliver; the settlement may be (M-47, P6) — a repeated
+        # one writes nothing.
         log.info("path_already_delivered")
+        await _settle_completed(port, ending)
+        return
+    if submission.status in _ENDED_WITHOUT_A_REVIEW:
+        log.info("path_already_ended", status=submission.status)
         return
     entered_as = submission.status
 
@@ -364,6 +426,10 @@ async def _run_path(
     )
     if reading is None:
         # The doors refused and persisted their own refusal, as they do today.
+        # A continuation may hold a reserve from its first run: the refusal
+        # ends the submission, so the reserve goes back (M-47, finding 15).
+        if resumed is not None:
+            await _release_after_failure(port, ending)
         return
     try:
         # ── Attempt ledger (task 13, K2): once, from what the doors read ──
@@ -436,17 +502,25 @@ async def _run_path(
                 fallback_usd=Decimal(str(ceiling)),
             ),
         )
-        answer = await port.check_and_reserve(context, ceiling)
         checkpoint = (
             resumed
             if resumed is not None
             else PathCheckpoint.started(choice.key, choice.stages)
         )
-        if answer.decision.value == "refused":
-            await _hold_for_funds(
-                session, hw_repo, submission_id, job_id, checkpoint, answer, log=log
-            )
-            return
+        if entered_as not in _RESULT_UNDER_WAY:
+            answer = await port.check_and_reserve(context, ceiling)
+            if answer.decision.value == "refused":
+                await _hold_for_funds(
+                    session,
+                    hw_repo,
+                    submission_id,
+                    job_id,
+                    checkpoint,
+                    answer,
+                    stages=choice.stages,
+                    log=log,
+                )
+                return
         await save_checkpoint(session, job_id, checkpoint, current_stage=None)
 
         # ── The stages of the path, one after another ──
@@ -510,7 +584,7 @@ async def _run_path(
             )
             if not outcome.carry_on:
                 await _end_path_early(session, hw_repo, submission_id, outcome, log=log)
-                await port.release_remainder(context, SubmissionOutcome.COMPLETED)
+                await _settle_completed(port, context)
                 return
 
         # ── The result, then the finish ──
@@ -552,7 +626,7 @@ async def _run_path(
             completed=entered_as == HomeworkStatus.COMPLETED.value,
             log=log,
         )
-        await port.release_remainder(context, SubmissionOutcome.COMPLETED)
+        await _settle_completed(port, context)
         if builder is not None:
             await _after_delivery(builder, build_context, log=log)
     finally:
@@ -1058,6 +1132,7 @@ async def _hold_for_funds(
     checkpoint: PathCheckpoint,
     answer: Any,
     *,
+    stages: Sequence[str],
     log: Any,
 ) -> None:
     """The port refused: hold the revision, having spent nothing.
@@ -1067,9 +1142,13 @@ async def _hold_for_funds(
     (:func:`run_new_path_if_switched`), so the revision is always held from
     ``received`` — on the first refusal and on every one after a top-up that
     was not enough.
+
+    The stage held at is the first unfinished one of ``stages``, the path's
+    own list: the checkpoint's keys come back from JSONB in its order, not in
+    the path's (M-47, finding 24).
     """
     held = checkpoint.frozen(
-        checkpoint.first_unfinished(list(checkpoint.stages)) or "",
+        checkpoint.first_unfinished(list(stages)) or "",
         FreezeReason.AWAITING_FUNDS,
     )
     await save_checkpoint(session, job_id, held, current_stage=None)
@@ -1173,16 +1252,21 @@ async def _fail_the_submission(
     session_factory: async_sessionmaker[AsyncSession],
     submission_id: uuid.UUID,
     exc: Exception,
-) -> None:
+) -> bool:
     """Fail the submission the way today's body does (task 07, decision 15).
 
     In a fresh session, the body's own having been rolled back: ``failed`` with
     a short code — the builder's when it refused, :data:`PATH_FAILED` otherwise
     — and, when the submission reached ``failed`` here, the ``failed`` event
-    for a webhook caller. A submission already at the end of its road (it was
-    delivered, say, before a later step raised) is left as it is. A webhook
-    error never hides the failure. The caller re-raises, so the seam fails the
-    job (``api/tasks.py``, the contract of today's body).
+    for a webhook caller. A submission already at the end of its road is left
+    as it is: a review that is complete or delivered (the student has it; a
+    later step that raised does not take it back — M-47, finding 3), or one
+    whose status has no edge to ``failed``. A webhook error never hides the
+    failure. The caller re-raises, so the seam fails the job
+    (``api/tasks.py``, the contract of today's body).
+
+    Returns whether the submission was failed here, so the caller releases
+    the reserve of a failure only.
     """
     code = exc.code if isinstance(exc, ResultNotBuiltError) else PATH_FAILED
     log = logger.bind(submission_id=str(submission_id), code=code)
@@ -1198,18 +1282,22 @@ async def _fail_the_submission(
     else:
         log.error("path_failed", error=f"{type(exc).__name__}: {exc}")
     async with session_factory() as session:
+        hw_repo = HomeworkRepository(session)
+        current = await hw_repo.get_by_id(submission_id)
+        if current is not None and current.status in _REVIEW_GIVEN:
+            log.warning("path_failed_status_skipped", status=current.status)
+            return False
         try:
-            await HomeworkRepository(session).update_status(
-                submission_id, "failed", error_message=code
-            )
+            await hw_repo.update_status(submission_id, "failed", error_message=code)
         except ValueError as status_exc:
             log.warning("path_failed_status_skipped", reason=str(status_exc))
-            return
+            return False
         await session.commit()
         try:
             await _notify_failed(session, submission_id, reason=code)
         except Exception:
             log.warning("path_failed_webhook_skipped", exc_info=True)
+    return True
 
 
 async def _notify_failed(

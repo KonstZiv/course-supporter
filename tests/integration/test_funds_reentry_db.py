@@ -35,6 +35,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from arq import Retry
@@ -56,6 +57,7 @@ from course_supporter.billing.kinds import (
 )
 from course_supporter.billing.stale_reserves import release_stale_reservations
 from course_supporter.call_outcome import FundsDecision
+from course_supporter.config import get_settings
 from course_supporter.funds_port import SubmissionContext, SubmissionOutcome
 from course_supporter.homework import path_runner
 from course_supporter.homework.path_checkpoint import (
@@ -65,6 +67,7 @@ from course_supporter.homework.path_checkpoint import (
 )
 from course_supporter.homework.path_config import PathConfig, PathKey, SubmissionState
 from course_supporter.homework.path_continuation import sweep_frozen_revisions
+from course_supporter.homework.path_stages import CRITERIA_EVALUATION
 from course_supporter.llm.error_categories import LadderExhaustedError, LadderStop
 from course_supporter.models.source import AssignmentType
 from course_supporter.storage.orm import (
@@ -72,6 +75,7 @@ from course_supporter.storage.orm import (
     BillingAccount,
     BillingMovement,
     BillingReservation,
+    ExternalServiceCall,
     HomeworkSubmission,
     Job,
 )
@@ -444,14 +448,15 @@ class TestAFailureAfterTheReviewWasCompleted:
         _settling_fails(monkeypatch)
         router = _RouterDouble(session_factory)
 
-        await _run(
-            session_factory,
-            router,
-            journal["port"],
-            journal,
-            _answers(tmp_path),
-            config=_paid_config(),
-        )
+        with pytest.raises(Retry):  # P5: the settlement is asked again
+            await _run(
+                session_factory,
+                router,
+                journal["port"],
+                journal,
+                _answers(tmp_path),
+                config=_paid_config(),
+            )
 
         await _consistent(session_factory, journal["tenant_id"])
         assert router.calls == _STAGES, "every stage ran and was paid for"
@@ -470,14 +475,15 @@ class TestAFailureAfterTheReviewWasCompleted:
         _settling_fails(monkeypatch)
         router = _RouterDouble(session_factory)
 
-        await _run(
-            session_factory,
-            router,
-            journal["port"],
-            journal,
-            _answers(tmp_path),
-            config=_paid_config(),
-        )
+        with pytest.raises(Retry):  # P5: the settlement is asked again
+            await _run(
+                session_factory,
+                router,
+                journal["port"],
+                journal,
+                _answers(tmp_path),
+                config=_paid_config(),
+            )
 
         await _consistent(session_factory, journal["tenant_id"])
         assert router.calls == _STAGES, "every stage ran and was paid for"
@@ -857,6 +863,82 @@ class TestP1OneReserveForTheSubmission:
         assert await _moved(session_factory, submission_id) == settled
         await _consistent(session_factory, journal["tenant_id"])
 
+    async def test_a_continuation_after_awaiting_criteria_reserves_nothing_more(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        journal: dict[str, Any],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The fourth re-entry of P1: a hold for the criteria list, ended by
+        the list that appears. The continuation keeps the one reservation the
+        first run made, its units as made -- though the estimate doubled."""
+        from course_supporter.homework.path_continuation import (
+            resume_awaiting_criteria,
+        )
+
+        submission_id = journal["submission_id"]
+        await _buy(session_factory, journal["student_account"], 10_000)
+        answers = _answers(tmp_path)
+        config = e2e._config_with_evaluation()
+        source = e2e._ListSource()
+        router = _RouterDouble(
+            session_factory, content={CRITERIA_EVALUATION: e2e._SOLVED}
+        )
+
+        with patch(
+            "course_supporter.homework.criteria_evaluation.build_criteria_list_service",
+            return_value=source,
+        ):
+            await _run(
+                session_factory,
+                router,
+                journal["port"],
+                journal,
+                answers,
+                config=config,
+            )
+            assert (await _submission(session_factory, submission_id)).status == (
+                "awaiting_criteria"
+            )
+            await _reserved_once(session_factory, submission_id, RESERVE)
+            await _consistent(session_factory, journal["tenant_id"])
+
+            monkeypatch.setattr(path_runner, "review_e_usd", lambda **_: 2 * E)
+            source.appears()
+            async with session_factory() as session:
+                queued = await resume_awaiting_criteria(
+                    session,
+                    _queue(),
+                    tenant_id=journal["tenant_id"],
+                    authored_document_id=(
+                        await _submission(session_factory, submission_id)
+                    ).authored_document_id,
+                    config=config,
+                )
+            assert queued == 1
+            [_, continuation] = await _jobs(session_factory, submission_id)
+            await _reserved_once(session_factory, submission_id, RESERVE)
+            await _consistent(session_factory, journal["tenant_id"])
+
+            await _run(
+                session_factory,
+                router,
+                journal["port"],
+                journal,
+                answers,
+                job_id=continuation.id,
+                config=config,
+            )
+
+        assert router.count(CRITERIA_EVALUATION) == 1
+        assert (await _submission(session_factory, submission_id)).status == (
+            "delivered"
+        )
+        await _reserved_once(session_factory, submission_id, RESERVE)
+        await _ended_completed(session_factory, submission_id)
+        await _consistent(session_factory, journal["tenant_id"])
+
 
 class TestP2TheRunsOwnReserveDoesNotHoldIt:
     async def test_a_balance_equal_to_the_reserve_is_continued_and_charged(
@@ -1102,8 +1184,48 @@ class TestP4OneOfTwoEnds:
         await _consistent(session_factory, journal["tenant_id"])
 
 
-class TestP5ASettlementThatFailsKeepsTheReview:
-    async def test_the_reserve_stays_active_and_the_next_entry_settles_it(
+async def _paid_calls(
+    session_factory: async_sessionmaker[AsyncSession], submission_id: uuid.UUID
+) -> int:
+    """The calls of the submission's jobs that were priced (``unit_type`` set)."""
+    async with session_factory() as session:
+        return int(
+            await session.scalar(
+                select(func.count(ExternalServiceCall.id))
+                .join(Job, Job.id == ExternalServiceCall.job_id)
+                .where(
+                    Job.subject_id == submission_id,
+                    ExternalServiceCall.unit_type.is_not(None),
+                )
+            )
+            or 0
+        )
+
+
+async def _debit_rows(
+    session_factory: async_sessionmaker[AsyncSession], submission_id: uuid.UUID
+) -> int:
+    async with session_factory() as session:
+        return int(
+            await session.scalar(
+                select(func.count(BillingMovement.id)).where(
+                    BillingMovement.action_kind == ActionKind.REVIEW.value,
+                    BillingMovement.action_key == str(submission_id),
+                    BillingMovement.kind == MovementKind.DEBIT.value,
+                )
+            )
+            or 0
+        )
+
+
+class TestP5ASettlementThatFailsIsAskedAgain:
+    """Billing's answer of 18.12: a settlement that raised re-queues the run
+    (``arq.Retry``, at least 60 s later); the re-entry asks no model, only
+    delivers and settles (P6). At most three such re-queues, never past the
+    queue's ``worker_max_tries``; then an ERROR, and the reserve is left to
+    the stale-reserve release (S3)."""
+
+    async def test_it_fails_once_and_the_retry_settles_it_once(
         self,
         session_factory: async_sessionmaker[AsyncSession],
         journal: dict[str, Any],
@@ -1114,19 +1236,22 @@ class TestP5ASettlementThatFailsKeepsTheReview:
         await _in_app(session_factory, submission_id)
         await _buy(session_factory, journal["student_account"], 10_000)
         answers = _answers(tmp_path)
+        router = _RouterDouble(session_factory)
         settles = charging.finish
         _settling_fails(monkeypatch)
 
-        with capture_logs() as logs:
+        with capture_logs() as logs, pytest.raises(Retry) as requeued:
             await _run(
                 session_factory,
-                _RouterDouble(session_factory),
+                router,
                 journal["port"],
                 journal,
                 answers,
+                job_try=1,
                 config=_paid_config(),
             )
 
+        assert (requeued.value.defer_score or 0) >= 60_000
         assert (await _submission(session_factory, submission_id)).status == (
             "completed"
         )
@@ -1135,26 +1260,119 @@ class TestP5ASettlementThatFailsKeepsTheReview:
         assert await _moved(session_factory, submission_id) == {
             MovementKind.RESERVE.value: RESERVE
         }
-        assert [e["log_level"] for e in logs if e["event"] == "path_settle_failed"] == [
-            "error"
-        ]
+        assert [
+            e["log_level"] for e in logs if e["event"] == "path_settle_retrying"
+        ] == ["warning"]
+        assert not [e for e in logs if e["event"] == "path_settle_given_up"]
+        assert (await _checkpoint(session_factory, journal["job_id"])).retries == 1
         await _consistent(session_factory, journal["tenant_id"])
+        paid = await _paid_calls(session_factory, submission_id)
+        assert paid > 0
 
         monkeypatch.setattr(charging, "finish", settles)
-        await _orphaned(session_factory, journal["job_id"])
         await _run(
             session_factory,
-            _RouterDouble(session_factory),
+            router,
             journal["port"],
             journal,
             answers,
+            job_try=2,
             config=_paid_config(),
         )
 
+        assert router.calls == _STAGES, "no stage ran again"
+        assert await _paid_calls(session_factory, submission_id) == paid
         assert (await _submission(session_factory, submission_id)).status == (
             "completed"
         )
         await _ended_completed(session_factory, submission_id)
+        assert await _debit_rows(session_factory, submission_id) == 1
+        settled = await _moved(session_factory, submission_id)
+        await _consistent(session_factory, journal["tenant_id"])
+
+        await _orphaned(session_factory, journal["job_id"])
+        await _run(
+            session_factory,
+            router,
+            journal["port"],
+            journal,
+            answers,
+            job_try=1,
+            config=_paid_config(),
+        )
+
+        assert await _moved(session_factory, submission_id) == settled
+        assert await _debit_rows(session_factory, submission_id) == 1
+        assert await _paid_calls(session_factory, submission_id) == paid
+        await _consistent(session_factory, journal["tenant_id"])
+
+    @pytest.mark.parametrize(
+        ("max_tries", "requeues"),
+        [(3, 2), (10, 3)],
+        ids=["the_queues_tries", "three_of_its_own"],
+    )
+    async def test_it_always_fails_and_the_review_stands_unsettled(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        journal: dict[str, Any],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        max_tries: int,
+        requeues: int,
+    ) -> None:
+        submission_id = journal["submission_id"]
+        monkeypatch.setattr(get_settings(), "worker_max_tries", max_tries)
+        await _in_app(session_factory, submission_id)
+        await _buy(session_factory, journal["student_account"], 10_000)
+        answers = _answers(tmp_path)
+        router = _RouterDouble(session_factory)
+        _settling_fails(monkeypatch)
+
+        paid: int | None = None
+        for job_try in range(1, requeues + 1):
+            with pytest.raises(Retry):
+                await _run(
+                    session_factory,
+                    router,
+                    journal["port"],
+                    journal,
+                    answers,
+                    job_try=job_try,
+                    config=_paid_config(),
+                )
+            checkpoint = await _checkpoint(session_factory, journal["job_id"])
+            assert checkpoint.retries == job_try
+            await _consistent(session_factory, journal["tenant_id"])
+            if paid is None:
+                paid = await _paid_calls(session_factory, submission_id)
+            assert await _paid_calls(session_factory, submission_id) == paid
+
+        with capture_logs() as logs:
+            await _run(
+                session_factory,
+                router,
+                journal["port"],
+                journal,
+                answers,
+                job_try=requeues + 1,
+                config=_paid_config(),
+            )
+
+        assert router.calls == _STAGES, "no stage ran again"
+        assert await _paid_calls(session_factory, submission_id) == paid
+        assert (await _submission(session_factory, submission_id)).status == (
+            "completed"
+        )
+        held = await _reservation(session_factory, submission_id)
+        assert held.state == "active"
+        assert await _moved(session_factory, submission_id) == {
+            MovementKind.RESERVE.value: RESERVE
+        }
+        (given_up,) = [e for e in logs if e["event"] == "path_settle_given_up"]
+        assert given_up["log_level"] == "error"
+        assert given_up["submission_id"] == str(submission_id)
+        assert given_up["action_key"] == str(submission_id)
+        assert given_up["retries"] == requeues
         await _consistent(session_factory, journal["tenant_id"])
 
 

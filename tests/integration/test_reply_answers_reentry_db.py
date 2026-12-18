@@ -1,13 +1,12 @@
-"""M-44, task 1, step 1: the answers to the replies and a run that fails late.
+"""M-44/M-47, task 1: the answers to the replies and a run that fails late.
 
-Reproduction, not a fix (finding No 13, zone 1 of the review). The explanation
-stage keeps the Mentor's answers to the student's replies and marks each reply
-answered (``answered_in_submission_id``); the body commits both with the
-checkpoint that marks the stage done, BEFORE the result is built. A failure
-between that commit and the result ends the submission ``failed`` with its
-replies marked answered by a review nobody sees. The test states the right
-behaviour -- the next attempt answers them -- and is ``xfail(strict=True)``
-while the code on ``b64732a8`` does otherwise.
+Finding No 13, zone 1 of the review. The explanation stage keeps the Mentor's
+answers to the student's replies, committed with the checkpoint that marks the
+stage done, BEFORE the result is built. The mark that a reply is answered
+(``answered_in_submission_id``) waits for the result: the body sets it in the
+commit that stores the review (M-47). A failure between the two ends the
+submission ``failed`` with its replies still pending, and the next attempt
+answers them.
 
 Built on the walks of ``test_reply_answers_e2e_db.py``.
 Run with ``--run-db --run-redis``.
@@ -51,13 +50,6 @@ class _BuildFails:
 
 
 class TestARunThatFailsAfterTheAnswersWereKept:
-    @pytest.mark.xfail(
-        strict=True,
-        reason=(
-            "М-44 з1 № 13: відповіді на репліки комітяться з контрольною "
-            "точкою до результату; після збою репліка лишається відповіденою"
-        ),
-    )
     async def test_the_next_attempt_answers_the_reply_again(
         self,
         session_factory: async_sessionmaker[AsyncSession],

@@ -43,7 +43,10 @@ Interface:
     (``answered_in_submission_id``) only by ``mark_answered_by``, in the
     transaction that stores the review with those answers: a review that
     fails after its answers were kept and before its result leaves the reply
-    unanswered, and the next review answers it (M-47, finding 13).
+    unanswered, and the next review answers it (M-47, finding 13). A thread
+    (``thread``) shows the Mentor's answers of a review the student has
+    (``completed``, ``delivered``) only: the answers a failed review kept are
+    not shown, nor those of a review still under way (M-49, d).
 """
 
 from __future__ import annotations
@@ -54,15 +57,23 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Select, func, select, update
+from sqlalchemy import Select, and_, func, not_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from course_supporter.remark_kinds import CommentAuthor, CommentKind, CommentTopic
-from course_supporter.storage.orm import HomeworkSubmission, RemarkComment, Student
+from course_supporter.storage.orm import (
+    HomeworkStatus,
+    HomeworkSubmission,
+    RemarkComment,
+    Student,
+)
 
 _STUDENT = CommentAuthor.STUDENT.value
 _MENTOR = CommentAuthor.MENTOR.value
+
+_REVIEW_GIVEN = (HomeworkStatus.COMPLETED.value, HomeworkStatus.DELIVERED.value)
+"""The statuses of a submission whose review the student has (M-49, d)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -275,7 +286,17 @@ class SqlRemarkCommentRepository:
         """Every comment of the scope's work on these remarks.
 
         Both authors, oldest first (by ``created_at``, then by ``id``), live
-        submissions and a live student only.
+        submissions and a live student only. The Mentor's answers come from a
+        review the student has (``completed``, ``delivered``) only: a review
+        that failed after its answers were kept, or one still under way, has
+        none here, so the next review's answer is the only one under the
+        reply (M-49, d). The student's own comments are all shown.
+
+        Every reader of a thread goes through here: the portal and the
+        school's channel (``reply_core.read_threads``), the author's view of
+        the student's work, a reply's check of its parent
+        (``reply_core.post_reply``), and the next review's stages
+        (``reply_source``, ``criteria_evaluation``).
         """
         if not item_ids:
             return []
@@ -285,6 +306,13 @@ class SqlRemarkCommentRepository:
             RemarkComment.authored_document_id == scope.authored_document_id,
             RemarkComment.task_version == scope.task_version,
             RemarkComment.item_id.in_(list(item_ids)),
+            not_(
+                and_(
+                    RemarkComment.author == _MENTOR,
+                    RemarkComment.kind == CommentKind.ANSWER.value,
+                    HomeworkSubmission.status.not_in(_REVIEW_GIVEN),
+                )
+            ),
         )
         rows = await self._session.scalars(
             stmt.order_by(RemarkComment.created_at, RemarkComment.id)

@@ -1536,6 +1536,101 @@ class TestP5ASettlementThatFailsIsAskedAgain:
         await _consistent(session_factory, journal["tenant_id"])
 
 
+_UNSAFE = (
+    '{"source": "stage2", "is_safe": false, "violations": ["prompt_injection"], '
+    '"confidence": 0.99, "reasoning": "it tells the reviewer what to say"}'
+)
+
+_ENDED_BY_A_STAGE = [
+    pytest.param("rejected", {"safety": _UNSAFE}, ["safety"], id="rejected"),
+    pytest.param(
+        "mismatch",
+        {"attempt_classifier": e2e._OFF_TASK},
+        _STAGES,
+        id="mismatch",
+    ),
+]
+
+
+class TestASettlementThatFailsAfterAStageEndedThePath:
+    """Billing's word of 19.12 on item (v), option B: the settlement of a
+    submission a stage ended -- refused by the safety check, or not the task
+    -- is NOT asked again. No re-queue, the status stays, the reserve stays
+    active for the stale-reserve release, nothing is charged (S3); an ERROR
+    names the submission, its action key and the status it ended in."""
+
+    @pytest.mark.parametrize(("ended_as", "content", "ran"), _ENDED_BY_A_STAGE)
+    async def test_it_is_not_asked_again(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        journal: dict[str, Any],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        ended_as: str,
+        content: dict[str, str],
+        ran: list[str],
+    ) -> None:
+        submission_id = journal["submission_id"]
+        await _in_app(session_factory, submission_id)
+        await _buy(session_factory, journal["student_account"], 10_000)
+        answers = _answers(tmp_path)
+        router = _RouterDouble(session_factory, content=content)
+        _settling_fails(monkeypatch)
+
+        with capture_logs() as logs:
+            # No ``arq.Retry``: the run returns, and the seam ends the job.
+            await _run(
+                session_factory,
+                router,
+                journal["port"],
+                journal,
+                answers,
+                config=_paid_config(),
+            )
+
+        assert router.calls == ran
+        paid = await _paid_calls(session_factory, submission_id)
+        assert paid == len(ran), "the stages that ran, and nothing after them"
+        assert (await _submission(session_factory, submission_id)).status == (ended_as)
+        job = await _job(session_factory, journal["job_id"])
+        assert job.status == "complete", job.error_message
+        held = await _reservation(session_factory, submission_id)
+        assert held.state == ReservationState.ACTIVE.value
+        assert await _moved(session_factory, submission_id) == {
+            MovementKind.RESERVE.value: held.units
+        }
+        assert not [e for e in logs if e["event"] == "path_settle_retrying"]
+        (given_up,) = [e for e in logs if e["event"] == "path_settle_given_up"]
+        assert given_up["log_level"] == "error"
+        assert given_up["submission_id"] == str(submission_id)
+        assert given_up["action_key"] == str(submission_id)
+        assert given_up["ended_as"] == ended_as
+        assert given_up["retries"] == 0
+        await _consistent(session_factory, journal["tenant_id"])
+
+        # Run again (a reactivated job): it ends at its door (finding 4) --
+        # no model, no settlement, the reserve as it was.
+        await _run(
+            session_factory,
+            router,
+            journal["port"],
+            journal,
+            answers,
+            config=_paid_config(),
+        )
+
+        assert router.calls == ran
+        assert await _paid_calls(session_factory, submission_id) == paid
+        assert (await _submission(session_factory, submission_id)).status == (ended_as)
+        assert (await _reservation(session_factory, submission_id)).state == (
+            ReservationState.ACTIVE.value
+        )
+        assert await _moved(session_factory, submission_id) == {
+            MovementKind.RESERVE.value: held.units
+        }
+        await _consistent(session_factory, journal["tenant_id"])
+
+
 async def test_a_count_that_cannot_be_saved_still_requeues() -> None:
     """P5: the outage that failed the settlement may fail the checkpoint's
     write too -- the re-queue stands, the count is only logged as lost."""

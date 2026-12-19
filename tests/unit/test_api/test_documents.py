@@ -762,9 +762,9 @@ class TestTheFileIsCheckedOffTheEventLoop:
 class TestALargeRecoveredFileLeavesTheLoopFree:
     """Zone 2 No. 25, measured: a real 5 MiB cp1251 file through real Stage 1.
 
-    Before the fix a 10 ms ticker beside the request stood still for the whole
-    of Stage 1 (3.6 s on the reference machine). Now Stage 1 runs in a worker
-    thread; the loop still shares the GIL with it, so a tick can be late by
+    Stage 1 on this file takes seconds (3.6 s on the reference machine); it
+    runs in a worker thread, so a 10 ms ticker beside the request keeps
+    ticking. The thread shares the GIL with the loop, so a tick can be late by
     one long regex scan (tenths of a second), never by the whole check.
     """
 

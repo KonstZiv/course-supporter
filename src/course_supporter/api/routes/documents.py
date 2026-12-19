@@ -886,9 +886,9 @@ async def create_document(
                     context="authored",
                     languages=languages,
                 )
-                # On the loop, as before: PyMuPDF must not run in two threads
-                # at once, and the API's other PyMuPDF reads (a homework
-                # document's text, for a quote) run on the loop thread.
+                # On the loop: PyMuPDF must not run in two threads at once,
+                # and the API's other PyMuPDF reads (a homework document's
+                # text, for a quote) run on the loop thread.
                 _enforce_presentation_slide_cap(source_type, upload_ext, upload_content)
             except SecurityRejectedError as exc:
                 raise HTTPException(
@@ -1163,9 +1163,9 @@ async def confirm_upload(
                     context="authored",
                     languages=languages,
                 )
-                # On the loop, as before: PyMuPDF must not run in two threads
-                # at once, and the API's other PyMuPDF reads (a homework
-                # document's text, for a quote) run on the loop thread.
+                # On the loop: PyMuPDF must not run in two threads at once,
+                # and the API's other PyMuPDF reads (a homework document's
+                # text, for a quote) run on the loop thread.
                 _enforce_presentation_slide_cap(
                     body.source_type, upload_ext, body_bytes
                 )

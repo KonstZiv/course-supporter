@@ -8,11 +8,13 @@ the two shapes a submission's flags take afterwards: the trace and the hint.
 from __future__ import annotations
 
 import time
-from typing import Literal
+from collections.abc import Iterable, Iterator
+from typing import Any, Literal
 
 import pytest
 from structlog.testing import capture_logs
 
+from course_supporter.security import text_screen
 from course_supporter.security.exceptions import ErrorCategory, SecurityRejectedError
 from course_supporter.security.policies import (
     AUTHORED_POLICY,
@@ -287,11 +289,10 @@ def _placed(
 class TestEveryFlagKeepsItsLine:
     """Zone 3 No. 4: placing flags on their lines in one pass changes no line.
 
-    The expected flags were taken from the screen as it was before the change,
-    which counted the line feeds from the start of the text for every flag:
-    the same texts must give the same flags with the same lines. Only ``\\n``
-    breaks a line -- a CRLF text counts as an LF one, a CR-only text is one
-    line.
+    Each expected line is what ``text.count("\\n", 0, index) + 1`` gives for
+    its flag -- the line feeds counted from the start of the text, the
+    definition the one-pass placement keeps. Only ``\\n`` breaks a line -- a
+    CRLF text counts as an LF one, a CR-only text is one line.
     """
 
     @pytest.mark.parametrize(
@@ -389,6 +390,64 @@ class TestEveryFlagKeepsItsLine:
         assert _placed(text) == expected
 
 
+class _CountingReads(list[int]):
+    """A list that counts how many of its items are read."""
+
+    def __init__(self, items: Iterable[int]) -> None:
+        super().__init__(items)
+        self.reads = 0
+
+    def __getitem__(self, index: Any) -> Any:
+        self.reads += 1
+        return super().__getitem__(index)
+
+    def __iter__(self) -> Iterator[int]:
+        for index in range(len(self)):
+            yield self[index]
+
+
+class TestFlagsArePlacedWithoutCountingFromTheStart:
+    """Zone 3 No. 4, by construction: placing a flag is not a pass over the text.
+
+    The line breaks of each searched view are found once per screen, however
+    many flags it raises, and a flag's line is a binary search in them.
+    Counting from the start of the text for every flag gives the same lines at
+    a quadratic price, which the line tests above cannot see; these tests see
+    it in the work done, without a stopwatch.
+    """
+
+    def test_each_view_is_scanned_for_line_breaks_once(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        real = text_screen._line_breaks
+        scanned: list[int] = []
+
+        def counting(text: str) -> list[int]:
+            scanned.append(len(text))
+            return real(text)
+
+        monkeypatch.setattr(text_screen, "_line_breaks", counting)
+        text = (("x = 1" + ZW) * 9 + "\n") * 200 + f"{PHRASE}\n" * 50
+        with capture_logs():
+            screened = screen_text(text, name="main.py", mode="signal")
+        # Found more than zero: one flag on each of the 250 lines.
+        assert len(screened.flags) == 250
+        # One scan of the view the zero-width flags point into and one of the
+        # searchable view the phrases point into -- not one per flag.
+        assert len(scanned) == 2
+
+    def test_a_flags_line_reads_a_handful_of_line_breaks(self) -> None:
+        plain = list(range(5, 200_000, 20))  # 10 000 line breaks
+        breaks = _CountingReads(plain)
+        index = 150_001
+        assert text_screen._line_at(breaks, index) == (
+            sum(1 for at in plain if at < index) + 1
+        )
+        # A binary search reads about log2(10 000) = 14 of them; a count from
+        # the start reads all 7 500 that come before the flag.
+        assert breaks.reads <= 20
+
+
 _ZW_LINE = ("x = 1" + ZW) * 9 + "\n"  # nine U+200B per line, as in the finding
 
 
@@ -405,14 +464,26 @@ def _best_screen_seconds(nbytes: int) -> float:
     return best
 
 
+_LINEAR_BOUND = 10
+"""How much longer x4 the text may take before the screen counts as square.
+
+A linear screen measures x7-8 here, not x4: a larger text costs more per byte
+(memory, the flag log), and inside a full ``-m slow`` run the heap the 5 MiB
+route tests leave behind adds noise. Counting line feeds from the start of
+the text for every flag measures x13-14. 10 sits between the two.
+"""
+
+
 @pytest.mark.slow
 def test_the_signal_screen_grows_linearly_with_the_text() -> None:
     """Zone 3 No. 4: four times the text costs about four times the time.
 
-    Counting line feeds from the start of the text for every flag made it
-    quadratic: x4 the text cost about x13 the time (1.4 s at 256 KiB, 17 s at
-    1 MiB). Linear is x4; the bound leaves room for noise, not for a square.
+    A count of line feeds from the start of the text for every flag is
+    quadratic: x4 the text costs about x14 the time (0.8 s at 256 KiB, 11 s at
+    1 MiB). :data:`_LINEAR_BOUND` leaves room for noise, not for a square.
     """
     quarter = _best_screen_seconds(256 * 1024)
     whole = _best_screen_seconds(1024 * 1024)
-    assert whole <= 7 * quarter, f"256 KiB {quarter:.2f}s, 1 MiB {whole:.2f}s"
+    assert whole <= _LINEAR_BOUND * quarter, (
+        f"256 KiB {quarter:.2f}s, 1 MiB {whole:.2f}s"
+    )

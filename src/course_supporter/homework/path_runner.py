@@ -668,10 +668,11 @@ def _settle_retries(
 
     Zero in the run that completes the review. A re-entry of a review given
     reads the count from the checkpoint: the commit of the review sets it
-    to zero, and each re-queue of :func:`_requeue_or_give_up` adds one. A review
-    with no checkpoint, or none of its result (a type without a builder),
-    counts every earlier attempt of the job as one, or keeps its stages'
-    count — fewer re-queues, never more than :data:`_SETTLE_RETRIES`.
+    to zero, and each re-queue (:func:`_requeue`, of the finish or of the
+    settlement) adds one. A review with no checkpoint, or none of its result
+    (a type without a builder), counts every earlier attempt of the job as
+    one, or keeps its stages' count — fewer re-queues, never more than
+    :data:`_SETTLE_RETRIES`.
     """
     if entered_as not in _REVIEW_GIVEN:
         return 0

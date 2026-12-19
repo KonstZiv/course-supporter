@@ -283,3 +283,166 @@ class TestTheThreadShowsTheAnswersOfAReviewGiven:
 
         assert await _answers_in_thread(under_way) == []
         assert await _answers_in_thread("completed") == [failed_id]
+
+
+# ── Ultrareview of #779, 1 and 3: when a reply IS answered ────────────
+
+
+async def _portal(
+    session_factory: async_sessionmaker[AsyncSession],
+    world: dict[str, Any],
+    submission_id: uuid.UUID,
+) -> Any:
+    """The threads the student reads in the portal, on ``submission_id``."""
+
+    class _Student:
+        student_id = world["student_id"]
+
+    async with session_factory() as session:
+        with patch(
+            "course_supporter.homework.path_config.get_path_config",
+            return_value=_REPLIES_ON,
+        ):
+            return await read_portal_remark_threads(
+                _Student(),  # type: ignore[arg-type]
+                session,
+                build_remark_comment_repository(session),
+                submission_id,
+            )
+
+
+def _reply_in(threads: Any, reply_id: uuid.UUID) -> Any:
+    (reply,) = [
+        c for thread in threads.threads for c in thread.comments if c.id == reply_id
+    ]
+    return reply
+
+
+async def _unanswered(
+    session_factory: async_sessionmaker[AsyncSession],
+    first: HomeworkSubmission,
+) -> set[uuid.UUID]:
+    async with session_factory() as session:
+        found = await build_remark_comment_repository(
+            session
+        ).unanswered_student_replies(
+            tenant_id=first.tenant_id, submission_ids=[first.id]
+        )
+    return {r.id for r in found}
+
+
+class TestAReplyIsAnsweredByAReviewTheStudentHas:
+    async def test_a_review_failed_on_its_last_attempt_leaves_the_reply_to_answer(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        task_world: dict[str, Any],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """(a) The marks are committed with the result; ``completed`` cannot
+        be written, and on the queue's last attempt the review fails. Its mark
+        counts for nothing: the reply waits, the next review answers it, and
+        the thread holds that one answer."""
+        from course_supporter.config import get_settings
+        from course_supporter.storage.homework_repository import HomeworkRepository
+
+        first = await _first_review(session_factory, task_world, tmp_path)
+        on_work = await _reply(
+            session_factory, first, item_id="c3", body=_ON_THE_WORK, minute=0
+        )
+        updates = HomeworkRepository.update_status
+
+        async def _completed_fails(self: Any, sid: Any, status: str, **kw: Any) -> Any:
+            if status == "completed":
+                raise RuntimeError("the database went away before completed")
+            return await updates(self, sid, status, **kw)
+
+        with monkeypatch.context() as last_attempt:
+            last_attempt.setattr(get_settings(), "worker_max_tries", 1)
+            last_attempt.setattr(HomeworkRepository, "update_status", _completed_fails)
+            failed_id = await _walk_with_replies(
+                session_factory, task_world, tmp_path, _RepliesRouter(session_factory)
+            )
+        assert (await _row(session_factory, failed_id)).status == "failed"
+        (stale,) = [
+            r
+            for r in await _comments(session_factory, task_world["student_id"])
+            if r.id == on_work
+        ]
+        assert stale.answered_in_submission_id == failed_id, "the mark was committed"
+        assert on_work in await _unanswered(session_factory, first)
+        reply = _reply_in(await _portal(session_factory, task_world, first.id), on_work)
+        assert reply.answered_in_submission_id is None
+
+        router = _RepliesRouter(session_factory)
+        third_id = await _walk_with_replies(
+            session_factory, task_world, tmp_path, router
+        )
+
+        assert _ON_THE_WORK in router.read[REVIEW_EXPLANATION_WITH_REPLIES]
+        assert on_work not in await _unanswered(session_factory, first)
+        read = await _portal(session_factory, task_world, third_id)
+        assert _reply_in(read, on_work).answered_in_submission_id == third_id
+        (answer,) = _mentor_under(read, on_work)
+        assert answer.submission_id == third_id
+
+    async def test_a_mark_of_a_failed_review_left_by_older_code_counts_for_nothing(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        task_world: dict[str, Any],
+        tmp_path: Path,
+    ) -> None:
+        """(b) Older data: the code before this change marked a reply at the
+        stage of the answers, and the review failed after. The reply reads as
+        unanswered, and no reader shows it answered."""
+        on_work, failed_id = await _answered_then_failed(
+            session_factory, task_world, tmp_path
+        )
+        async with session_factory() as session:
+            await session.execute(
+                update(RemarkComment)
+                .where(RemarkComment.id == on_work)
+                .values(answered_in_submission_id=failed_id)
+            )
+            await session.commit()
+        first = await _row(
+            session_factory,
+            next(
+                r.submission_id
+                for r in await _comments(session_factory, task_world["student_id"])
+                if r.id == on_work
+            ),
+        )
+
+        assert on_work in await _unanswered(session_factory, first)
+        reply = _reply_in(await _portal(session_factory, task_world, first.id), on_work)
+        assert reply.answered_in_submission_id is None
+        assert (
+            _mentor_under(await _portal(session_factory, task_world, first.id), on_work)
+            == []
+        )
+
+    async def test_a_mark_of_a_review_given_counts(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        task_world: dict[str, Any],
+        tmp_path: Path,
+    ) -> None:
+        """(v) The mark of a review the student has: the reply is answered."""
+        first = await _first_review(session_factory, task_world, tmp_path)
+        on_work = await _reply(
+            session_factory, first, item_id="c3", body=_ON_THE_WORK, minute=0
+        )
+        second_id = await _walk_with_replies(
+            session_factory, task_world, tmp_path, _RepliesRouter(session_factory)
+        )
+        assert (await _row(session_factory, second_id)).status in {
+            "completed",
+            "delivered",
+        }
+
+        assert on_work not in await _unanswered(session_factory, first)
+        read = await _portal(session_factory, task_world, second_id)
+        assert _reply_in(read, on_work).answered_in_submission_id == second_id
+        (answer,) = _mentor_under(read, on_work)
+        assert answer.submission_id == second_id

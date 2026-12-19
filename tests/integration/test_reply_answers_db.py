@@ -656,7 +656,9 @@ class TestTheStageKeepsItsAnswers:
         """Before the result marks them (M-47, finding 13) the replies are
         still pending: the second run answers them again, and the store
         rewrites its answers in place, once per reply and review. Once the
-        result marked them, a run finds none to answer."""
+        result marked them and the review is the student's (``completed``),
+        a run finds none to answer: a mark counts only then (ultrareview of
+        #779, 1)."""
         await _with_verdicts(db_session, current, doc)
         await _comment(db_session, reviewed, minute=0, body="Чому c2?")
         await _comment(db_session, reviewed, minute=1, body="А c1?", item_id="c1")
@@ -674,6 +676,8 @@ class TestTheStageKeepsItsAnswers:
         await SqlRemarkCommentRepository(db_session).mark_answered_by(
             tenant_id=current.tenant_id, submission_id=current.id
         )
+        current.status = "completed"
+        await db_session.flush()
         marked = _AnsweringRouter()
         await _explain(db_session, marked, current)
         rows = await _rows(db_session, current)

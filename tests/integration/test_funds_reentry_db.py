@@ -1639,13 +1639,15 @@ class TestAFinishThatFailsIsAskedAgain:
         assert await _paid_calls(session_factory, submission_id) == paid
         await _consistent(session_factory, journal["tenant_id"])
 
-    async def test_it_always_fails_and_the_review_stands_unsettled(
+    async def test_it_always_fails_and_is_settled_once_before_giving_up(
         self,
         session_factory: async_sessionmaker[AsyncSession],
         journal: dict[str, Any],
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        """The re-queues spent, the review the student has is settled once
+        before the run gives up (ultrareview of #779, 5)."""
         submission_id = journal["submission_id"]
         requeues = get_settings().worker_max_tries - 1
         await _in_app(session_factory, submission_id)
@@ -1692,16 +1694,94 @@ class TestAFinishThatFailsIsAskedAgain:
         )
         job = await _job(session_factory, journal["job_id"])
         assert job.status == "complete", "nothing raised past the body"
-        assert (await _reservation(session_factory, submission_id)).state == "active"
-        assert await _moved(session_factory, submission_id) == {
-            MovementKind.RESERVE.value: RESERVE
-        }
-        (given_up,) = [e for e in logs if e["event"] == "path_settle_given_up"]
-        assert given_up["log_level"] == "error"
-        assert given_up["submission_id"] == str(submission_id)
-        assert given_up["action_key"] == str(submission_id)
-        assert (given_up["step"], given_up["event_sent"]) == ("finish", False)
-        assert given_up["retries"] == requeues
+        await _ended_completed(session_factory, submission_id)
+        assert await _debit_rows(session_factory, submission_id) == 1
+        assert not [e for e in logs if e["event"] == "path_settle_retrying"]
+        assert not [e for e in logs if e["event"] == "path_settle_given_up"]
+        await _consistent(session_factory, journal["tenant_id"])
+
+    @pytest.mark.parametrize("settles", [True, False], ids=["settles", "fails"])
+    async def test_spent_before_the_event_it_is_settled_once(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        journal: dict[str, Any],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        settles: bool,
+    ) -> None:
+        """(d) Mode 1 (a webhook): every finish raises after ``completed``
+        and before the ``reviewed`` event. With the re-queues spent, one
+        settlement: settled (P4); or, when it raises too, the reserve active
+        and an ERROR (ultrareview of #779, 5)."""
+        from course_supporter.homework import webhook
+
+        submission_id = journal["submission_id"]
+        requeues = get_settings().worker_max_tries - 1
+        await _buy(session_factory, journal["student_account"], 10_000)
+        answers = _answers(tmp_path)
+        router = _RouterDouble(session_factory)
+
+        def _no_payload(*_args: Any, **_kwargs: Any) -> Any:
+            raise RuntimeError("the payload could not be built")
+
+        monkeypatch.setattr(webhook, "build_reviewed_payload", _no_payload)
+
+        for job_try in range(1, requeues + 1):
+            with pytest.raises(Retry):
+                await _run(
+                    session_factory,
+                    router,
+                    journal["port"],
+                    journal,
+                    answers,
+                    job_try=job_try,
+                    config=_paid_config(),
+                )
+            assert (await _submission(session_factory, submission_id)).status == (
+                "completed"
+            )
+            assert (
+                await _reservation(session_factory, submission_id)
+            ).state == "active"
+            await _consistent(session_factory, journal["tenant_id"])
+        paid = await _paid_calls(session_factory, submission_id)
+        if not settles:
+            _settling_fails(monkeypatch)
+
+        with capture_logs() as logs:
+            await _run(
+                session_factory,
+                router,
+                journal["port"],
+                journal,
+                answers,
+                job_try=requeues + 1,
+                config=_paid_config(),
+            )
+
+        assert router.calls == _STAGES, "no stage ran again"
+        assert await _paid_calls(session_factory, submission_id) == paid
+        assert (await _submission(session_factory, submission_id)).status == (
+            "completed"
+        )
+        job = await _job(session_factory, journal["job_id"])
+        assert job.status == "complete", job.error_message
+        given_up = [e for e in logs if e["event"] == "path_settle_given_up"]
+        if settles:
+            await _ended_completed(session_factory, submission_id)
+            assert await _debit_rows(session_factory, submission_id) == 1
+            assert given_up == []
+        else:
+            held = await _reservation(session_factory, submission_id)
+            assert held.state == "active"
+            assert await _moved(session_factory, submission_id) == {
+                MovementKind.RESERVE.value: RESERVE
+            }
+            (error,) = given_up
+            assert error["log_level"] == "error"
+            assert error["submission_id"] == str(submission_id)
+            assert error["action_key"] == str(submission_id)
+            assert (error["step"], error["event_sent"]) == ("finish", False)
         await _consistent(session_factory, journal["tenant_id"])
 
     async def test_an_event_already_sent_is_settled_once_and_not_sent_again(
@@ -2031,6 +2111,12 @@ class TestASettlementThatFailsAfterAStageEndedThePath:
         assert given_up["action_key"] == str(submission_id)
         assert given_up["ended_as"] == ended_as
         assert given_up["retries"] == 0
+        # The one writer of the event (ultrareview of #779, 6): its fields.
+        assert (given_up["step"], given_up["job_try"], given_up["event_sent"]) == (
+            "settle",
+            1,
+            False,
+        )
         await _consistent(session_factory, journal["tenant_id"])
 
         # Run again, as ``/jobs/{id}/reactivate`` re-queues the job (the

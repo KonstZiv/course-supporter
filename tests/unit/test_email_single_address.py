@@ -1,4 +1,4 @@
-"""One address in an email field (Б-1): a list of addresses is refused.
+"""One plain email address: the rule the request schemas and the mail sender share.
 
 The shape check once split only at the first ``@``, so
 ``"me@evil.com, victim@x.com"`` passed, went to ``To:`` as it was, and the
@@ -27,6 +27,9 @@ BAD_ADDRESSES = [
     "a@b.com\n",
     "a\t@b.com",
     "a\x00@b.com",
+    "a\u200b@b.com",
+    "\ufeffa@b.com",
+    "a@b.com\u202e",
     "(c)a@b.com",
     '"a b"@c.com',
     "a@[1.2.3.4]",

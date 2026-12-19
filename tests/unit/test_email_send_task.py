@@ -12,11 +12,23 @@ from unittest.mock import AsyncMock, patch
 
 import aiosmtplib
 import pytest
+import structlog
 from structlog.testing import capture_logs
 
+from course_supporter.workers import email_send
 from course_supporter.workers.email_send import arq_send_email
 
 _SEND = "course_supporter.workers.email_send.send_email"
+
+
+@pytest.fixture(autouse=True)
+def _fresh_logger(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The module's logger swapped for a fresh one.
+
+    A logger bound by an earlier test is cached (``cache_logger_on_first_use``)
+    with the processors of that test and would slip past ``capture_logs``.
+    """
+    monkeypatch.setattr(email_send, "logger", structlog.get_logger())
 
 
 def _ctx() -> dict[str, Any]:

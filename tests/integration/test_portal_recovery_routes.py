@@ -614,7 +614,7 @@ class TestInterfaceLanguageEmails:
 
 
 class TestRecoveryEmailOneAddress:
-    """Б-1: a list of addresses is a 422 and nothing is mailed."""
+    """A list of addresses is a 422 and nothing is mailed."""
 
     @pytest.mark.parametrize(
         "raw",

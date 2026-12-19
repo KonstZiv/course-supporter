@@ -123,7 +123,9 @@ class RemarkCommentRepository(Protocol):
     ) -> list[CommentRecord]:
         """Every comment of the scope's work on these remarks.
 
-        Both authors, oldest first (by ``created_at``, then by ``id``).
+        Every reply of the student, but the Mentor's answers of a submission
+        ``completed`` or ``delivered`` only, oldest first (by ``created_at``,
+        then by ``id``).
         """
         ...
 

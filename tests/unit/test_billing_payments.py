@@ -52,6 +52,7 @@ from course_supporter.billing.payments.port import (
     CheckoutUnavailableError,
     InvalidWebhookError,
     PurchaseCompleted,
+    PurchaseUnreadable,
     RefundApproved,
     RefundRejected,
     Unknown,
@@ -192,7 +193,8 @@ class TestFakeEvents:
         [event] = fake.parse_webhook(*fake.webhook("purchase.completed", data))
         assert isinstance(event, PurchaseCompleted) and event.account_id is None
 
-    def test_a_purchase_naming_no_package_is_refused(self) -> None:
+    def test_a_purchase_naming_no_package_is_unreadable(self) -> None:
+        """Б-2: signed, so recorded for a person — not refused."""
         fake = FakeProvider()
         data = {
             "custom_data": {"account_id": str(ACCOUNT)},
@@ -201,8 +203,13 @@ class TestFakeEvents:
             "amount_minor": 1,
             "currency": "EUR",
         }
-        with pytest.raises(InvalidWebhookError, match="names no package"):
-            fake.parse_webhook(*fake.webhook("purchase.completed", data))
+        [event] = fake.parse_webhook(*fake.webhook("purchase.completed", data))
+        assert isinstance(event, PurchaseUnreadable)
+        assert (event.reason, event.account_id, event.transaction_id) == (
+            "a purchase names no package",
+            ACCOUNT,
+            "t",
+        )
 
     async def test_a_refund_gets_an_adjustment_id(self) -> None:
         fake = FakeProvider()

@@ -59,7 +59,7 @@ _GIB = 1024 * _MIB
 # both 2026-12-19).
 _META_CEILING = _MIB  # body of one L / K / x / X / g header
 _RATIO = 100  # next header at most this many times the upload size ...
-_META_FLOOR = 4 * _MIB  # ... or the unzip budget plus this, if larger
+_META_FLOOR = 32 * _MIB  # ... or the unzip budget plus this, if larger
 _META_FACTOR = 2  # metadata budget: max(_META_FLOOR, this x the upload)
 _META_RUN_CEILING = 4  # meta headers in a row before one member
 _GLOBAL_KEYWORDS_CEILING = 16
@@ -77,6 +77,7 @@ _GLOBAL_KEYWORDS_ALLOWED = {
 _PAYLOAD = b"print('hi')\n"
 _ALLOWED = frozenset({"py", "md", "txt"})
 _BUDGET = 10 * _MIB  # the homework unzip budget
+_AUTHORED_BUDGET = 200 * _MIB  # the authored and base-archive unzip budget
 
 # One path component past 100 bytes: no producer can split it into the ustar
 # prefix/name fields, so each must write a long-name meta header.
@@ -229,15 +230,21 @@ def _strict(
     )
 
 
-def _classified(archive: bytes) -> list[ClassifiedEntry]:
+def _classified(
+    archive: bytes,
+    *,
+    skip_matcher: Callable[[str], str | None] | None = None,
+    budget: int = _BUDGET,
+) -> list[ClassifiedEntry]:
     return list(
         extract_archive_safely(
             archive,
             archive_kind="tar.gz",
-            max_unzipped_size=_BUDGET,
+            max_unzipped_size=budget,
             max_nesting_depth=3,
             allowed_extensions=_ALLOWED,
             classify=True,
+            skip_matcher=skip_matcher,
         )
     )
 
@@ -418,9 +425,10 @@ class TestMetaRun:
 
 class TestMetaBudget:
     def test_many_headers_over_budget_rejected(self) -> None:
-        # 10 000 empty members under a skipped folder: 5 MB of headers, well
-        # inside the stream ceiling; tarfile would keep every one of them.
-        count = 10_000
+        # 70 000 empty members under a skipped folder: 36 MB of headers, past
+        # the 32 MiB floor yet inside the stream ceiling; tarfile would keep
+        # every one of them (~460 bytes each).
+        count = 70_000
         archive = _gzip(
             [*(_header(b"junk/f%05d.txt" % i, 0, b"0") for i in range(count)), _END]
         )
@@ -431,8 +439,10 @@ class TestMetaBudget:
 
     def test_long_names_refused_before_they_pile_up(self) -> None:
         # The mechanism: 200 members, each named by a 1 MiB GNU long name that
-        # compresses ~1000x. tarfile keeps every name until the listing ends;
-        # without the budget the stream ceiling stopped it after ~41 MiB.
+        # compresses ~1000x. tarfile keeps every name until the listing ends.
+        # Under the authored budget the stream ceiling (232 MiB) would let all
+        # ~200 MiB of names pile up; the metadata budget stops them at its
+        # 32 MiB floor, 34.8 MB of traced peak measured -- hence 40 MiB.
         name = (b"n/" + b"0123456789abcdef" * 64 * 1024)[: _META_CEILING - 9]
         chunks: list[bytes] = []
         for i in range(200):
@@ -444,11 +454,12 @@ class TestMetaBudget:
                 *_member(b"x.txt", b"n\n"),
             ]
         archive = _gzip([*chunks, _END])
+        assert len(chunks) // 4 * _META_CEILING < _AUTHORED_BUDGET + _META_FLOOR
         outcome: SecurityRejectedError | None = None
         tracemalloc.start()
         try:
             try:
-                _strict(archive)
+                _strict(archive, budget=_AUTHORED_BUDGET)
             except SecurityRejectedError as exc:
                 outcome = exc
             peak = tracemalloc.get_traced_memory()[1]
@@ -457,7 +468,7 @@ class TestMetaBudget:
         assert outcome is not None
         assert outcome.category is ErrorCategory.ARCHIVE_VIOLATION
         assert "metadata" in str(outcome)
-        assert peak < 2 * _META_FLOOR, f"peak {peak} bytes while refusing"
+        assert peak < 40 * _MIB, f"peak {peak} bytes while refusing"
 
 
 # ── Stream ceiling ────────────────────────────────────────────────
@@ -473,10 +484,10 @@ class TestStreamCeiling:
         _violation(lambda: _strict(archive, skip_matcher=_junk), match="stream")
 
     def test_skip_zone_bytes_count_toward_ceiling(self) -> None:
-        # Behaviour change (a): 24 MiB of zeros under a skipped folder was never
+        # Behaviour change (a): 48 MiB of zeros under a skipped folder was never
         # read and so passed; it still inflates while tarfile seeks past it,
-        # and now counts toward the ceiling.
-        zeros = 24 * _MIB
+        # and now counts toward the ceiling (42 MiB under the homework budget).
+        zeros = 48 * _MIB
         buf = io.BytesIO()
         with tarfile.open(fileobj=buf, mode="w:gz") as tf:
             for name, data in (
@@ -491,10 +502,10 @@ class TestStreamCeiling:
         _violation(lambda: _strict(archive, skip_matcher=_junk), match="stream")
 
     def test_meta_body_past_ceiling_rejected_before_reading(self) -> None:
-        # 4.5 MiB of skipped zeros bring the stream close to the 5 MiB ceiling;
+        # 32.5 MiB of skipped zeros bring the stream close to the 33 MiB ceiling;
         # the x header after them claims 1 MiB and the stream ends there. The
         # refusal must come before tarfile tries to read that body.
-        zeros = 4 * _MIB + _MIB // 2
+        zeros = _META_FLOOR + _MIB // 2
         archive = _gzip(
             [
                 _header(b"junk/zeros.bin", zeros, b"0"),
@@ -531,6 +542,50 @@ class TestStreamCeiling:
         archive = self._tiny_files(900, b"")
         assert _RATIO * len(archive) < 900 * 512  # premise: 100x alone refuses
         assert len(_classified(archive)) == 900
+
+    @staticmethod
+    def _node_modules(count: int, size: int) -> bytes:
+        # Small JS-like files of dictionary words: as compressible as source
+        # text, so their headers outweigh the upload (third review round of #790).
+        rng = random.Random(31)  # noqa: S311
+        vocabulary = [
+            "".join(rng.choices("abcdefghijklmnopqrstuvwxyz", k=rng.randint(3, 9)))
+            for _ in range(2000)
+        ]
+        corpus = " ".join(rng.choices(vocabulary, k=count * size // 5)).encode()
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            for name, data in [("proj/main.py", _PAYLOAD)] + [
+                (
+                    f"proj/node_modules/pkg{i // 50}/f{i}.js",
+                    corpus[i * size : (i + 1) * size],
+                )
+                for i in range(count)
+            ]:
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                tf.addfile(info, io.BytesIO(data))
+        return buf.getvalue()
+
+    @pytest.mark.parametrize(("count", "size"), [(12_000, 200), (30_000, 300)])
+    def test_many_small_files_in_skip_zone_accepted(
+        self, count: int, size: int
+    ) -> None:
+        # main accepts these; under a 4 MiB floor the metadata budget
+        # refused them. The 32 MiB floor keeps them, whatever the ratio.
+        archive = self._node_modules(count, size)
+        headers = (count + 1) * 512
+        assert max(4 * _MIB, _META_FACTOR * len(archive)) < headers  # premise
+        assert headers < _META_FLOOR
+        entries = _classified(
+            archive,
+            skip_matcher=lambda a: (
+                "proj/node_modules/" if a.startswith("proj/node_modules/") else None
+            ),
+            budget=_AUTHORED_BUDGET,
+        )
+        assert len(entries) == count + 1
+        assert "proj/main.py" in {e.arcname for e in entries}
 
     def test_ordinary_skip_zone_still_skipped(self) -> None:
         # Skip-zone content of an ordinary ratio is untouched by the ceiling:

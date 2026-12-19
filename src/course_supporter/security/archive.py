@@ -30,11 +30,11 @@ each entry syntactically and structurally before yielding.
    members, and inflates the stream to find each next header.
    :func:`_open_tar_gz_bounded` checks every header before tarfile acts on
    it -- a meta header body over 1 MiB, more than 4 meta headers in a row,
-   metadata past its budget (max(4 MiB, 2 x archive_bytes)), a negative
+   metadata past its budget (max(32 MiB, 2 x archive_bytes)), a negative
    size, a global PAX keyword outside a short list of archive-wide ones (or
    more than 16), a sparse member, or a header or meta body past the stream
    ceiling (max(100 x archive_bytes, unzipped
-   budget + 4 MiB) of decompressed stream) raises ``ARCHIVE_VIOLATION``.
+   budget + 32 MiB) of decompressed stream) raises ``ARCHIVE_VIOLATION``.
    The ceiling counts skip-zone bytes too (layer 9); its floor keeps
    honest archives of many tiny files, whose headers compress past 100x,
    acceptable. Where ``100 x archive_bytes`` is the larger term, the
@@ -200,11 +200,15 @@ _MAX_TAR_META_RUN = 4
 # keeps every member -- its name included -- until the listing ends, so this
 # is what bounds that memory; the stream ceiling alone let it reach ~100x the
 # upload. Honest archives carry 0.06-0.76x the upload (a git archive of this
-# repository, the CPython stdlib, a real node_modules); only tiny ones exceed
-# it, and by little in absolute terms (300 files of 17 bytes: 150 KB of
-# header blocks in a 2.4 KB upload), which the floor absorbs. The same floor,
-# added to the unzipped budget, is the lowest stream ceiling.
-_TAR_META_FLOOR = 4 * 1024 * 1024
+# repository, the CPython stdlib, a real node_modules), but many small files
+# in a skipped folder go far past that: 12 000 files of 200 bytes put 6 MB of
+# header blocks in a 1.4 MB upload, and empty files compress 108x. No factor
+# of the upload tells those apart from an attack; an absolute floor does. A
+# listed member holds ~0.9 of its 512-byte header (~460 bytes measured), so
+# 32 MiB lets ~65 000 members of any compressibility through and is about the
+# most a small upload makes the listing hold (~30 MB). The same floor, added
+# to the unzipped budget, is the lowest stream ceiling.
+_TAR_META_FLOOR = 32 * 1024 * 1024
 _TAR_META_UPLOAD_FACTOR = 2
 
 _TAR_META_TYPES = frozenset(

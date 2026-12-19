@@ -118,6 +118,11 @@ async def _drop_billing(
 ) -> AsyncGenerator[None]:
     """Each test's billing rows go (the migration tests walk the schema down)."""
     yield
+    async with session_factory() as session:
+        await session.execute(
+            delete(ActionCostEstimate).where(ActionCostEstimate.tenant_id.in_(_WORLDS))
+        )
+        await session.commit()
     while _WORLDS:
         await drop_billing_of_tenant(session_factory, _WORLDS.pop())
 
@@ -492,6 +497,7 @@ class TestStudentReview:
     ) -> None:
         w = await make_world(session_factory)
         await buy(session_factory, w.student, 70)  # enough for P, less than 2E
+        await shown_price(session_factory, w, P)  # the row of the shown price
         port = funds.LedgerFundsPort(session_factory)
         await port.check_and_reserve(review(w), 1.0)
         await call(session_factory, w.homework_job_id, "0.10")  # F = 90
@@ -499,11 +505,11 @@ class TestStudentReview:
         await port.release_remainder(review(w), SubmissionOutcome.COMPLETED)
 
         moved = await sums(session_factory, ActionKind.REVIEW, key_of(w))
-        assert moved[MovementKind.DEBIT.value] == 70, "min(F, R)"
-        assert moved[MovementKind.PLATFORM_COVERED.value] == 20, "F - R"
+        assert moved[MovementKind.DEBIT.value] == P, "min(F, P, R)"
+        assert moved[MovementKind.PLATFORM_COVERED.value] == 90 - P, "F - P"
         assert MovementKind.DIFFERENCE_ARISEN.value not in moved
         after = await balance(session_factory, w.student)
-        assert (after.balance, after.difference) == (0, 0)
+        assert (after.balance, after.difference) == (70 - P, 0)
         async with session_factory() as session:
             note = await funds.billing_note(session, w.submission_id)
             platform = (
@@ -517,7 +523,7 @@ class TestStudentReview:
         assert note == {
             "kind": "cost_over_reserve",
             "cost_units": 90,
-            "charged_units": 70,
+            "charged_units": P,
         }
         assert platform == PayerSource.PLATFORM.value
 
@@ -672,9 +678,11 @@ class TestTheCeiling:
         await call(session_factory, w.homework_job_id, "0.50")  # F = 450
         await port.release_remainder(context, SubmissionOutcome.COMPLETED)
 
+        # No estimate row: the cap is the price recovered from the reserve.
+        capped = charging.price_from_reserve(p_typ + 10)
         moved = await sums(session_factory, ActionKind.REVIEW, key_of(w))
-        assert moved[MovementKind.DEBIT.value] == p_typ + 10
-        assert moved[MovementKind.PLATFORM_COVERED.value] == 450 - (p_typ + 10)
+        assert moved[MovementKind.DEBIT.value] == capped
+        assert moved[MovementKind.PLATFORM_COVERED.value] == 450 - capped
 
     async def test_below_the_typical_price_it_is_held(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -884,6 +892,7 @@ class TestAuthorPaysForTheStudent:
         w = await make_world(session_factory)
         await course_rule(session_factory, w)
         await buy(session_factory, w.author, P)
+        await shown_price(session_factory, w, P)
         port = funds.LedgerFundsPort(session_factory)
 
         answer = await port.check_and_reserve(review(w), 1.0)
@@ -1531,6 +1540,7 @@ async def test_the_portal_detail_carries_the_billing_note(
 
     w = await make_world(session_factory)
     await buy(session_factory, w.student, 70)
+    await shown_price(session_factory, w, P)
     port = funds.LedgerFundsPort(session_factory)
     await port.check_and_reserve(review(w), 1.0)
     await call(session_factory, w.homework_job_id, "0.10")
@@ -1556,7 +1566,7 @@ async def test_the_portal_detail_carries_the_billing_note(
     assert response.json()["billing_note"] == {
         "kind": "cost_over_reserve",
         "cost_units": 90,
-        "charged_units": 70,
+        "charged_units": P,
     }
 
 
@@ -1610,13 +1620,15 @@ async def review_ended(
     fact_units: int,
     *,
     ceiling: float = 1.0,
+    e_usd: Decimal = E_CAP,
 ) -> funds.LedgerFundsPort:
-    """Start a review at E_CAP, spend ``fact_units`` on it, and end it."""
+    """Start a review at ``e_usd``, spend ``fact_units`` on it, and end it."""
+    context = replace(review(world), expected_usd=e_usd)
     port = funds.LedgerFundsPort(session_factory)
-    answer = await port.check_and_reserve(review_cap(world), ceiling)
+    answer = await port.check_and_reserve(context, ceiling)
     assert answer.decision is FundsDecision.ALLOWED
     await call(session_factory, world.homework_job_id, usd_of(fact_units))
-    await port.release_remainder(review_cap(world), SubmissionOutcome.COMPLETED)
+    await port.release_remainder(context, SubmissionOutcome.COMPLETED)
     return port
 
 
@@ -1630,19 +1642,6 @@ async def fact_recorded(
 class TestReviewPriceCap:
     """A student (or an author without credit) is charged ``min(F, P, R)`` for a
     review: never more than the price shown before the submission."""
-
-    @pytest.fixture(autouse=True)
-    async def _drop_estimates(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> AsyncGenerator[None]:
-        yield
-        async with session_factory() as session:
-            await session.execute(
-                delete(ActionCostEstimate).where(
-                    ActionCostEstimate.tenant_id.in_(_WORLDS)
-                )
-            )
-            await session.commit()
 
     async def test_fact_over_the_price_is_charged_the_price(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -1742,23 +1741,64 @@ class TestReviewPriceCap:
             MovementKind.PLATFORM_COVERED.value: 40,
         }
 
-    async def test_without_an_estimate_row_the_reserve_is_the_bound(
+    async def test_without_an_estimate_row_the_price_comes_from_the_reserve(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        """(4) No row: as before — F = 80 is under R = 100, so it is charged."""
+        """(11) No row, R = 100, margin 0.2, F = 80: the cap is
+        floor(100 x 1.2 / 2) = 60, and a WARNING says where it came from."""
         w = await make_world(session_factory)
         await buy(session_factory, w.student, 500)
 
-        await review_ended(session_factory, w, 80)
+        with capture_logs() as logs:
+            await review_ended(session_factory, w, 80)
 
         moved = await sums(session_factory, ActionKind.REVIEW, key_of(w))
-        assert moved[MovementKind.DEBIT.value] == 80
-        assert MovementKind.PLATFORM_COVERED.value not in moved
+        assert moved[MovementKind.DEBIT.value] == 60
+        assert moved[MovementKind.PLATFORM_COVERED.value] == 20
+        assert moved[MovementKind.RESERVE_RELEASE.value] == R_CAP - 60
+        (warning,) = [
+            e for e in logs if e.get("event") == "billing_review_cap_from_reserve"
+        ]
+        assert warning["log_level"] == "warning"
+        assert (warning["action_key"], warning["reserved_units"]) == (
+            key_of(w),
+            R_CAP,
+        )
+        assert set(warning) == {"event", "log_level", "action_key", "reserved_units"}
 
-    async def test_a_row_without_a_price_is_no_row(
+    async def test_the_price_from_the_reserve_rounds_down(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        """(4) ``p_units`` NULL (no rate was set): the reserve is the bound, F > R."""
+        """(12) R = 101 (2E x K = 100.8): the cap is 60 — not 61, the P of
+        E = 0.056 is 61 only by the ceiling of its own number."""
+        w = await make_world(session_factory)
+        await buy(session_factory, w.student, 500)
+
+        await review_ended(session_factory, w, 90, e_usd=Decimal("0.056"))
+
+        (held,) = await reservations(session_factory, ActionKind.REVIEW, key_of(w))
+        assert held.units == 101
+        moved = await sums(session_factory, ActionKind.REVIEW, key_of(w))
+        assert moved[MovementKind.DEBIT.value] == 60
+        assert moved[MovementKind.PLATFORM_COVERED.value] == 30
+
+    async def test_without_a_row_a_small_fact_is_charged_in_full(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """(13) No row, F = 50 under the derived cap of 60: the fact."""
+        w = await make_world(session_factory)
+        await buy(session_factory, w.student, 500)
+
+        await review_ended(session_factory, w, 50)
+
+        moved = await sums(session_factory, ActionKind.REVIEW, key_of(w))
+        assert moved[MovementKind.DEBIT.value] == 50
+        assert MovementKind.PLATFORM_COVERED.value not in moved
+
+    async def test_a_row_without_a_price_is_derived_from_the_reserve_too(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """``p_units`` NULL (no rate was set) is no price: F = 130 over R = 100."""
         w = await make_world(session_factory)
         await buy(session_factory, w.student, 500)
         await shown_price(session_factory, w, None)
@@ -1766,8 +1806,40 @@ class TestReviewPriceCap:
         await review_ended(session_factory, w, 130)
 
         moved = await sums(session_factory, ActionKind.REVIEW, key_of(w))
-        assert moved[MovementKind.DEBIT.value] == R_CAP
-        assert moved[MovementKind.PLATFORM_COVERED.value] == 130 - R_CAP
+        assert moved[MovementKind.DEBIT.value] == 60
+        assert moved[MovementKind.PLATFORM_COVERED.value] == 130 - 60
+
+    async def test_after_a_hold_the_cap_is_the_price_of_the_first_row(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """(14) The first start is refused for want of units (the row of P = 60
+        is written); after the top-up the review resumes with another reserve
+        (63, by a lower ceiling): the cap is P of the first row, not 63 x 0.6."""
+        w = await make_world(session_factory)
+        await buy(session_factory, w.student, P_CAP - 10)
+        await shown_price(session_factory, w, P_CAP)
+        port = funds.LedgerFundsPort(session_factory)
+        held = await port.check_and_reserve(review_cap(w), 1.0)
+        assert held.decision is FundsDecision.REFUSED
+        assert await reservations(session_factory, ActionKind.REVIEW, key_of(w)) == []
+
+        await buy(session_factory, w.student, 500)
+        resumed = await port.check_and_reserve(review_cap(w), 0.07)  # 63 units
+        assert resumed.decision is FundsDecision.ALLOWED
+        (reserved,) = await reservations(session_factory, ActionKind.REVIEW, key_of(w))
+        assert reserved.units == 63
+        await call(session_factory, w.homework_job_id, usd_of(80))
+
+        with capture_logs() as logs:
+            await port.release_remainder(review_cap(w), SubmissionOutcome.COMPLETED)
+
+        moved = await sums(session_factory, ActionKind.REVIEW, key_of(w))
+        assert moved[MovementKind.DEBIT.value] == P_CAP
+        assert moved[MovementKind.PLATFORM_COVERED.value] == 80 - P_CAP
+        assert moved[MovementKind.RESERVE_RELEASE.value] == 63 - P_CAP
+        assert not any(
+            e.get("event") == "billing_review_cap_from_reserve" for e in logs
+        )
 
     async def test_an_author_without_credit_is_charged_the_price_too(
         self, session_factory: async_sessionmaker[AsyncSession]

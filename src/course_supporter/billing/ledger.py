@@ -571,7 +571,9 @@ async def settle(
     the benefit, only the action's reserve is charged; what the reserve does
     not cover is a ``platform_covered`` movement (``payer_source=platform``)
     — no charge beyond the reserve, no difference. For a student, and for an
-    author without credit; an author with credit keeps the difference.
+    author without credit; an author with credit keeps the difference. A
+    ``charge_cap`` (below) narrows the same charge further: what it cuts off
+    is the platform's too.
 
     ``charge_cap`` (Б-5, operator 2026-12-19): the most the payer is charged,
     the price shown before the action. What the fact (after the benefit) holds

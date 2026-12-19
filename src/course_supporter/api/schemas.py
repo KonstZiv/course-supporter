@@ -2927,9 +2927,10 @@ class PortalSubmissionDetail(BaseModel):
     )
     billing_note: PortalBillingNote | None = Field(
         default=None,
-        description="BIL-E: the review cost more than the units held for it "
-        "and the platform took the rest; null otherwise, and always when the "
-        "author pays.",
+        description="BIL-E: the review cost more than was charged to the "
+        "student — more than the units held for it, or than the price shown "
+        "before the submission — and the platform took the rest; null "
+        "otherwise, and always when the author pays.",
     )
     not_opened: list[PortalNotOpened] = Field(
         default_factory=list,

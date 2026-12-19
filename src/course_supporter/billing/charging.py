@@ -38,9 +38,11 @@ The rules (operator 2026-10-30, 2026-11-04, 2026-11-11, 2026-11-15):
       (:func:`shown_price_units`, operator 2026-12-19, variant A): the charge
       is ``min(F, P, R)``, the excess over it is ``platform_covered``, the
       reserve it leaves is released, and the reservation keeps the real F. A
-      review with no estimate row (or a row without P) is bounded by R alone;
-      so is every other action. An author with credit keeps the ledger's
-      difference. The author's benefit applies first, inside the ledger.
+      review with no estimate row (or a row without P) has the price recovered
+      from its reserve, ``floor(R x (1 + margin) / 2)``
+      (:func:`price_from_reserve`), and a WARNING; every other action is
+      bounded by R alone. An author with credit keeps the ledger's difference.
+      The author's benefit applies first, inside the ledger.
     * Failure: the reserve is released whole, nothing is charged
       (:func:`fail`).
 
@@ -72,7 +74,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from decimal import ROUND_CEILING, Decimal
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from typing import TYPE_CHECKING, Final
 
 import structlog
@@ -514,8 +516,8 @@ async def shown_price_units(
     ``None`` when there is no row or it has no P (no rate was set). A review
     whose estimate fell to the ceiling normally has no row: the failure that
     made its E ``None`` stops the shadow estimate too, which writes nothing and
-    logs ``cost_estimate_failed``. The price shown then is the ceiling N, never
-    below the reserve ``min(N, available)``, so the reserve is the bound.
+    logs ``cost_estimate_failed``. The cap of such a review is derived from its
+    reserve (:func:`price_from_reserve`).
     """
     p_units = await session.scalar(
         select(ActionCostEstimate.p_units).where(
@@ -526,21 +528,53 @@ async def shown_price_units(
     return None if p_units is None else int(p_units)
 
 
+def price_from_reserve(reserved_units: int) -> int:
+    """The price P recovered from a reserve R: ``floor(R x (1 + margin) / 2)``.
+
+    The reserve is ``ceil(2E x K)`` and the price ``ceil(E x (1 + margin) x K)``;
+    rounding down makes this never more than the price the payer was shown, so
+    the cap stays a ceiling of what they were told (operator 2026-12-19). It is
+    the cap of a review that has no estimate row.
+    """
+    margin = get_estimate_settings().margin
+    return int(
+        (Decimal(reserved_units) * (1 + margin) / 2).to_integral_value(
+            rounding=ROUND_FLOOR
+        )
+    )
+
+
 async def _charge_cap(
     session: AsyncSession,
-    action_kind: ActionKind,
-    action_key: str,
+    reservation: BillingReservation,
     *,
     credit: bool,
 ) -> int | None:
     """The most the payer is charged: P for a review of a payer without credit.
 
-    ``None`` — no cap beyond the reserve: any other action, an author with
-    credit, a review with no price on record.
+    P is the estimate row's ``p_units`` (:func:`shown_price_units`) — the row
+    the first start of the review wrote, whichever reserve a later start held;
+    without one, :func:`price_from_reserve` of the reservation, with a WARNING
+    ``billing_review_cap_from_reserve``. ``None`` — no cap beyond the reserve:
+    any other action, an author with credit, and an action already settled
+    (a repeated end moves nothing, so there is nothing to bound and no WARNING
+    to repeat).
     """
-    if action_kind is not ActionKind.REVIEW or credit:
+    if (
+        reservation.action_kind != ActionKind.REVIEW.value
+        or credit
+        or reservation.state == ReservationState.SETTLED.value
+    ):
         return None
-    return await shown_price_units(session, action_kind, action_key)
+    shown = await shown_price_units(session, ActionKind.REVIEW, reservation.action_key)
+    if shown is not None:
+        return shown
+    logger.warning(
+        "billing_review_cap_from_reserve",
+        action_key=reservation.action_key,
+        reserved_units=reservation.units,
+    )
+    return price_from_reserve(reservation.units)
 
 
 async def _payment_of(
@@ -597,7 +631,8 @@ async def finish(
 
     The payer is charged ``min(F, R)``; for a review of a payer without credit
     also not more than the price shown before it, P
-    (:func:`shown_price_units`): ``min(F, P, R)``. What F holds over the charge
+    (:func:`shown_price_units`, else :func:`price_from_reserve`):
+    ``min(F, P, R)``. What F holds over the charge
     is ``platform_covered``, the reserve left is released, and the reservation
     records the real F. A repeated end with the same F finds the action
     settled and moves nothing — the cap is read, never applied twice.
@@ -641,9 +676,7 @@ async def finish(
             payer_source=source,
             rule_id=rule_id,
             excess_to_platform=not credit,
-            charge_cap=await _charge_cap(
-                session, action_kind, action_key, credit=credit
-            ),
+            charge_cap=await _charge_cap(session, reservation, credit=credit),
             now=now or datetime.now(UTC),
         )
     except ActionAlreadySettledError as exc:

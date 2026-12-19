@@ -264,13 +264,13 @@ class TestReview:
         https://docs.mistral.ai/inference/regional-inference (1.1x list),
         verified 2026-11-12 (0.000165 in / 0.00066 out per 1k).
 
-        safety              mistral-small   5962 in, 65 out    0.001026630
-        attempt_classifier  mistral-small   5270 in, 120 out   0.000948750
-        criteria_evaluation qwen3.7-max    7727 in, 8548 out x 2  0.110141396
-        review_explanation  qwen3.7-max   13816 in, 8192 out (cap) 0.063354992
+        safety 5849 in, 64 out → 0.001007325;
+        attempt_classifier 5270 in, 120 out → 0.000948750;
+        criteria_evaluation 8450 in, 5963 out x 1 → 0.043465313;
+        review_explanation 12793 in, 4662 out (нижче стелі 8192) → 0.044190012;
+        разом 0.089611400.
 
-        review_explanation's 13816 = its line 10959 (the calibrated 10399 plus
-        560 counted for the prompt v6, task 13b, step 2) + the work's 2857.
+        review_explanation's 12793 = its line 9936 + the work's 2857.
         """
         estimate = _review(
             paths, settings, catalog, AssignmentType.TASK, SubmissionState.FIRST, 10_000
@@ -278,27 +278,27 @@ class TestReview:
         assert [
             (s.step, s.model, s.tokens_in, s.tokens_out) for s in estimate.steps
         ] == [
-            ("safety", "mistral-small-latest", 5962, 65),
+            ("safety", "mistral-small-latest", 5849, 64),
             ("attempt_classifier", "mistral-small-latest", 5270, 120),
-            ("criteria_evaluation", "qwen3.7-max", 7727, 8548),
-            ("review_explanation", "qwen3.7-max", 13816, 8192),
+            ("criteria_evaluation", "qwen3.7-max", 8450, 5963),
+            ("review_explanation", "qwen3.7-max", 12793, 4662),
         ]
-        assert estimate.e_usd == Decimal("0.175471768")
+        assert estimate.e_usd == Decimal("0.089611400")
         assert not estimate.uncalibrated
         assert estimate.catalog_version == catalog.version
         assert estimate.inputs["path_key"] == "task/first"
 
-    def test_criteria_evaluation_counts_two_requests(
+    def test_criteria_evaluation_counts_one_request(
         self, paths: PathConfig, settings: EstimateSettings, catalog: Catalog
     ) -> None:
-        """Stage 2 calibration (READING-2026-11-07.md): criteria_evaluation
-        runs two requests on live new-path task actions (first request + repeat
-        about verdicts that cannot stand). The estimate prices two calls."""
+        """Calibration З-3 (2026-12-18, Z3-CALIBRATION-READ-REPORT.md):
+        criteria_evaluation makes one request in all 4 observed task reviews;
+        the estimate prices one call."""  # noqa: RUF002
         estimate = _review(
             paths, settings, catalog, AssignmentType.TASK, SubmissionState.FIRST, 10_000
         )
         [crit] = [s for s in estimate.steps if s.step == "criteria_evaluation"]
-        assert crit.calls == Decimal(2)
+        assert crit.calls == Decimal(1)
         assert crit.price_in_per_1k_usd is not None
         assert crit.price_out_per_1k_usd is not None
         assert crit.tokens_in is not None
@@ -307,18 +307,22 @@ class TestReview:
             crit.tokens_in * crit.price_in_per_1k_usd
             + crit.tokens_out * crit.price_out_per_1k_usd
         ) / Decimal(1000)
-        assert crit.cost_usd == single_call_cost * 2
+        assert crit.cost_usd == single_call_cost
 
     def test_a_project_of_76245_characters_first_by_hand(
         self, paths: PathConfig, settings: EstimateSettings, catalog: Catalog
     ) -> None:
         """M-10: the project's lines calibrated on the live measurement of
         2026-11-26 (one work, 76 245 characters = 21 784 tokens of work beside
-        each prompt; max x 1.25 of two real reviews).
+        each prompt; max x 1.25 of two real reviews); safety uses Z-3
+        (2026-12-18: prompt 2992, output 64).
 
-        project_criteria_evaluation  qwen3.7-max  33126 in, 9325 out x 1
-        project_review_explanation   qwen3.7-max  37064 in, 8192 out (the
-            stage ceiling: the line says 10 857, the estimate cuts it)
+        safety                       mistral-small 24776 in, 64 out   0.004130280
+        attempt_classifier           mistral-small 24197 in, 120 out  0.004071705
+        project_criteria_evaluation  qwen3.7-max   33126 in, 9325 out 0.100825975
+        project_review_explanation   qwen3.7-max   37064 in, 8192 out 0.101714192
+            (stage ceiling: the line says 10 857, the estimate cuts it)
+        total: 0.210742152 (was 0.210761457; safety -113 in, -1 out = -0.000019305).
         """
         estimate = _review(
             paths,
@@ -333,12 +337,12 @@ class TestReview:
             (s.step, s.model, s.tokens_in, s.tokens_out, s.calls)
             for s in estimate.steps
         ] == [
-            ("safety", "mistral-small-latest", 24889, 65, Decimal(1)),
+            ("safety", "mistral-small-latest", 24776, 64, Decimal(1)),
             ("attempt_classifier", "mistral-small-latest", 24197, 120, Decimal(1)),
             ("project_criteria_evaluation", "qwen3.7-max", 33126, 9325, Decimal(1)),
             ("project_review_explanation", "qwen3.7-max", 37064, 8192, Decimal(1)),
         ]
-        assert estimate.e_usd == Decimal("0.210761457")
+        assert estimate.e_usd == Decimal("0.210742152")
         assert not estimate.uncalibrated
         k = settings.units_per_usd
         assert (
@@ -349,7 +353,11 @@ class TestReview:
     def test_a_project_of_76245_characters_repeated_by_hand(
         self, paths: PathConfig, settings: EstimateSettings, catalog: Catalog
     ) -> None:
-        """The same work again: no attempt classifier."""
+        """The same work again: no attempt classifier.
+
+        0.210742152 - 0.004071705 = 0.206670447 (was 0.206689752; safety
+        -113 in, -1 out = -0.000019305).
+        """
         estimate = _review(
             paths,
             settings,
@@ -364,7 +372,7 @@ class TestReview:
             "project_criteria_evaluation",
             "project_review_explanation",
         ]
-        assert estimate.e_usd == Decimal("0.206689752")
+        assert estimate.e_usd == Decimal("0.206670447")
         k = settings.units_per_usd
         assert (
             price_units(estimate.e_usd, margin=settings.margin, units_per_usd=k) == 224
@@ -806,73 +814,69 @@ class TestSettings:
 
 # ── Live calibrated bounds (READING-2026-11-07.md) ──
 
-# Fact costs from SQL queries in READING-2026-11-07.md:
-# 01a1aa2e: 10 589 chars, task/first (READING-2026-11-07.md:152, 439)
-FACT_TASK_01A1AA2E: Final = Decimal("0.100061")
-# 01a1aa46: 12 811 chars, task/repeat_without_replies (READING-2026-11-07.md:155, 440)
-FACT_TASK_01A1AA46: Final = Decimal("0.098725")
-# 01a1aa80: 1 238 chars, task/repeat_without_replies (READING-2026-11-07.md:156)
-FACT_TASK_01A1AA80: Final = Decimal("0.134982")
-# 01a1ad2a: 12 838 chars, task/repeat_without_replies (READING-2026-11-07.md:157, 441)
-FACT_TASK_01A1AD2A: Final = Decimal("0.109401")
-# 01a1b354: 12 838 chars, task/repeat_without_replies (READING-2026-11-07.md:158, 442)
-FACT_TASK_01A1B354: Final = Decimal("0.118365")
+# З-3, 2026-12-18, Z3-CALIBRATION-READ-REPORT.md, розділ 3  # noqa: RUF003
+# 10 241 chars, task/repeat_without_replies
+FACT_TASK_01A27A49: Final = Decimal("0.063862")
+FACT_TASK_01A27A51: Final = Decimal("0.078665")  # 5 582, task/repeat_without_replies
+FACT_TASK_01A27A5E: Final = Decimal("0.090763")  # 5 582, task/repeat_with_replies
+# 10 242 chars, task/repeat_without_replies
+FACT_TASK_01A27A67: Final = Decimal("0.060503")
+FACT_TASK_01A27EB1: Final = Decimal("0.081215")  # 5 582, task/first
+FACT_TASK_01A27EBB: Final = Decimal("0.080363")  # 10 241, task/repeat_with_replies
 # criteria_decomposition in job 01a1aa2e (READING-2026-11-07.md:88, 352, 378)
 FACT_TASK_PREP_01A1AA2E: Final = Decimal("0.025633")
 
 
-_COUNTED_AFTER_CALIBRATION: dict[str, int] = {
-    # prompts/review_explanation/v6.md over v5.md: 1957 chars / 3.5 = 560
-    # tokens, counted on 2026-12-07 (task 13b, step 2) over the calibrated 10399
-    "review_explanation": 560,
-}
-"""The tokens a review line was recounted by after its calibration, by stage."""
-
-
 class TestCalibratedLiveBounds:
-    """Table test for the 5 live task review actions and 1 task_preparation action
-    observed on 2026-11-07 (READING-2026-11-07.md).
-
-    In all actions: fact < E (no underestimate), and fact / E is within target bounds.
+    """Table test for the 6 task reviews of 2026-12-15/16 on review rules v14
+    (Z3-CALIBRATION-READ-REPORT.md). E = median x 1.25: in all, fact < E and
+    fact / E is within 0.60-1.00.
     """
 
     @pytest.mark.parametrize(
         ("sub_id", "task_type", "state", "chars", "fact_usd"),
         [
             (
-                "01a1aa2e",
+                "01a27a49",
+                AssignmentType.TASK,
+                SubmissionState.REPEAT_WITHOUT_REPLIES,
+                10_241,
+                FACT_TASK_01A27A49,
+            ),
+            (
+                "01a27a51",
+                AssignmentType.TASK,
+                SubmissionState.REPEAT_WITHOUT_REPLIES,
+                5_582,
+                FACT_TASK_01A27A51,
+            ),
+            (
+                "01a27a5e",
+                AssignmentType.TASK,
+                SubmissionState.REPEAT_WITH_REPLIES,
+                5_582,
+                FACT_TASK_01A27A5E,
+            ),
+            (
+                "01a27a67",
+                AssignmentType.TASK,
+                SubmissionState.REPEAT_WITHOUT_REPLIES,
+                10_242,
+                FACT_TASK_01A27A67,
+            ),
+            (
+                "01a27eb1",
                 AssignmentType.TASK,
                 SubmissionState.FIRST,
-                10_589,
-                FACT_TASK_01A1AA2E,
+                5_582,
+                FACT_TASK_01A27EB1,
             ),
             (
-                "01a1aa46",
+                "01a27ebb",
                 AssignmentType.TASK,
-                SubmissionState.REPEAT_WITHOUT_REPLIES,
-                12_811,
-                FACT_TASK_01A1AA46,
-            ),
-            (
-                "01a1aa80",
-                AssignmentType.TASK,
-                SubmissionState.REPEAT_WITHOUT_REPLIES,
-                1_238,
-                FACT_TASK_01A1AA80,
-            ),
-            (
-                "01a1ad2a",
-                AssignmentType.TASK,
-                SubmissionState.REPEAT_WITHOUT_REPLIES,
-                12_838,
-                FACT_TASK_01A1AD2A,
-            ),
-            (
-                "01a1b354",
-                AssignmentType.TASK,
-                SubmissionState.REPEAT_WITHOUT_REPLIES,
-                12_838,
-                FACT_TASK_01A1B354,
+                SubmissionState.REPEAT_WITH_REPLIES,
+                10_241,
+                FACT_TASK_01A27EBB,
             ),
         ],
     )
@@ -892,7 +896,7 @@ class TestCalibratedLiveBounds:
             f"action {sub_id}: fact {fact_usd} >= E {estimate.e_usd}"
         )
         ratio = fact_usd / estimate.e_usd
-        assert Decimal("0.55") <= ratio <= Decimal("0.85"), (
+        assert Decimal("0.60") <= ratio < Decimal("1.00"), (
             f"action {sub_id}: ratio {ratio} out of bounds"
         )
 
@@ -939,13 +943,9 @@ class TestCalibratedLiveBounds:
 
         Verifies that prompt_tokens was calibrated by subtracting work from
         observed unit_in, rather than taking max(unit_in) * 1.25 which would
-        double count the submission text. A line recounted for a later prompt
-        carries the counted growth on top of the calibrated part
-        (``_COUNTED_AFTER_CALIBRATION``); the bound is the calibrated part's.
+        double count the submission text.
         """
-        prompt_tokens = settings.review[
-            stage_name
-        ].prompt_tokens - _COUNTED_AFTER_CALIBRATION.get(stage_name, 0)
+        prompt_tokens = settings.review[stage_name].prompt_tokens
         work = tokens_for_chars(chars)
         est_in = prompt_tokens + work
         assert est_in <= unit_in * 1.25 + 1

@@ -10,7 +10,9 @@ find the next header -- each bounded here too. After review of PR #790 the
 listing is also bounded in runs of meta headers (tarfile follows them by
 recursion), in total metadata (tarfile keeps every member until the listing
 ends) and in negative sizes on Python 3.13.18, while the stream ceiling got a
-floor for honest archives of many tiny files.
+floor for honest archives of many tiny files. The second review round added
+a list of the only keywords a global PAX header may carry, a refusal of any
+``GNU.sparse.*`` record, and negative sizes that ``_block`` never sees.
 
 The ratified numbers are written out below rather than imported, so a change
 to any of them has to change this file as well.
@@ -61,6 +63,16 @@ _META_FLOOR = 4 * _MIB  # ... or the unzip budget plus this, if larger
 _META_FACTOR = 2  # metadata budget: max(_META_FLOOR, this x the upload)
 _META_RUN_CEILING = 4  # meta headers in a row before one member
 _GLOBAL_KEYWORDS_CEILING = 16
+_GLOBAL_KEYWORDS_ALLOWED = {
+    "comment": "homework",
+    "mtime": "1700000000.5",
+    "atime": "1700000000.5",
+    "ctime": "1700000000.5",
+    "charset": "ISO-IR 10646 2000 UTF-8",
+    "hdrcharset": "ISO-IR 10646 2000 UTF-8",
+    "uid": "1000",
+    "gid": "1000",
+}
 
 _PAYLOAD = b"print('hi')\n"
 _ALLOWED = frozenset({"py", "md", "txt"})
@@ -319,6 +331,43 @@ class TestMetaHeaderCeiling:
         # was accepted as empty there until _block refused the size.
         archive = _pax_then_member([("size", "-5")], _PAYLOAD)
         _violation(lambda: _strict(archive), match="negative size")
+
+
+_NEGATIVE = "-1000000000"
+_NEGATIVE_FORMS = {
+    # A directory's size is never rounded by tarfile: only the check after
+    # the member is built sees it.
+    "directory-behind-x": (b"x", [("size", _NEGATIVE)], b"5", "negative size"),
+    # A global size would be applied to every member after its offset is
+    # computed; the global keyword list refuses it first.
+    "global-g": (b"g", [("size", _NEGATIVE)], b"0", "global pax header"),
+    # A lone realsize reaches no sparse hook; the GNU.sparse.* check refuses.
+    "lone-sparse-realsize": (
+        b"x",
+        [("GNU.sparse.realsize", _NEGATIVE)],
+        b"5",
+        "sparse",
+    ),
+}
+
+
+@pytest.mark.parametrize("form", sorted(_NEGATIVE_FORMS))
+def test_negative_size_set_by_pax_rejected(form: str) -> None:
+    # On c36a930d the directory form lowered the declared total and so
+    # switched off the declared-size and ratio checks: accepted.
+    meta, records, typeflag, match = _NEGATIVE_FORMS[form]
+    body = b"".join(_pax_record(key, value) for key, value in records)
+    target = _header(b"d/" if typeflag == b"5" else b"b.py", 0, typeflag)
+    archive = _gzip(
+        [
+            _header(b"././@PaxHeader", len(body), meta),
+            _pad(body),
+            target,
+            *_member(b"a.py", _PAYLOAD),
+            _END,
+        ]
+    )
+    _violation(lambda: _strict(archive), match=match)
 
 
 # ── Runs of meta headers ──────────────────────────────────────────
@@ -622,9 +671,54 @@ class TestGlobalPaxKeywords:
         archive = _global_keywords(_GLOBAL_KEYWORDS_CEILING + 1)
         _violation(lambda: _strict(archive), match="global pax keywords")
 
-    def test_at_ceiling_accepted(self) -> None:
-        archive = _global_keywords(_GLOBAL_KEYWORDS_CEILING)
+    def test_listed_keywords_accepted(self) -> None:
+        records = list(_GLOBAL_KEYWORDS_ALLOWED.items())
+        archive = _pax_then_member(records, _PAYLOAD, typeflag=b"g")
         assert [e.arcname for e in _strict(archive)] == ["a.py"]
+
+    @pytest.mark.parametrize(
+        ("key", "value"),
+        [
+            ("path", "other.py"),
+            ("linkpath", "target.py"),
+            ("size", "12"),
+            ("uname", "student"),
+            ("gname", "class"),
+            ("GNU.sparse.realsize", "12"),
+            ("SCHILY.xattr.user.note", "x"),
+        ],
+    )
+    def test_unlisted_keyword_rejected(self, key: str, value: str) -> None:
+        archive = _pax_then_member([(key, value)], _PAYLOAD, typeflag=b"g")
+        _violation(lambda: _strict(archive), match="global pax header")
+
+    def test_global_path_refused_before_it_is_copied(self) -> None:
+        # The mechanism: tarfile copies a global path ending in "/" anew into
+        # every member -- 2 719 bytes held 301 MiB across 300 members. The
+        # refusal must come before the first copy.
+        record = _pax_record("path", "a" * (_META_CEILING - 64) + "/")
+        archive = _gzip(
+            [
+                _header(b"././@PaxHeader", len(record), b"g"),
+                _pad(record),
+                *(_header(b"e%03d.txt" % i, 0, b"0") for i in range(300)),
+                _END,
+            ]
+        )
+        assert len(archive) < 4096  # premise: the small upload of the finding
+        outcome: SecurityRejectedError | None = None
+        tracemalloc.start()
+        try:
+            try:
+                _strict(archive)
+            except SecurityRejectedError as exc:
+                outcome = exc
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert outcome is not None
+        assert "global pax header" in str(outcome)
+        assert peak < 8 * _MIB, f"peak {peak} bytes while refusing"
 
     @pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
     def test_git_archive_output_accepted(self, tmp_path: Path) -> None:
@@ -711,6 +805,20 @@ class TestSparseRejected:
         archive = _pax_then_member(
             _SPARSE_PAX["1.0"], data, member_name=b"GNUSparseFile.0/a.py"
         )
+        _violation(lambda: _strict(archive), match="sparse")
+
+    @pytest.mark.parametrize(
+        ("key", "value"),
+        [
+            ("GNU.sparse.realsize", "300000"),
+            ("GNU.sparse.name", "b.py"),
+            ("GNU.sparse.major", "2"),
+        ],
+    )
+    def test_lone_sparse_record_rejected(self, key: str, value: str) -> None:
+        # None of these reaches a _proc_gnusparse_* hook; realsize alone would
+        # make the member read past its own data.
+        archive = _pax_then_member([(key, value)], b"x")
         _violation(lambda: _strict(archive), match="sparse")
 
     def test_old_gnu_sparse_type_rejected(self) -> None:

@@ -31,8 +31,9 @@ each entry syntactically and structurally before yielding.
    :func:`_open_tar_gz_bounded` checks every header before tarfile acts on
    it -- a meta header body over 1 MiB, more than 4 meta headers in a row,
    metadata past its budget (max(4 MiB, 2 x archive_bytes)), a negative
-   size, more than 16 global PAX keywords, a sparse member, or a header or
-   meta body past the stream ceiling (max(100 x archive_bytes, unzipped
+   size, a global PAX keyword outside a short list of archive-wide ones (or
+   more than 16), a sparse member, or a header or meta body past the stream
+   ceiling (max(100 x archive_bytes, unzipped
    budget + 4 MiB) of decompressed stream) raises ``ARCHIVE_VIOLATION``.
    The ceiling counts skip-zone bytes too (layer 9); its floor keeps
    honest archives of many tiny files, whose headers compress past 100x,
@@ -85,11 +86,12 @@ each entry syntactically and structurally before yielding.
    ``verify_extension_matches_content`` (extension matches content).
 
 8. **PAX headers** -- bounded, not vetted: an oversized body, a run of
-   meta headers, metadata past its budget, too many global keywords and
-   sparse encodings are refused during the listing (layer 2). The records
-   themselves are parsed by ``tarfile`` and otherwise trusted; a PAX
-   ``path`` override becomes the member name and passes the same arcname
-   checks as any other name.
+   meta headers, metadata past its budget, a global keyword outside the
+   archive-wide list, any ``GNU.sparse.*`` record and a negative ``size``
+   are refused during the listing (layer 2). The other extended records are
+   parsed by ``tarfile`` and otherwise trusted; a PAX ``path`` override
+   becomes the member name and passes the same arcname checks as any other
+   name.
 
 9. **Denylist skip (№14 jurisdiction split)** -- the member loop
    separates HOSTILITY (traversal / symlink / device: whole-archive
@@ -168,7 +170,20 @@ _MAX_TAR_META_BYTES = 1024 * 1024
 # tarfile copies the global PAX keywords into EVERY following member, so their
 # cost multiplies by the member count (50 keywords over 60 000 empty headers:
 # +120 MB from a 134 KB upload). ``git archive`` writes one, the commit id.
+# _GLOBAL_PAX_KEYWORDS_ALLOWED below now caps the distinct keywords at eight;
+# this count is checked first and names an oversized set as such.
 _MAX_TAR_GLOBAL_PAX_KEYWORDS = 16
+
+# The only keywords a global PAX header (``g``) may carry: archive-wide
+# metadata. Any other would be applied to every following member -- ``path``,
+# ``linkpath``, ``size``, ``uname``, ``gname``, ``GNU.sparse.*`` rewrite each
+# one, and a ``path`` ending in ``/`` is even copied anew per member (2 719
+# bytes held 301 MiB across 300 members). Of the writers checked -- bsdtar,
+# GNU tar (``--format=posix`` included), ``git archive`` -- only git archive
+# writes a ``g``, with ``comment`` alone.
+_GLOBAL_PAX_KEYWORDS_ALLOWED = frozenset(
+    {"comment", "mtime", "atime", "ctime", "charset", "hdrcharset", "uid", "gid"}
+)
 
 # Most meta headers in a row before one member. tarfile follows such a run by
 # recursion, each frame holding its body (up to _MAX_TAR_META_BYTES) and its
@@ -756,7 +771,9 @@ class _BoundedTarInfo(tarfile.TarInfo):
     stream ceiling again before tarfile seeks -- inflates -- towards the next
     header. A negative size in the header is refused with the header; one a
     PAX ``size`` record sets is refused in ``_block``, through which tarfile
-    rounds every size it reads or skips. Each raises ``ARCHIVE_VIOLATION``.
+    rounds every size it reads or skips, or -- where tarfile never rounds it
+    (a directory's size) -- once the member is built. So are the member's
+    ``GNU.sparse.*`` records. Each raises ``ARCHIVE_VIOLATION``.
 
     ``listing`` is set per archive by :func:`_open_tar_gz_bounded`.
     """
@@ -769,6 +786,9 @@ class _BoundedTarInfo(tarfile.TarInfo):
             # A negative meta size would make tarfile read the rest of the
             # stream as the header body; on a member it lowers the declared
             # total and so weakens the declared-size and ratio checks.
+            # _block and the check after super() catch this too; it stays so
+            # the header is refused before tarfile acts on it, whatever path a
+            # future tarfile takes for its type.
             raise _tar_violation(
                 f"tar header {self.name!r} declares negative size {self.size}"
             )
@@ -782,11 +802,19 @@ class _BoundedTarInfo(tarfile.TarInfo):
             # Refused here, before tarfile walks its chain of extension blocks;
             # the member loop would refuse the type anyway.
             raise _tar_violation(f"sparse tar member {self.name!r} rejected")
+        # A ``g`` header's records are already in ``tf.pax_headers`` here,
+        # and tarfile copies them into this member only inside super().
         global_keywords = len(tf.pax_headers or ())
         if global_keywords > _MAX_TAR_GLOBAL_PAX_KEYWORDS:
             raise _tar_violation(
                 f"tar.gz carries {global_keywords} global pax keywords; "
                 f"max allowed: {_MAX_TAR_GLOBAL_PAX_KEYWORDS}"
+            )
+        unlisted = sorted(set(tf.pax_headers or ()) - _GLOBAL_PAX_KEYWORDS_ALLOWED)
+        if unlisted:
+            raise _tar_violation(
+                f"tar.gz global pax header carries {unlisted!r}; allowed: "
+                f"{sorted(_GLOBAL_PAX_KEYWORDS_ALLOWED)!r}"
             )
         # A run of meta headers is counted here and ended by the member it
         # describes; tarfile reads the whole run before building that member.
@@ -813,7 +841,22 @@ class _BoundedTarInfo(tarfile.TarInfo):
             )
 
         member: tarfile.TarInfo = super()._proc_member(tf)  # type: ignore[misc]
+        # GNU sparse records that reach none of the _proc_gnusparse_* hooks
+        # (a lone ``GNU.sparse.realsize``, say) still rewrite the member.
+        sparse_keys = sorted(
+            k for k in member.pax_headers if k.startswith("GNU.sparse.")
+        )
+        if sparse_keys:
+            raise _tar_violation(
+                f"sparse tar member {member.name!r} rejected ({sparse_keys!r})"
+            )
         member.pax_headers = {}
+        # A size a PAX record sets where tarfile never rounds it -- a
+        # directory's -- does not pass through _block.
+        if member.size < 0:
+            raise _tar_violation(
+                f"tar member {member.name!r} declares negative size {member.size}"
+            )
 
         # ``tf.offset`` is where the next header starts: tarfile inflates up to
         # it on its next step, so refuse before it gets there.
@@ -871,8 +914,11 @@ def _open_tar_gz_bounded(
     * metadata -- header blocks plus meta bodies -- past
       ``max(_TAR_META_FLOOR, _TAR_META_UPLOAD_FACTOR * len(archive_bytes))``;
     * a negative size, in the header or from a PAX ``size`` record;
-    * more than :data:`_MAX_TAR_GLOBAL_PAX_KEYWORDS` global PAX keywords;
-    * a sparse member in any encoding;
+    * more than :data:`_MAX_TAR_GLOBAL_PAX_KEYWORDS` global PAX keywords, or
+      one outside :data:`_GLOBAL_PAX_KEYWORDS_ALLOWED`, before tarfile copies
+      it into a member;
+    * a sparse member in any encoding, a lone ``GNU.sparse.*`` record
+      included;
     * a next header or a meta body past the stream ceiling,
       ``max(_COMPRESSION_RATIO_LIMIT * len(archive_bytes), max_unzipped_size
       + _TAR_META_FLOOR)`` bytes of decompressed stream -- skip-zone members

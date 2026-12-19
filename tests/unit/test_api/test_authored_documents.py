@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import io
+import threading
+import time
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -987,6 +989,48 @@ class TestPresentationSlideCountInspection:
             result = _presentation_slide_count("pptx", b"not a pptx at all")
         assert result is None
         assert any(e["event"] == "slide_count_inspect_failed" for e in logs)
+
+    def test_pdfs_are_opened_one_at_a_time(self) -> None:
+        """Zone 2 No. 25: PyMuPDF is never open in two threads at once.
+
+        The routes now run the count in worker threads, so two uploads can
+        count at the same time; PyMuPDF does not support use from several
+        threads, and the count holds one process-wide lock around it.
+        """
+        import fitz
+
+        real_open = fitz.open
+        guard = threading.Lock()
+        inside = 0
+        most = 0
+
+        def open_slowly(*args: Any, **kwargs: Any) -> Any:
+            nonlocal inside, most
+            with guard:
+                inside += 1
+                most = max(most, inside)
+            try:
+                time.sleep(0.05)  # long enough for the other threads to arrive
+                return real_open(*args, **kwargs)
+            finally:
+                with guard:
+                    inside -= 1
+
+        pdf = _make_pdf_bytes(3)
+        counts: list[int | None] = []
+        with patch.object(fitz, "open", open_slowly):
+            threads = [
+                threading.Thread(
+                    target=lambda: counts.append(_presentation_slide_count("pdf", pdf))
+                )
+                for _ in range(4)
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        assert counts == [3, 3, 3, 3]
+        assert most == 1
 
 
 class TestEnforcePresentationSlideCap:

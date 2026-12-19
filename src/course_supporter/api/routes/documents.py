@@ -22,8 +22,10 @@ Routes
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import hashlib
+import threading
 import uuid
 from typing import Annotated, Any, Final
 
@@ -358,6 +360,10 @@ ArqDep = Annotated[ArqRedis, Depends(get_arq_redis)]
 # ARQ worker (sub-area #4 / #7), not the request handler.
 _MAX_PRESENTATION_SLIDES: Final[int] = 100
 
+_PYMUPDF_LOCK: Final[threading.Lock] = threading.Lock()
+"""One PDF open at a time in this process: PyMuPDF does not support use from
+several threads, and the routes count slides in worker threads."""
+
 
 def _presentation_slide_count(ext: str, content: bytes) -> int | None:
     """Count slides/pages of a presentation upload for the slide-count gate.
@@ -366,7 +372,9 @@ def _presentation_slide_count(ext: str, content: bytes) -> int | None:
     KD-2.3-I 200 ms budget:
 
     * ``pdf`` -- PyMuPDF page count (mirrors the worker
-      ``_extract_pdf_pages`` open pattern).
+      ``_extract_pdf_pages`` open pattern), under :data:`_PYMUPDF_LOCK`:
+      the routes call this from worker threads, and PyMuPDF must not be used
+      from two at once.
     * ``pptx`` -- python-pptx slide count.
 
     Returns ``None`` (skip the gate, defer to the worker) for:
@@ -392,7 +400,7 @@ def _presentation_slide_count(ext: str, content: bytes) -> int | None:
 
     try:
         if ext_lower == "pdf":
-            with fitz.open(stream=content, filetype="pdf") as doc:
+            with _PYMUPDF_LOCK, fitz.open(stream=content, filetype="pdf") as doc:
                 return int(doc.page_count)
         return len(Presentation(io.BytesIO(content)).slides)
     except (fitz.FileDataError, PackageNotFoundError, zipfile.BadZipFile) as exc:
@@ -440,6 +448,47 @@ def _enforce_presentation_slide_cap(
         )
         logger.warning("stage1.rejected", **exc.as_log_dict())
         raise exc
+
+
+def _check_authored_file(
+    *,
+    filename: str,
+    content: bytes,
+    languages: list[str],
+    source_type: SourceType,
+    ext: str,
+) -> None:
+    """Stage 1 over an authored upload, then the presentation slide cap.
+
+    The whole synchronous, CPU-bound check of one authored file -- recovery
+    of a non-UTF-8 encoding, the screens, a PDF or PPTX opened to count its
+    slides -- in one function, so that an ``async def`` route awaits it in a
+    worker thread (``await asyncio.to_thread(_check_authored_file, ...)``)
+    instead of stopping the event loop for seconds on a large file.
+
+    Args:
+        filename: The file's name, as Stage 1 reads its extension.
+        content: The file's bytes.
+        languages: What the text is expected to be written in
+            (:func:`_verification_languages`), resolved by the caller: the
+            database is not touched from the thread.
+        source_type: The document's type; only a presentation is
+            slide-counted.
+        ext: The file's extension, for the slide count.
+
+    Returns:
+        Nothing: the file passed.
+
+    Raises:
+        SecurityRejectedError: Stage 1 or the slide cap refused the file.
+    """
+    run_stage1(
+        filename=filename,
+        content=content,
+        context="authored",
+        languages=languages,
+    )
+    _enforce_presentation_slide_cap(source_type, ext, content)
 
 
 async def _verification_languages(
@@ -610,6 +659,42 @@ def _title_from_file(name: str) -> str:
     return base[:MAX_TITLE_CHARS]
 
 
+def _read_test_file(
+    content: bytes, *, language: str | None, filename: str, name_source: str
+) -> LoadedDraft:
+    """A test's YAML file read as a draft, and named.
+
+    The synchronous, CPU-bound part of :func:`_create_written_test_from_file`
+    -- Stage 1 over the file and the YAML parse (``load_test_yaml``), the
+    screens of a name taken from the file (``screen_texts``) -- in one
+    function, so the route awaits it in a worker thread
+    (``await asyncio.to_thread(_read_test_file, ...)``) instead of running it
+    on the event loop.
+
+    Args:
+        content: The file's bytes.
+        language: The course's language, for Stage 1 and the screens.
+        filename: The file's name, as Stage 1 reads its extension.
+        name_source: The name the test takes when the file gives no
+            ``title`` -- the request's ``filename`` or the file's name, its
+            YAML extension dropped (:func:`_title_from_file`).
+
+    Returns:
+        The draft, with the file's ``title`` or else ``name_source``'s.
+
+    Raises:
+        DraftRefusedError: The file breaks a rule of the format.
+        SecurityRejectedError: A Stage 1 screen refused the file or a text.
+    """
+    loaded = load_test_yaml(content, language=language, filename=filename)
+    if loaded.title is None:
+        loaded = screen_texts(
+            LoadedDraft(title=_title_from_file(name_source), body=loaded.body),
+            language=language,
+        )
+    return loaded
+
+
 async def _create_written_test_from_file(
     *,
     session: AsyncSession,
@@ -647,14 +732,14 @@ async def _create_written_test_from_file(
     service = TestObjectService(session, ReadOnlyQueue())
     language = await service.course_language(root.id)
     try:
-        loaded = load_test_yaml(
-            content, language=language, filename=file.filename or "test.yaml"
+        # Off the event loop: Stage 1 and the YAML parse are CPU-bound.
+        loaded = await asyncio.to_thread(
+            _read_test_file,
+            content,
+            language=language,
+            filename=file.filename or "test.yaml",
+            name_source=filename or file.filename or "",
         )
-        if loaded.title is None:
-            named = _title_from_file(filename or file.filename or "")
-            loaded = screen_texts(
-                LoadedDraft(title=named, body=loaded.body), language=language
-            )
     except DraftRefusedError as exc:
         raise draft_refused(exc) from exc
     except SecurityRejectedError as exc:
@@ -833,18 +918,21 @@ async def create_document(
             pass
         else:
             try:
-                run_stage1(
+                languages = await _verification_languages(
+                    session,
+                    node_id=node_id,
+                    tenant_id=tenant.tenant_id,
+                    explicit=language,
+                )
+                # Off the event loop: seconds of CPU on a large file.
+                await asyncio.to_thread(
+                    _check_authored_file,
                     filename=upload_filename,
                     content=upload_content,
-                    context="authored",
-                    languages=await _verification_languages(
-                        session,
-                        node_id=node_id,
-                        tenant_id=tenant.tenant_id,
-                        explicit=language,
-                    ),
+                    languages=languages,
+                    source_type=source_type,
+                    ext=upload_ext,
                 )
-                _enforce_presentation_slide_cap(source_type, upload_ext, upload_content)
             except SecurityRejectedError as exc:
                 raise HTTPException(
                     status_code=400,
@@ -1101,19 +1189,20 @@ async def confirm_upload(
             pass
         else:
             try:
-                run_stage1(
+                languages = await _verification_languages(
+                    session,
+                    node_id=node_id,
+                    tenant_id=tenant.tenant_id,
+                    explicit=body.language,
+                )
+                # Off the event loop: seconds of CPU on a large file.
+                await asyncio.to_thread(
+                    _check_authored_file,
                     filename=actual_filename,
                     content=body_bytes,
-                    context="authored",
-                    languages=await _verification_languages(
-                        session,
-                        node_id=node_id,
-                        tenant_id=tenant.tenant_id,
-                        explicit=body.language,
-                    ),
-                )
-                _enforce_presentation_slide_cap(
-                    body.source_type, upload_ext, body_bytes
+                    languages=languages,
+                    source_type=body.source_type,
+                    ext=upload_ext,
                 )
             except SecurityRejectedError as exc:
                 raise HTTPException(

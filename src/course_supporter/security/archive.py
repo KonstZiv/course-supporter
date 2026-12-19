@@ -29,19 +29,23 @@ each entry syntactically and structurally before yielding.
    long-name and PAX header bodies whole into memory while it lists
    members, and inflates the stream to find each next header.
    :func:`_open_tar_gz_bounded` checks every header before tarfile acts on
-   it -- a meta header body over 1 MiB, a negative size, more than 16
-   global PAX keywords, a sparse member, or a next header past
-   ``100 x archive_bytes`` of decompressed stream raises
-   ``ARCHIVE_VIOLATION``. The stream ceiling counts skip-zone bytes too
-   (layer 9). For regular members it implies the total-ratio check above,
-   which still answers for a size a header claims without occupying any
-   stream (a directory).
+   it -- a meta header body over 1 MiB, more than 4 meta headers in a row,
+   metadata past its budget (max(4 MiB, 2 x archive_bytes)), a negative
+   size, more than 16 global PAX keywords, a sparse member, or a header or
+   meta body past the stream ceiling (max(100 x archive_bytes, unzipped
+   budget + 4 MiB) of decompressed stream) raises ``ARCHIVE_VIOLATION``.
+   The ceiling counts skip-zone bytes too (layer 9); its floor keeps
+   honest archives of many tiny files, whose headers compress past 100x,
+   acceptable. Where ``100 x archive_bytes`` is the larger term, the
+   ceiling implies the total-ratio check above; that check still answers
+   for a size a header claims without occupying any stream (a directory)
+   and for uploads small enough that the floor applies.
 
 3. **Bombs (CPU-bound decompression)** -- bounded by bytes, not by time.
    ZIP members are inflated only after their declared size and ratio pass,
    and reading stops at the byte budget; a tar.gz is inflated no further
-   than the stream ceiling of layer 2 (100 x the upload) plus one header
-   body of at most 1 MiB. No wall-clock limit is
+   than one 512-byte header block past the stream ceiling of layer 2. No
+   wall-clock limit is
    applied here, and none can be assumed upstream: callers include ARQ
    workers (base-archive normalization), outside any HTTP request timeout.
 
@@ -80,11 +84,12 @@ each entry syntactically and structurally before yielding.
    ``allowed_extensions`` membership check then
    ``verify_extension_matches_content`` (extension matches content).
 
-8. **PAX headers** -- bounded, not vetted: an oversized body, too many
-   global keywords and sparse encodings are refused during the listing
-   (layer 2). The records themselves are parsed by ``tarfile`` and
-   otherwise trusted; a PAX ``path`` override becomes the member name and
-   passes the same arcname checks as any other name.
+8. **PAX headers** -- bounded, not vetted: an oversized body, a run of
+   meta headers, metadata past its budget, too many global keywords and
+   sparse encodings are refused during the listing (layer 2). The records
+   themselves are parsed by ``tarfile`` and otherwise trusted; a PAX
+   ``path`` override becomes the member name and passes the same arcname
+   checks as any other name.
 
 9. **Denylist skip (№14 jurisdiction split)** -- the member loop
    separates HOSTILITY (traversal / symlink / device: whole-archive
@@ -147,7 +152,8 @@ SkipMatcher = Callable[[str], str | None]
 
 # Compression-ratio threshold above which an archive entry (ZIP) or
 # the whole archive (tar.gz) is treated as a bomb. For tar.gz it also caps
-# how far into the decompressed stream the member listing may go.
+# how far into the decompressed stream the member listing may go, never
+# below the unzipped budget plus _TAR_META_FLOOR (see _open_tar_gz_bounded).
 _COMPRESSION_RATIO_LIMIT = 100
 
 # Body ceiling for one tar meta header -- GNU long name / long link (``L`` /
@@ -164,6 +170,28 @@ _MAX_TAR_META_BYTES = 1024 * 1024
 # +120 MB from a 134 KB upload). ``git archive`` writes one, the commit id.
 _MAX_TAR_GLOBAL_PAX_KEYWORDS = 16
 
+# Most meta headers in a row before one member. tarfile follows such a run by
+# recursion, each frame holding its body (up to _MAX_TAR_META_BYTES) and its
+# parsed records until the member at the end is built: 40 chained ``x``
+# headers held +529 MB from a 7.6 MB upload, and ~330 empty ``L`` headers
+# (855 bytes) overflowed the interpreter stack. Real writers put at most two
+# in a row -- ``K`` + ``L`` from GNU tar and from bsdtar ``--format gnutar``;
+# PAX writers (bsdtar, GNU tar ``--format=posix``) one ``x``, ``git archive``
+# one ``g`` or ``x``.
+_MAX_TAR_META_RUN = 4
+
+# Metadata budget of one tar.gz listing: header blocks plus meta header
+# bodies, max(_TAR_META_FLOOR, _TAR_META_UPLOAD_FACTOR x the upload). tarfile
+# keeps every member -- its name included -- until the listing ends, so this
+# is what bounds that memory; the stream ceiling alone let it reach ~100x the
+# upload. Honest archives carry 0.06-0.76x the upload (a git archive of this
+# repository, the CPython stdlib, a real node_modules); only tiny ones exceed
+# it, and by little in absolute terms (300 files of 17 bytes: 150 KB of
+# header blocks in a 2.4 KB upload), which the floor absorbs. The same floor,
+# added to the unzipped budget, is the lowest stream ceiling.
+_TAR_META_FLOOR = 4 * 1024 * 1024
+_TAR_META_UPLOAD_FACTOR = 2
+
 _TAR_META_TYPES = frozenset(
     {
         tarfile.GNUTYPE_LONGNAME,
@@ -179,6 +207,7 @@ _TAR_META_TYPES = frozenset(
 # guard below turns that into a failure at startup instead.
 _TARINFO_HOOKS = (
     "_proc_member",
+    "_block",
     "_proc_gnusparse_00",
     "_proc_gnusparse_01",
     "_proc_gnusparse_10",
@@ -705,6 +734,16 @@ def _tar_violation(message: str) -> SecurityRejectedError:
     return SecurityRejectedError(ErrorCategory.ARCHIVE_VIOLATION, message)
 
 
+@dataclass(slots=True)
+class _TarListing:
+    """Bounds and running totals of one tar.gz listing."""
+
+    stream_ceiling: int
+    meta_budget: int
+    meta_run: int = 0
+    meta_bytes: int = 0
+
+
 class _BoundedTarInfo(tarfile.TarInfo):
     """A ``TarInfo`` that checks each tar header before ``tarfile`` acts on it.
 
@@ -712,17 +751,20 @@ class _BoundedTarInfo(tarfile.TarInfo):
     source documents as the extension point for subclasses; the subclass is
     passed through the public ``tarinfo=`` argument of :func:`tarfile.open`.
     The checks therefore run inside ``tarfile.open`` and ``getmembers()``:
-    those on the 512-byte header itself before a meta header's body is read,
-    the rest (a PAX ``size`` override, the stream ceiling) before tarfile
-    seeks -- inflates -- towards the next header. Each raises
-    ``ARCHIVE_VIOLATION``.
+    those on the 512-byte header itself -- the metadata budget and the
+    stream ceiling included -- before a meta header's body is read, the
+    stream ceiling again before tarfile seeks -- inflates -- towards the next
+    header. A negative size in the header is refused with the header; one a
+    PAX ``size`` record sets is refused in ``_block``, through which tarfile
+    rounds every size it reads or skips. Each raises ``ARCHIVE_VIOLATION``.
 
-    ``stream_ceiling`` is set per archive by :func:`_open_tar_gz_bounded`.
+    ``listing`` is set per archive by :func:`_open_tar_gz_bounded`.
     """
 
-    stream_ceiling: ClassVar[int] = 0
+    listing: ClassVar[_TarListing]
 
     def _proc_member(self, tf: tarfile.TarFile) -> tarfile.TarInfo:
+        listing = self.listing
         if self.size < 0:
             # A negative meta size would make tarfile read the rest of the
             # stream as the header body; on a member it lowers the declared
@@ -730,7 +772,8 @@ class _BoundedTarInfo(tarfile.TarInfo):
             raise _tar_violation(
                 f"tar header {self.name!r} declares negative size {self.size}"
             )
-        if self.type in _TAR_META_TYPES and self.size > _MAX_TAR_META_BYTES:
+        is_meta = self.type in _TAR_META_TYPES
+        if is_meta and self.size > _MAX_TAR_META_BYTES:
             raise _tar_violation(
                 f"tar {self.type!r} header body {self.size} bytes > limit "
                 f"{_MAX_TAR_META_BYTES}"
@@ -745,22 +788,54 @@ class _BoundedTarInfo(tarfile.TarInfo):
                 f"tar.gz carries {global_keywords} global pax keywords; "
                 f"max allowed: {_MAX_TAR_GLOBAL_PAX_KEYWORDS}"
             )
+        # A run of meta headers is counted here and ended by the member it
+        # describes; tarfile reads the whole run before building that member.
+        if is_meta:
+            listing.meta_run += 1
+            if listing.meta_run > _MAX_TAR_META_RUN:
+                raise _tar_violation(
+                    f"tar.gz has more than {_MAX_TAR_META_RUN} meta headers in a row"
+                )
+        else:
+            listing.meta_run = 0
+        # This header block plus the body tarfile is about to read.
+        body = self._block(self.size) if is_meta else 0
+        listing.meta_bytes += tarfile.BLOCKSIZE + body
+        if listing.meta_bytes > listing.meta_budget:
+            raise _tar_violation(
+                f"tar.gz metadata reaches {listing.meta_bytes} bytes > "
+                f"budget {listing.meta_budget}"
+            )
+        if is_meta and self.offset + tarfile.BLOCKSIZE + body > listing.stream_ceiling:
+            raise _tar_violation(
+                f"tar {self.type!r} header body at offset {self.offset} passes "
+                f"the stream ceiling {listing.stream_ceiling}"
+            )
 
         member: tarfile.TarInfo = super()._proc_member(tf)  # type: ignore[misc]
         member.pax_headers = {}
 
-        if member.size < 0:  # a PAX ``size`` record overrides the header's
-            raise _tar_violation(
-                f"tar member {member.name!r} declares negative size {member.size}"
-            )
         # ``tf.offset`` is where the next header starts: tarfile inflates up to
         # it on its next step, so refuse before it gets there.
-        if tf.offset > self.stream_ceiling:
+        if tf.offset > listing.stream_ceiling:
             raise _tar_violation(
                 f"tar.gz stream reaches offset {tf.offset} > "
-                f"{_COMPRESSION_RATIO_LIMIT}x the archive size"
+                f"ceiling {listing.stream_ceiling}"
             )
         return member
+
+    def _block(self, count: int) -> int:
+        # Every size tarfile reads or skips is rounded here -- a meta body, a
+        # member's data, the next-header offset after a PAX ``size`` record.
+        # Negative, it can move the next header backwards (Python 3.13.2) or
+        # end the listing silently (3.13.18 raises InvalidHeaderError, which
+        # TarFile.next() takes for the end of the archive).
+        if count < 0:
+            raise _tar_violation(
+                f"tar member {self.name!r} declares negative size {count}"
+            )
+        block: int = super()._block(count)  # type: ignore[misc]
+        return block
 
     # GNU sparse maps encoded in PAX records sit on members of a REGULAR type,
     # so the member loop would let them through, and version 1.0 reads its map
@@ -779,7 +854,9 @@ class _BoundedTarInfo(tarfile.TarInfo):
         raise _tar_violation("sparse tar member rejected (GNU sparse 1.0)")
 
 
-def _open_tar_gz_bounded(archive_bytes: bytes) -> tarfile.TarFile:
+def _open_tar_gz_bounded(
+    archive_bytes: bytes, *, max_unzipped_size: int
+) -> tarfile.TarFile:
     """Open ``archive_bytes`` as tar.gz with every header bounded before use.
 
     The seam between the extractor and the tar reader. Input: the raw upload.
@@ -790,19 +867,29 @@ def _open_tar_gz_bounded(archive_bytes: bytes) -> tarfile.TarFile:
 
     * a meta header body (``L`` / ``K`` / ``x`` / ``X`` / ``g``) over
       :data:`_MAX_TAR_META_BYTES`;
+    * more than :data:`_MAX_TAR_META_RUN` meta headers in a row;
+    * metadata -- header blocks plus meta bodies -- past
+      ``max(_TAR_META_FLOOR, _TAR_META_UPLOAD_FACTOR * len(archive_bytes))``;
     * a negative size, in the header or from a PAX ``size`` record;
     * more than :data:`_MAX_TAR_GLOBAL_PAX_KEYWORDS` global PAX keywords;
     * a sparse member in any encoding;
-    * a next header past ``_COMPRESSION_RATIO_LIMIT * len(archive_bytes)``
-      bytes of decompressed stream -- skip-zone members included, since
-      tarfile inflates them too while seeking past.
+    * a next header or a meta body past the stream ceiling,
+      ``max(_COMPRESSION_RATIO_LIMIT * len(archive_bytes), max_unzipped_size
+      + _TAR_META_FLOOR)`` bytes of decompressed stream -- skip-zone members
+      included, since tarfile inflates them too while seeking past.
 
     Within the bounds the result is a plain ``TarFile`` whose members carry
     empty ``pax_headers``: nothing here reads them, and tarfile would keep
-    each member's parsed PAX records for the whole listing (40 members with
-    ~1 MiB ``x`` headers: 270-318 MB of peak RSS instead of 36-43 MB). A replacement
+    each member's parsed PAX records for the whole listing (20 members with
+    ~1 MiB ``x`` headers beside 12 MiB of other content: 172 MB of peak RSS
+    instead of 33-38 MB). A replacement
     reader (an own parser, libarchive) keeps this contract and its caller
     does not change.
+
+    Args:
+        archive_bytes: The raw upload.
+        max_unzipped_size: The caller's unzipped budget; it sets the floor of
+            the stream ceiling.
 
     Raises:
         SecurityRejectedError: ``ARCHIVE_VIOLATION`` for a bound broken by
@@ -810,10 +897,18 @@ def _open_tar_gz_bounded(archive_bytes: bytes) -> tarfile.TarFile:
         tarfile.TarError: malformed input; the caller triages it with
             :func:`_tar_gz_open_failure`.
     """
-    ceiling = _COMPRESSION_RATIO_LIMIT * len(archive_bytes)
+    listing = _TarListing(
+        stream_ceiling=max(
+            _COMPRESSION_RATIO_LIMIT * len(archive_bytes),
+            max_unzipped_size + _TAR_META_FLOOR,
+        ),
+        meta_budget=max(_TAR_META_FLOOR, _TAR_META_UPLOAD_FACTOR * len(archive_bytes)),
+    )
 
     class _ForThisArchive(_BoundedTarInfo):
-        stream_ceiling = ceiling
+        pass
+
+    _ForThisArchive.listing = listing
 
     return tarfile.open(
         fileobj=io.BytesIO(archive_bytes), mode="r:gz", tarinfo=_ForThisArchive
@@ -833,7 +928,7 @@ def _extract_tar_gz(
     skip_matcher: SkipMatcher | None,
 ) -> Iterator[ExtractedFile | ClassifiedEntry]:
     try:
-        tf = _open_tar_gz_bounded(archive_bytes)
+        tf = _open_tar_gz_bounded(archive_bytes, max_unzipped_size=max_unzipped_size)
     except tarfile.TarError as exc:
         raise _tar_gz_open_failure(archive_bytes, exc) from exc
 

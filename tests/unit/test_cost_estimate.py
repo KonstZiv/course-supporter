@@ -322,7 +322,7 @@ class TestReview:
         project_criteria_evaluation  qwen3.7-max   33126 in, 9325 out 0.100825975
         project_review_explanation   qwen3.7-max   37064 in, 8192 out 0.101714192
             (stage ceiling: the line says 10 857, the estimate cuts it)
-        total: 0.210742152 (was 0.210761457; safety -113 in, -1 out = -0.000019305).
+        total: 0.210742152
         """
         estimate = _review(
             paths,
@@ -355,8 +355,7 @@ class TestReview:
     ) -> None:
         """The same work again: no attempt classifier.
 
-        0.210742152 - 0.004071705 = 0.206670447 (was 0.206689752; safety
-        -113 in, -1 out = -0.000019305).
+        0.210742152 - 0.004071705 = 0.206670447
         """
         estimate = _review(
             paths,

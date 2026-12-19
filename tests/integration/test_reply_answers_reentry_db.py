@@ -8,26 +8,45 @@ commit that stores the review (M-47). A failure between the two ends the
 submission ``failed`` with its replies still pending, and the next attempt
 answers them.
 
+M-49, d: a thread shows the Mentor's answers of a review the student has
+(``completed``, ``delivered``) only. The answer the failed review kept is not
+shown beside the next review's -- not to the student, not to the author, not
+to the next review's stages -- nor an answer of a review still under way.
+
 Built on the walks of ``test_reply_answers_e2e_db.py``.
 Run with ``--run-db --run-redis``.
 """
 
 from __future__ import annotations
 
+import uuid
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
 import pytest
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from course_supporter.homework.path_stages import REVIEW_EXPLANATION_WITH_REPLIES
+from course_supporter.api.routes.portal_submissions import read_portal_remark_threads
+from course_supporter.api.routes.student_submissions import (
+    get_student_submission_comments,
+)
+from course_supporter.homework.path_stages import (
+    CRITERIA_EVALUATION_WITH_REPLIES,
+    REVIEW_EXPLANATION_WITH_REPLIES,
+)
+from course_supporter.homework.remark_comments import build_remark_comment_repository
 from course_supporter.remark_kinds import CommentAuthor
+from course_supporter.storage.orm import HomeworkSubmission, RemarkComment
+from course_supporter.storage.remark_comment_repository import ThreadScope
 from tests.integration import test_reply_answers_e2e_db as replies
 from tests.integration.test_attempt_dedup_db import _first_review
 from tests.integration.test_attempt_ledger_db import _row
 from tests.integration.test_reply_answers_e2e_db import (
     _ON_THE_WORK,
+    _REPLIES_ON,
     _comments,
     _RepliesRouter,
     _reply,
@@ -88,3 +107,179 @@ class TestARunThatFailsAfterTheAnswersWereKept:
             "third": third_id,
             "marked by": reply.answered_in_submission_id,
         }
+
+
+# ── M-49, d: whose answers a thread shows ─────────────────────────────
+
+_FAILED_ANSWER = "Відповідь рецензії, яка впала до результату."
+"""The words of the failed review's answer, unlike any answer a review makes."""
+
+
+async def _answered_then_failed(
+    session_factory: async_sessionmaker[AsyncSession],
+    world: dict[str, Any],
+    tmp_path: Path,
+) -> tuple[uuid.UUID, uuid.UUID]:
+    """A reply; a review that answers it and fails before its result.
+
+    Returns the reply and the failed submission. The failed review's answer
+    is given words of its own, so a reader that shows it can be told apart.
+    """
+    first = await _first_review(session_factory, world, tmp_path)
+    on_work = await _reply(
+        session_factory, first, item_id="c3", body=_ON_THE_WORK, minute=0
+    )
+    router = _RepliesRouter(session_factory)
+    with patch(
+        "course_supporter.homework.path_runner.get_result_builder",
+        return_value=_BuildFails(),
+    ):
+        failed_id = await _walk_with_replies(session_factory, world, tmp_path, router)
+    assert (await _row(session_factory, failed_id)).status == "failed"
+    async with session_factory() as session:
+        changed = await session.execute(
+            update(RemarkComment)
+            .where(
+                RemarkComment.submission_id == failed_id,
+                RemarkComment.parent_id == on_work,
+                RemarkComment.author == CommentAuthor.MENTOR.value,
+            )
+            .values(body=_FAILED_ANSWER)
+        )
+        assert changed.rowcount == 1, "the failed review kept its answer"  # type: ignore[attr-defined]
+        await session.commit()
+    return on_work, failed_id
+
+
+def _mentor_under(threads: Any, reply_id: uuid.UUID) -> list[Any]:
+    return [
+        c
+        for thread in threads.threads
+        for c in thread.comments
+        if c.author == CommentAuthor.MENTOR and c.parent_id == reply_id
+    ]
+
+
+class TestTheThreadShowsTheAnswersOfAReviewGiven:
+    async def test_the_student_and_the_author_read_one_answer(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        task_world: dict[str, Any],
+        tmp_path: Path,
+    ) -> None:
+        """(4) Two answers are kept under the reply -- the failed review's and
+        the next one's -- and both doors show the one of the review given."""
+        on_work, failed_id = await _answered_then_failed(
+            session_factory, task_world, tmp_path
+        )
+        third_id = await _walk_with_replies(
+            session_factory, task_world, tmp_path, _RepliesRouter(session_factory)
+        )
+        third = await _row(session_factory, third_id)
+        assert third.status in {"completed", "delivered"}
+        kept = [
+            r
+            for r in await _comments(session_factory, task_world["student_id"])
+            if r.parent_id == on_work and r.author == CommentAuthor.MENTOR.value
+        ]
+        assert {r.submission_id for r in kept} == {failed_id, third_id}
+
+        class _Student:
+            student_id = task_world["student_id"]
+
+        tenant = SimpleNamespace(tenant_id=task_world["tenant_id"])
+        async with session_factory() as session:
+            with patch(
+                "course_supporter.homework.path_config.get_path_config",
+                return_value=_REPLIES_ON,
+            ):
+                portal = await read_portal_remark_threads(
+                    _Student(),  # type: ignore[arg-type]
+                    session,
+                    build_remark_comment_repository(session),
+                    third_id,
+                )
+                author = await get_student_submission_comments(
+                    task_world["student_id"],
+                    third_id,
+                    tenant,  # type: ignore[arg-type]
+                    session,
+                    build_remark_comment_repository(session),
+                )
+
+        for read in (portal, author):
+            (answer,) = _mentor_under(read, on_work)
+            assert answer.submission_id == third_id
+            assert answer.body != _FAILED_ANSWER
+            replies = [
+                c
+                for thread in read.threads
+                for c in thread.comments
+                if c.author == CommentAuthor.STUDENT
+            ]
+            assert on_work in {c.id for c in replies}, "the reply is never hidden"
+
+    async def test_the_next_review_is_not_shown_the_failed_answer(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        task_world: dict[str, Any],
+        tmp_path: Path,
+    ) -> None:
+        """(5) The stages of the next review read the reply, not the answer
+        the failed review kept."""
+        await _answered_then_failed(session_factory, task_world, tmp_path)
+        router = _RepliesRouter(session_factory)
+
+        await _walk_with_replies(session_factory, task_world, tmp_path, router)
+
+        assert REVIEW_EXPLANATION_WITH_REPLIES in router.read
+        for stage_name in (
+            CRITERIA_EVALUATION_WITH_REPLIES,
+            REVIEW_EXPLANATION_WITH_REPLIES,
+        ):
+            if stage_name in router.read:
+                assert _FAILED_ANSWER not in router.read[stage_name], stage_name
+        assert _ON_THE_WORK in router.read[REVIEW_EXPLANATION_WITH_REPLIES]
+
+    @pytest.mark.parametrize("under_way", ["received", "reviewing"])
+    async def test_an_answer_of_a_review_under_way_is_not_shown(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        task_world: dict[str, Any],
+        tmp_path: Path,
+        under_way: str,
+    ) -> None:
+        """(6) A review keeps its answers with its stages, before its result:
+        until the result, the thread does not show them."""
+        on_work, failed_id = await _answered_then_failed(
+            session_factory, task_world, tmp_path
+        )
+        failed = await _row(session_factory, failed_id)
+        assert failed.task_version is not None
+        scope = ThreadScope(
+            tenant_id=failed.tenant_id,
+            student_id=failed.student_id,
+            authored_document_id=failed.authored_document_id,
+            task_version=failed.task_version,
+        )
+
+        async def _answers_in_thread(status: str) -> list[uuid.UUID]:
+            async with session_factory() as session:
+                await session.execute(
+                    update(HomeworkSubmission)
+                    .where(HomeworkSubmission.id == failed_id)
+                    .values(status=status)
+                )
+                await session.commit()
+                found = await build_remark_comment_repository(session).thread(
+                    scope, ["c3"]
+                )
+            assert on_work in {c.id for c in found}, "the reply is never hidden"
+            return [
+                c.submission_id
+                for c in found
+                if c.author == CommentAuthor.MENTOR and c.parent_id == on_work
+            ]
+
+        assert await _answers_in_thread(under_way) == []
+        assert await _answers_in_thread("completed") == [failed_id]

@@ -42,13 +42,17 @@ Failure:
     (``arq.Retry``, at least :data:`_SETTLE_RETRY_DEFER_S` later, at most
     :data:`_SETTLE_RETRIES` times and never on the queue's last attempt): the
     re-entry finds the review ``completed`` or ``delivered``, calls no model,
-    delivers what is stored and settles (P6). Once the retries are spent the
-    review stays as it is, the reserve active, and an ERROR names the
-    submission and its action key; the stale-reserve release then ends the
-    reserve, and the review is charged nothing, as under S3. The settlement
-    of a submission a stage ended (``rejected``, ``mismatch``) is not asked
-    again (Billing, 19.12): the same ERROR names the status it ended in
-    (``ended_as``), and the stale-reserve release ends the reserve.
+    delivers what is stored and settles (P6). A finish (the delivery) that
+    raised re-queues the run the same way, with the same count (M-49, a) —
+    unless the caller's webhook already took the ``reviewed`` event, which a
+    re-queue would send twice: then nothing is asked again. Once the retries
+    are spent, or the event went out, the review stays as it is, the reserve
+    active, and an ERROR names the submission and its action key; the
+    stale-reserve release then ends the reserve, and the review is charged
+    nothing, as under S3. The settlement of a submission a stage ended
+    (``rejected``, ``mismatch``) is not asked again (Billing, 19.12): the same
+    ERROR names the status it ended in (``ended_as``), and the stale-reserve
+    release ends the reserve.
 """
 
 from __future__ import annotations
@@ -359,6 +363,93 @@ async def _settle_completed(port: FundsPort, context: SubmissionContext) -> bool
     return True
 
 
+@dataclass(slots=True)
+class _Sent:
+    """Whether the caller's webhook took the ``reviewed`` event in this run."""
+
+    reviewed: bool = False
+
+
+async def _deliver_and_settle(
+    session: AsyncSession,
+    hw_repo: HomeworkRepository,
+    port: FundsPort,
+    context: SubmissionContext,
+    *,
+    submission: HomeworkSubmission,
+    student: Student | None,
+    tenant: Tenant | None,
+    deliver: bool,
+    completed: bool,
+    job_id: uuid.UUID,
+    checkpoint: PathCheckpoint | None,
+    retried: int,
+    job_try: int,
+    log: Any,
+) -> tuple[Retry | None, bool]:
+    """Finish the review (when ``deliver``) and settle it.
+
+    Returns the re-queue to raise, or ``None``, and whether the review is
+    given — complete, its delivery done or its event sent — so the caller
+    knows if the builder's follow-up may run.
+
+    A finish that raised is asked again like a settlement that raised (M-49,
+    a; Billing's choice B of 19.12): the same re-queue, count and limits
+    (:func:`_requeue_or_give_up`) — unless the caller's webhook has already
+    taken the ``reviewed`` event, which a re-queue would send again. Then
+    nothing is asked again: the review stays ``completed``, the reserve
+    active, an ERROR says the event went out, and the stale-reserve release
+    ends the reserve with nothing charged (S3). Neither the review nor its
+    reserve is touched by the failure handler: nothing is raised but the
+    re-queue.
+    """
+    if deliver:
+        sent = _Sent()
+        try:
+            await _finish(
+                session,
+                hw_repo,
+                submission=submission,
+                student=student,
+                tenant=tenant,
+                completed=completed,
+                sent=sent,
+                log=log,
+            )
+        except Exception:
+            await session.rollback()
+            log.warning("path_finish_failed", event_sent=sent.reviewed, exc_info=True)
+            if sent.reviewed:
+                _given_up(
+                    context,
+                    step="finish",
+                    retries=retried,
+                    job_try=job_try,
+                    event_sent=True,
+                )
+                return None, True
+            again = await _requeue_or_give_up(
+                session,
+                context,
+                step="finish",
+                job_id=job_id,
+                checkpoint=checkpoint,
+                retried=retried,
+                job_try=job_try,
+            )
+            return again, False
+    again = await _settle_or_retry(
+        session,
+        port,
+        context,
+        job_id=job_id,
+        checkpoint=checkpoint,
+        retried=retried,
+        job_try=job_try,
+    )
+    return again, True
+
+
 async def _settle_or_retry(
     session: AsyncSession,
     port: FundsPort,
@@ -372,11 +463,38 @@ async def _settle_or_retry(
     """Settle a review given; the re-queue to raise when that failed, or ``None``.
 
     M-47, P5 (Billing's answer of 18.12). A settlement that raised is asked
-    again by the run itself: the re-queue goes back to the caller, which
-    raises it once the rest of its finish is done. ``retried`` is how many
-    times the settlement has re-queued the run so far; it is kept in the
-    checkpoint's ``retries`` — after the review is complete no stage runs
-    again, and the stages' count has no further use. No more than
+    again by the run itself (:func:`_requeue_or_give_up`): the re-queue goes
+    back to the caller, which raises it once the rest of its finish is done.
+    """
+    if await _settle_completed(port, context):
+        return None
+    return await _requeue_or_give_up(
+        session,
+        context,
+        step="settle",
+        job_id=job_id,
+        checkpoint=checkpoint,
+        retried=retried,
+        job_try=job_try,
+    )
+
+
+async def _requeue_or_give_up(
+    session: AsyncSession,
+    context: SubmissionContext,
+    *,
+    step: str,
+    job_id: uuid.UUID,
+    checkpoint: PathCheckpoint | None,
+    retried: int,
+    job_try: int,
+) -> Retry | None:
+    """The re-queue for a review's finish or settlement that raised, or ``None``.
+
+    ``step`` names which of the two raised (``finish`` or ``settle``).
+    ``retried`` is how many times either has re-queued the run so far; it is
+    kept in the checkpoint's ``retries`` — after the review is complete no
+    stage runs again, and the stages' count has no further use. No more than
     :data:`_SETTLE_RETRIES` of them, none on the queue's last attempt
     (``worker_max_tries``: the seam fails the job on a re-queue there), each
     at least :data:`_SETTLE_RETRY_DEFER_S` seconds later.
@@ -390,8 +508,6 @@ async def _settle_or_retry(
 
     from course_supporter.config import get_settings
 
-    if await _settle_completed(port, context):
-        return None
     settings = get_settings()
     if retried < _SETTLE_RETRIES and job_try < settings.worker_max_tries:
         if checkpoint is not None:
@@ -403,9 +519,9 @@ async def _settle_or_retry(
                     current_stage=None,
                 )
             except Exception:
-                # Often the same outage that failed the settlement. The
-                # re-queue stands: it, not the count, is what settles the
-                # review; ``job_try`` still bounds it.
+                # Often the same outage that failed the step. The re-queue
+                # stands: it, not the count, is what ends the review's road;
+                # ``job_try`` still bounds it.
                 await session.rollback()
                 logger.warning(
                     "path_settle_count_not_saved",
@@ -415,20 +531,35 @@ async def _settle_or_retry(
         logger.warning(
             "path_settle_retrying",
             submission_id=str(context.submission_id),
+            step=step,
             retries=retried + 1,
             limit=_SETTLE_RETRIES,
         )
         return Retry(
             defer=max(_SETTLE_RETRY_DEFER_S, settings.submission_path_retry_defer_s)
         )
+    _given_up(context, step=step, retries=retried, job_try=job_try)
+    return None
+
+
+def _given_up(
+    context: SubmissionContext,
+    *,
+    step: str,
+    retries: int,
+    job_try: int,
+    event_sent: bool = False,
+) -> None:
+    """The ERROR of a review left unsettled: its reserve waits for the stale release."""
     logger.error(
         "path_settle_given_up",
         submission_id=str(context.submission_id),
         action_key=review_key(context.submission_id),
-        retries=retried,
+        step=step,
+        retries=retries,
         job_try=job_try,
+        event_sent=event_sent,
     )
-    return None
 
 
 def _settle_retries(
@@ -438,7 +569,7 @@ def _settle_retries(
 
     Zero in the run that completes the review. A re-entry of a review given
     reads the count from the checkpoint: the commit of the review sets it
-    to zero, and each re-queue of :func:`_settle_or_retry` adds one. A review
+    to zero, and each re-queue of :func:`_requeue_or_give_up` adds one. A review
     with no checkpoint, or none of its result (a type without a builder),
     counts every earlier attempt of the job as one, or keeps its stages'
     count — fewer re-queues, never more than :data:`_SETTLE_RETRIES`.
@@ -522,33 +653,30 @@ async def _run_path(
     )
     if submission.status in _REVIEW_GIVEN:
         # Re-entered after the review was complete: the worker died before
-        # the seam's end of the job, or the settlement re-queued the run
-        # (M-47, P5). Nothing is left to run — no door, no model, no file:
-        # a ``completed`` review is delivered from what is stored, a
-        # ``delivered`` one not again, and either is settled (P6) — a
-        # repeated settlement writes nothing. The builder's follow-up is not
-        # run again: the run that completed the review ran it.
-        if submission.status == HomeworkStatus.COMPLETED.value:
-            log.info("path_already_completed")
-            await _finish(
-                session,
-                hw_repo,
-                submission=submission,
-                student=student,
-                tenant=tenant,
-                completed=True,
-                log=log,
-            )
-        else:
-            log.info("path_already_delivered")
-        again = await _settle_or_retry(
+        # the seam's end of the job, or the finish or the settlement
+        # re-queued the run (M-47, P5; M-49, a). Nothing is left to run — no
+        # door, no model, no file: a ``completed`` review is delivered from
+        # what is stored, a ``delivered`` one not again, and either is
+        # settled (P6) — a repeated settlement writes nothing. The builder's
+        # follow-up is not run again: the run that completed the review ran
+        # it, or — when its finish raised — the follow-up is not run at all.
+        completed = submission.status == HomeworkStatus.COMPLETED.value
+        log.info("path_already_completed" if completed else "path_already_delivered")
+        again, _given = await _deliver_and_settle(
             session,
+            hw_repo,
             port,
             ending,
+            submission=submission,
+            student=student,
+            tenant=tenant,
+            deliver=completed,
+            completed=True,
             job_id=job_id,
             checkpoint=resumed,
             retried=_settle_retries(submission.status, resumed, job_try),
             job_try=job_try,
+            log=log,
         )
         if again is not None:
             raise again
@@ -769,24 +897,23 @@ async def _run_path(
             # is the settlement's (P5) — no stage runs after the result.
             checkpoint = checkpoint.model_copy(update={"retries": 0})
             await save_checkpoint(session, job_id, checkpoint, current_stage=None)
-        await _finish(
+        again, given = await _deliver_and_settle(
             session,
             hw_repo,
+            port,
+            context,
             submission=submission,
             student=student,
             tenant=tenant,
-            log=log,
-        )
-        again = await _settle_or_retry(
-            session,
-            port,
-            context,
+            deliver=True,
+            completed=False,
             job_id=job_id,
             checkpoint=checkpoint,
             retried=_settle_retries(entered_as, checkpoint, job_try),
             job_try=job_try,
+            log=log,
         )
-        if builder is not None:
+        if builder is not None and given:
             await _after_delivery(builder, build_context, log=log)
         if again is not None:
             raise again
@@ -1370,6 +1497,7 @@ async def _finish(
     student: Student | None,
     tenant: Tenant | None,
     completed: bool = False,
+    sent: _Sent | None = None,
     log: Any,
 ) -> None:
     """Complete the revision and deliver its result, with today's own code.
@@ -1381,6 +1509,10 @@ async def _finish(
 
     ``completed`` — the revision is already complete (a run re-entered after
     it was), so only the delivery is left.
+
+    ``sent`` hears, before the status that records it, that the caller's
+    webhook took the ``reviewed`` event: a failure after that point must not
+    re-queue the delivery and send the event twice (M-49, a).
     """
     from course_supporter.homework.webhook import (
         build_reviewed_payload,
@@ -1401,6 +1533,8 @@ async def _finish(
             session=session,
         )
         if delivered:
+            if sent is not None:
+                sent.reviewed = True
             await hw_repo.update_status(submission.id, "delivered")
     await session.commit()
     log.info("path_finished")

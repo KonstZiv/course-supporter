@@ -415,14 +415,18 @@ async def move_node(
             status_code=422,
             detail=(
                 "A node can be moved only within its course; "
-                "moving it to the root is not allowed."
+                "moving it to the root is not allowed. "
+                "Choose a parent node in the same course."
             ),
         )
 
     if getattr(node, "parent_id", None) is None:
         raise HTTPException(
             status_code=422,
-            detail="A course cannot be moved under another node.",
+            detail=(
+                "A course root cannot be moved. "
+                "Move its sections within the course instead."
+            ),
         )
 
     node_root = await repo.get_root_for(node_id, tenant_id=tenant.tenant_id)
@@ -430,7 +434,10 @@ async def move_node(
     if node_root is None or target_root is None or node_root.id != target_root.id:
         raise HTTPException(
             status_code=422,
-            detail="A node can be moved only within its course.",
+            detail=(
+                "A node can be moved only within its course. "
+                "Choose a parent node in the same course."
+            ),
         )
 
     try:

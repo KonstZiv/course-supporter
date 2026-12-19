@@ -45,7 +45,10 @@ Failure:
     delivers what is stored and settles (P6). Once the retries are spent the
     review stays as it is, the reserve active, and an ERROR names the
     submission and its action key; the stale-reserve release then ends the
-    reserve, and the review is charged nothing, as under S3.
+    reserve, and the review is charged nothing, as under S3. The settlement
+    of a submission a stage ended (``rejected``, ``mismatch``) is not asked
+    again (Billing, 19.12): the same ERROR names the status it ended in
+    (``ended_as``), and the stale-reserve release ends the reserve.
 """
 
 from __future__ import annotations
@@ -720,13 +723,16 @@ async def _run_path(
             )
             if not outcome.carry_on:
                 await _end_path_early(session, hw_repo, submission_id, outcome, log=log)
-                # No re-queue here: a re-entry of a refused or mismatched
-                # submission ends at its door and settles nothing (finding 4).
+                # No re-queue here (Billing, 19.12, option B): a re-entry of a
+                # refused or mismatched submission ends at its door and
+                # settles nothing (finding 4). The reserve stays active until
+                # the stale-reserve release, and nothing is charged (S3).
                 if not await _settle_completed(port, context):
                     log.error(
                         "path_settle_given_up",
                         action_key=review_key(submission_id),
                         retries=0,
+                        ended_as=outcome.terminal_status,
                     )
                 return
 

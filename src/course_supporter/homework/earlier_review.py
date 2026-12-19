@@ -5,7 +5,9 @@ Purpose:
     evaluation stage counts the state of each remark from its rows (task 12a),
     the review's builder words a fixed criterion by its explanation, the
     explanation is shown its own remark on a criterion still open (task 13,
-    explanation side; the product owner's decision A of 2026-11-23), and the
+    explanation side; the product owner's decision A of 2026-11-23) and, on
+    the stage with replies, on a criterion a reply of the student stands under
+    in whatever state (Z-5, 2026-12-19), and the
     evaluation of a text type is shown what changed in the work and what the
     earlier review found (task 13, K4; the operator's decisions П1 and П2 of
     2026-11-23). The earlier attempt is read here, in one place, so every

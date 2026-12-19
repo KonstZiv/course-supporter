@@ -416,8 +416,11 @@ class PreviousRemark:
 
     Shown beside a criterion whose remark stayed open — credited neither then
     nor now (task 13, decision A) — so that the remark is not repeated word
-    for word and the attempt is acknowledged. The words of a review, never a
-    fact: the verdict's own fields weigh more.
+    for word and the attempt is acknowledged; and, on the stage with replies,
+    beside a criterion a reply of the student stands under, whatever its state
+    is now, ``met`` included (Z-5): the reply is about this remark, and an
+    honest answer first says whether it was right then. The words of a review,
+    never a fact: the verdict's own fields weigh more.
     """
 
     what: str

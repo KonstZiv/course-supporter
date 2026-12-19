@@ -1536,7 +1536,6 @@ class TestAListCutShortIsMarkedSo:
         assert shown[-1] == "… and 6 more"
         assert f"changed: solution.md :: Задача {_SECTIONS}" not in shown
 
-    @pytest.mark.xfail(strict=True, reason="Z-5, M-53: the cut list is not marked")
     async def test_the_cut_list_is_marked_incomplete(
         self,
         db_session: AsyncSession,

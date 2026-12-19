@@ -54,7 +54,11 @@ its prompts are ``v6.md`` and ``v6_with_replies.md``: v5's with one rule,
 "One cause, one remark", and the slot that shows them. Since Z-5 the stage
 with replies reads ``v7_with_replies.md``: v6_with_replies with the block that
 asks to judge an objection first on the remark's merit then, on the work it
-was given to, and only then on how things stand now.
+was given to, and only then on how things stand now. The list of changes is
+cut at a few lines (``work_blocks.change_lines``), and the place of a remark
+can be among those not shown: a list that is cut carries
+``work_changes_incomplete`` beside it, and v7 says so in a line of its own
+after the slot (:func:`~course_supporter.homework.work_blocks.is_cut`).
 
 The answer is held twice, as the evaluation's is. On the wire, by the strict
 schema of :class:`~course_supporter.homework.verdict_explanation.ExplanationAnswer`
@@ -90,6 +94,7 @@ from course_supporter.homework.verdict_explanation import (
     read_explanation,
     read_explanation_with_replies,
 )
+from course_supporter.homework.work_blocks import is_cut
 from course_supporter.llm.error_categories import StructuralRetryError
 from course_supporter.remark_kinds import CommentTopic
 
@@ -175,7 +180,9 @@ class ExplanationInput:
             the previous attempt, one line each (task 13b,
             ``earlier_review.read_work_changes``), on a text type's stage —
             empty when there is none to show; ``None`` on the project's,
-            whose request has no slot for them and stays what it was.
+            whose request has no slot for them and stays what it was. A
+            list the last line of which counts blocks not shown is cut
+            (:func:`~course_supporter.homework.work_blocks.is_cut`).
     """
 
     task_title: str
@@ -303,6 +310,8 @@ def render_context(shown: ExplanationInput) -> dict[str, Any]:
     and of a criterion, present only when the input carries them; so is the
     hint's rung of a criterion (task 12b). ``work_changes`` is a variable of
     a text type's request alone (task 13b): the project's are what they were.
+    ``work_changes_incomplete`` goes with it only when the list is cut (Z-5):
+    a request with a whole list has the variables it had.
     """
     context: dict[str, Any] = {
         "task_title": shown.task_title,
@@ -334,6 +343,8 @@ def render_context(shown: ExplanationInput) -> dict[str, Any]:
         context["replies"] = _replies_for_prompt(shown.replies)
     if shown.work_changes is not None:
         context["work_changes"] = list(shown.work_changes)
+        if is_cut(shown.work_changes):
+            context["work_changes_incomplete"] = True
     return context
 
 

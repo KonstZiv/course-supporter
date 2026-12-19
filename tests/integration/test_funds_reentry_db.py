@@ -493,7 +493,9 @@ class TestAFailureAfterTheReviewWasCompleted:
 
 
 def _after_the_review_raises(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Something not a re-queue raises once the review is complete and delivered.
+    """Something not a re-queue raises once the review is given to the student.
+
+    Given: ``completed`` in the portal's mode, ``delivered`` with a webhook.
 
     The settlement's own step (``_settle_or_retry``) raises in place of
     settling: an error the body does not foresee, so it reaches the body's
@@ -523,7 +525,7 @@ class TestTheFailureHandlerAfterTheReviewWasGiven:
     """
 
     @pytest.mark.parametrize("in_app", _GIVEN)
-    async def test_a_failure_after_completed_leaves_it_completed(
+    async def test_a_failure_after_completed_leaves_the_review_given(
         self,
         session_factory: async_sessionmaker[AsyncSession],
         journal: dict[str, Any],
@@ -684,6 +686,10 @@ class TestTheStartupPassLeavesAnEndedSubmission:
 
         after = await _jobs(session_factory, seed["submission_id"])
         assert len(after) == before, [(j.id, j.status) for j in after]
+
+
+class TestTheStartupPassContinuesAHeldRevision:
+    """M-49, g: the filter of No 7 leaves the holds the pass exists for."""
 
     async def test_a_revision_held_for_its_criteria_list_is_continued(
         self,

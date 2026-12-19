@@ -47,6 +47,14 @@ Interface:
     (``thread``) shows the Mentor's answers of a review the student has
     (``completed``, ``delivered``) only: the answers a failed review kept are
     not shown, nor those of a review still under way (M-49, d).
+
+    The same rule decides whether a reply IS answered, for every reader: its
+    mark counts only while it names a live submission whose review the
+    student has (``homework_repository.ATTEMPT_STATUSES``).
+    A mark left by a review that failed — after its result was committed, or
+    set by the older code at the stage of the answers — counts for nothing:
+    the reply reads as unanswered in the threads, waits for the next review,
+    and that review's mark replaces it (ultrareview of #779, 1 and 3).
 """
 
 from __future__ import annotations
@@ -57,13 +65,13 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Select, and_, func, not_, select, update
+from sqlalchemy import ColumnElement, Select, and_, func, not_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from course_supporter.remark_kinds import CommentAuthor, CommentKind, CommentTopic
+from course_supporter.storage.homework_repository import ATTEMPT_STATUSES
 from course_supporter.storage.orm import (
-    HomeworkStatus,
     HomeworkSubmission,
     RemarkComment,
     Student,
@@ -72,8 +80,19 @@ from course_supporter.storage.orm import (
 _STUDENT = CommentAuthor.STUDENT.value
 _MENTOR = CommentAuthor.MENTOR.value
 
-_REVIEW_GIVEN = (HomeworkStatus.COMPLETED.value, HomeworkStatus.DELIVERED.value)
-"""The statuses of a submission whose review the student has (M-49, d)."""
+
+def _review_given(submission: type[HomeworkSubmission]) -> ColumnElement[bool]:
+    """Is ``submission`` (a row, or an alias of one) a live one the student has?
+
+    A review the student has: ``ATTEMPT_STATUSES`` (``completed``,
+    ``delivered``) and not deleted. For an outer-joined alias with no row the
+    whole condition is false, never NULL: ``id IS NOT NULL`` leads it.
+    """
+    return and_(
+        submission.id.is_not(None),
+        submission.deleted_at.is_(None),
+        submission.status.in_(ATTEMPT_STATUSES),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,7 +211,8 @@ class ThreadScope:
     task_version: str
 
 
-def _record(row: RemarkComment) -> CommentRecord:
+def _record(row: RemarkComment, *, answered: bool = True) -> CommentRecord:
+    """The record of ``row``; ``answered`` — does its mark count (module)?"""
     return CommentRecord(
         id=row.id,
         submission_id=row.submission_id,
@@ -202,7 +222,7 @@ def _record(row: RemarkComment) -> CommentRecord:
         kind=CommentKind(row.kind),
         body=row.body,
         created_at=row.created_at,
-        answered_in_submission_id=row.answered_in_submission_id,
+        answered_in_submission_id=row.answered_in_submission_id if answered else None,
         topic=CommentTopic(row.topic) if row.topic is not None else None,
         topic_confidence=row.topic_confidence,
         hostile_category=row.hostile_category,
@@ -290,7 +310,10 @@ class SqlRemarkCommentRepository:
         review the student has (``completed``, ``delivered``) only: a review
         that failed after its answers were kept, or one still under way, has
         none here, so the next review's answer is the only one under the
-        reply (M-49, d). The student's own comments are all shown.
+        reply (M-49, d). The student's own comments are all shown; a reply
+        reads as answered (``answered_in_submission_id``) only while its mark
+        names such a review — a mark that does not is handed back empty
+        (module docstring).
 
         Every reader of a thread goes through here: the portal and the
         school's channel (``reply_core.read_threads``), the author's view of
@@ -300,46 +323,64 @@ class SqlRemarkCommentRepository:
         """
         if not item_ids:
             return []
-        stmt = _live(select(RemarkComment)).where(
-            RemarkComment.tenant_id == scope.tenant_id,
-            RemarkComment.student_id == scope.student_id,
-            RemarkComment.authored_document_id == scope.authored_document_id,
-            RemarkComment.task_version == scope.task_version,
-            RemarkComment.item_id.in_(list(item_ids)),
-            not_(
-                and_(
-                    RemarkComment.author == _MENTOR,
-                    RemarkComment.kind == CommentKind.ANSWER.value,
-                    HomeworkSubmission.status.not_in(_REVIEW_GIVEN),
-                )
-            ),
+        answered_by = aliased(HomeworkSubmission)
+        held = _review_given(answered_by)
+        stmt = (
+            _live(select(RemarkComment, held))
+            .outerjoin(
+                answered_by, answered_by.id == RemarkComment.answered_in_submission_id
+            )
+            .where(
+                RemarkComment.tenant_id == scope.tenant_id,
+                RemarkComment.student_id == scope.student_id,
+                RemarkComment.authored_document_id == scope.authored_document_id,
+                RemarkComment.task_version == scope.task_version,
+                RemarkComment.item_id.in_(list(item_ids)),
+                not_(
+                    and_(
+                        RemarkComment.author == _MENTOR,
+                        RemarkComment.kind == CommentKind.ANSWER.value,
+                        HomeworkSubmission.status.not_in(ATTEMPT_STATUSES),
+                    )
+                ),
+            )
         )
-        rows = await self._session.scalars(
+        rows = await self._session.execute(
             stmt.order_by(RemarkComment.created_at, RemarkComment.id)
         )
-        return [_record(row) for row in rows]
+        return [_record(row, answered=bool(counts)) for row, counts in rows.tuples()]
 
     async def unanswered_student_replies(
         self, *, tenant_id: uuid.UUID, submission_ids: Collection[uuid.UUID]
     ) -> list[CommentRecord]:
         """The student's replies on these submissions no review has answered.
 
-        One query for the whole set, each reply once; oldest first (by
-        ``created_at``, then by ``id``) across the submissions, judged or not;
-        live submissions and a live student only. No submissions, no query.
+        A reply with no mark, or with a mark that names no live review the
+        student has (module docstring): its review failed, and the reply is
+        the next review's to answer. One query for the whole set, each reply
+        once; oldest first (by ``created_at``, then by ``id``) across the
+        submissions, judged or not; live submissions and a live student only.
+        No submissions, no query.
         """
         if not submission_ids:
             return []
-        stmt = _live(select(RemarkComment)).where(
-            RemarkComment.tenant_id == tenant_id,
-            RemarkComment.submission_id.in_(list(submission_ids)),
-            RemarkComment.author == _STUDENT,
-            RemarkComment.answered_in_submission_id.is_(None),
+        answered_by = aliased(HomeworkSubmission)
+        stmt = (
+            _live(select(RemarkComment))
+            .outerjoin(
+                answered_by, answered_by.id == RemarkComment.answered_in_submission_id
+            )
+            .where(
+                RemarkComment.tenant_id == tenant_id,
+                RemarkComment.submission_id.in_(list(submission_ids)),
+                RemarkComment.author == _STUDENT,
+                not_(_review_given(answered_by)),
+            )
         )
         rows = await self._session.scalars(
             stmt.order_by(RemarkComment.created_at, RemarkComment.id)
         )
-        return [_record(row) for row in rows]
+        return [_record(row, answered=False) for row in rows]
 
     async def mark_screened(
         self, *, tenant_id: uuid.UUID, comment_id: uuid.UUID, mark: ScreenMark
@@ -390,7 +431,8 @@ class SqlRemarkCommentRepository:
 
         Raises:
             ValueError: an answer names no student's reply of this tenant, or
-                a reply another review has answered.
+                a reply another review has answered — one the student has; a
+                mark of a review that failed answers nothing (module).
         """
         if not answers:
             return
@@ -409,10 +451,27 @@ class SqlRemarkCommentRepository:
         if unknown:
             msg = f"no student's reply of this tenant: {unknown}"
             raise ValueError(msg)
+        marks = {
+            row.answered_in_submission_id
+            for row in replies.values()
+            if row.answered_in_submission_id not in (None, submission_id)
+        }
+        held = (
+            set(
+                await self._session.scalars(
+                    select(HomeworkSubmission.id).where(
+                        HomeworkSubmission.id.in_(marks),
+                        _review_given(HomeworkSubmission),
+                    )
+                )
+            )
+            if marks
+            else set()
+        )
         elsewhere = sorted(
             str(row.id)
             for row in replies.values()
-            if row.answered_in_submission_id not in (None, submission_id)
+            if row.answered_in_submission_id in held
         )
         if elsewhere:
             msg = f"replies another review has answered: {elsewhere}"
@@ -456,12 +515,13 @@ class SqlRemarkCommentRepository:
         """Mark answered by ``submission_id`` each reply its review answered.
 
         The student's replies under an answer (``kind = answer``) that the
-        Mentor gave in the review of ``submission_id``, not yet marked by any
-        review. Called by the body of the path in the transaction that stores
-        the review with those answers — never earlier (M-47, finding 13). A
-        reply another review has marked keeps its mark; called again, it
-        changes nothing. Flushes, never commits; the objects of the session
-        read the new marks.
+        Mentor gave in the review of ``submission_id``, not yet answered: with
+        no mark, or with one that counts for nothing (module docstring), which
+        this mark replaces. Called by the body of the path in the transaction
+        that stores the review with those answers — never earlier (M-47,
+        finding 13). A reply another review the student has marked keeps its
+        mark; called again, it changes nothing. Flushes, never commits; the
+        objects of the session read the new marks.
         """
         answered = select(RemarkComment.parent_id).where(
             RemarkComment.tenant_id == tenant_id,
@@ -476,7 +536,14 @@ class SqlRemarkCommentRepository:
                 RemarkComment.tenant_id == tenant_id,
                 RemarkComment.author == _STUDENT,
                 RemarkComment.id.in_(answered),
-                RemarkComment.answered_in_submission_id.is_(None),
+                or_(
+                    RemarkComment.answered_in_submission_id.is_(None),
+                    RemarkComment.answered_in_submission_id.not_in(
+                        select(HomeworkSubmission.id).where(
+                            _review_given(HomeworkSubmission)
+                        )
+                    ),
+                ),
             )
             .values(answered_in_submission_id=submission_id)
             .execution_options(synchronize_session="fetch")

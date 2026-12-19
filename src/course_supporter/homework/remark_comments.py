@@ -25,9 +25,11 @@ Interface:
 
 What "the replies to answer" are:
     The student's replies that no review has answered yet
-    (``answered_in_submission_id`` empty; a review marks the replies it
-    answered only with its result, so the answers of a review that failed
-    before its result leave a reply to answer — M-47, finding 13) to the
+    (``answered_in_submission_id`` empty, or naming no live submission in
+    ``completed`` / ``delivered``; a review marks the replies it answered
+    only with its result, so a review that failed — before its result or
+    after it — leaves a reply to answer: M-47, finding 13; ultrareview of
+    #779, 1 and 3) to the
     remarks of ANY of their
     attempts at the task read against the version of the task in force now
     — every live submission of theirs on the task that got a review, the
@@ -125,7 +127,9 @@ class RemarkCommentRepository(Protocol):
 
         Every reply of the student, but the Mentor's answers of a submission
         ``completed`` or ``delivered`` only, oldest first (by ``created_at``,
-        then by ``id``).
+        then by ``id``). A reply's ``answered_in_submission_id`` is handed
+        back only while it names a live submission ``completed`` or
+        ``delivered``; otherwise it is empty, and the reply unanswered.
         """
         ...
 
@@ -134,8 +138,9 @@ class RemarkCommentRepository(Protocol):
     ) -> list[CommentRecord]:
         """The student's replies on these submissions no review has answered.
 
-        Each reply once, oldest first across the submissions, judged or not;
-        no submissions, no replies.
+        No mark, or a mark that names no live submission ``completed`` or
+        ``delivered``. Each reply once, oldest first across the submissions,
+        judged or not; no submissions, no replies.
         """
         ...
 

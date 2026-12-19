@@ -632,6 +632,31 @@ class TestCheckout:
             1,
         )
 
+    async def test_the_payers_text_in_the_package_stays_out_of_the_reason(
+        self, session_factory: async_sessionmaker[AsyncSession], world: World
+    ) -> None:
+        """The payer writes ``metadata[package_id]``: the row keeps it in its
+        column, the reason never quotes it (code review, Б-2)."""
+        ref = await _checkout(
+            session_factory, world, account=world.alice, package="small"
+        )
+        response = await _send(
+            _paid(
+                world,
+                "payers-text",
+                account=world.alice,
+                package="me@example.org\nforged line",
+                product="prod_small_test",
+                checkout_ref=ref,
+            )
+        )
+        row = await _failed_for_a_person(
+            session_factory, world, "payers-text", response
+        )
+        assert row.package_id == "me@example.org\nforged line"
+        assert row.error is not None and "forged" not in row.error
+        assert await _seen(session_factory, world) == Seen(0, 0, 0, 1, 0)
+
     async def test_a_package_not_in_the_catalog_credits_nothing(
         self, session_factory: async_sessionmaker[AsyncSession], world: World
     ) -> None:

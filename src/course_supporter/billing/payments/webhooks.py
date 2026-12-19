@@ -419,7 +419,9 @@ def _product_refusal(
     and (c)); None when it is."""
     package = catalog.package(event.package_id)
     if package is None:
-        return f"package {event.package_id} is not in the catalog"
+        # Not the package's id: the payer can write it (custom data); the
+        # row keeps it in its own column.
+        return "the package the purchase names is not in the catalog"
     mode = "test" if test_mode else "live"
     expected = catalog.provider_item(provider, package.id, test_mode=test_mode)
     if expected is None:

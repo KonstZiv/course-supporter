@@ -566,8 +566,10 @@ class TestRefusedAndFailed:
         event = await _event(session_factory, world.event("unknown-package"))
         assert event is not None and event.state == "failed"
         assert event.error == (
-            "package x is not in the catalog: nothing credited, for a person to settle"
+            "the package the purchase names is not in the catalog: "
+            "nothing credited, for a person to settle"
         )
+        assert event.package_id == "x"  # in its column, not in the reason
 
 
 # ── Refunds, chargeback, other events ──────────────────────────────────

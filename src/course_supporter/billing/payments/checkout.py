@@ -291,9 +291,11 @@ async def checkout_refusal(
     if checkout.account_id != event.account_id:
         return f"checkout {ref} is of another account"
     if checkout.package_id != event.package_id:
+        # The checkout's package is the platform's; the event's is the
+        # payer's text, so it stays out of the reason (the row keeps it).
         return (
             f"checkout {ref} is of package {checkout.package_id}, "
-            f"the purchase names {event.package_id}"
+            "not of the one the purchase names"
         )
     credited = await session.scalar(
         select(BillingBatch.id).where(

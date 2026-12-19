@@ -75,7 +75,7 @@ from course_supporter.homework.path_stages import (
     StageOutcome,
     _execution,
 )
-from course_supporter.homework.reply_source import RepliesRead
+from course_supporter.homework.reply_source import RepliesRead, default_reply_source
 from course_supporter.homework.review_explanation import (
     explain_verdicts,
     explanation_input,
@@ -108,6 +108,7 @@ from course_supporter.storage.orm import (
     ExternalServiceCall,
     HomeworkSubmission,
     Job,
+    RemarkComment,
     Student,
     Tenant,
 )
@@ -1796,6 +1797,47 @@ class TestAnObjectionIsAnsweredOnItsMerit:
         # Only the criterion under which there is a reply: no other fixed one.
         assert [cid for cid, c in shown.items() if "previous_remark" in c] == ["c4"]
         assert len(replies.kept) == 1
+
+    async def test_the_same_through_the_stores_own_rules_for_a_reply(
+        self,
+        db_session: AsyncSession,
+        submission: HomeworkSubmission,
+        doc: AuthoredDocument,
+    ) -> None:
+        """The stage's reply source is the real one: the objection is a row of
+        the first attempt's review, screened on the topic, and it is pending by
+        the store's rule (M-47: no mark that names a review the student has).
+        The remark under it reaches the model though the item is met now."""
+        second = await _two_attempts_all_fixed(db_session, submission, doc)
+        doc.content_hash = "v1"
+        db_session.add(
+            RemarkComment(
+                tenant_id=submission.tenant_id,
+                student_id=submission.student_id,
+                authored_document_id=doc.id,
+                task_version="v1",
+                submission_id=submission.id,
+                item_id="c4",
+                author=CommentAuthor.STUDENT.value,
+                kind=CommentKind.OBJECTION.value,
+                body="Зауваження було хибним: тести в роботі є.",
+                topic=CommentTopic.ON_TOPIC.value,
+                topic_confidence=0.9,
+            )
+        )
+        await db_session.flush()
+        router = _Router(_answer_to("r1"))
+        context = _with_replies(db_session, router, second)
+
+        outcome = await explain_verdicts(
+            context, execution=_execution(context), reply_source=default_reply_source()
+        )
+
+        assert outcome == StageOutcome.ok()
+        (request,) = router.requests
+        shown = {c["id"]: c for c in request["render"]["criteria"]}
+        assert shown["c4"]["previous_remark"]["what"] == "WHAT-c4"
+        assert [cid for cid, c in shown.items() if "previous_remark" in c] == ["c4"]
 
 
 class _BreaksTheTransaction:

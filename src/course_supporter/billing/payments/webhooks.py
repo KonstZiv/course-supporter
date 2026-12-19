@@ -31,6 +31,13 @@ One event, one transaction:
            opened at this provider for that account and package and linked to
            no other purchase (:func:`.checkout.checkout_refusal`, its row
            locked).
+         - no refund or dispute of its transaction came before it (a row of
+           ``refund_approved`` / ``refund_rejected`` / ``chargeback`` with
+           that ``provider_transaction_id``, in any state; Б-2, operator
+           2026-12-19) — unless the order is credited already, a repeat that
+           credits nothing new. The transaction is held by an advisory lock
+           (``billing_provider_transaction:{provider}:{id}``) that a refund
+           and a dispute take too, so whichever comes second sees the first.
 
          Then :func:`.ledger.credit_purchase`: the units of the package from
          the catalog, the amount and currency the provider says were paid,
@@ -57,12 +64,14 @@ One event, one transaction:
          its transaction: :func:`.refunds.refund_at_provider` takes the units
          the money stands for, no more than are free (the rest is the
          platform's loss), with a WARNING ``billing_refund_at_provider``; no
-         purchase of that transaction credited (Б-2): FAILED for a person.
+         purchase of that transaction credited (Б-2): FAILED for a person
+         (the purchase, if it comes later, is then not credited either).
        * :class:`~.port.Chargeback` — :func:`.refunds.dispute_hold`: the free
          units of the purchase are held until the dispute ends
          (``scripts/billing_admin.py dispute-lost`` / ``dispute-won``), with a
          WARNING ``billing_chargeback``; PROCESSED (operator 2026-11-12). No
-         purchase of that transaction: the event FAILS.
+         purchase of that transaction credited (Б-2, operator 2026-12-19):
+         FAILED for a person, answered 200.
        * :class:`~.port.Unknown` — IGNORED.
 
     4. The row is written with the outcome — the normalized fields, the
@@ -70,16 +79,16 @@ One event, one transaction:
 
 FAILED — for a person to settle (Б-2):
     A purchase not credited (any condition above), an unreadable one, a
-    refund of a purchase that credited nothing: the row is written FAILED in
-    the event's own transaction, nothing in the journal moves, and the
-    provider is answered 200 — sending it again would not help. ``error``
-    says why in plain English, ending "for a person to settle", without
-    personal data (an account by its first 8 characters at most); a WARNING
-    ``billing_event_for_a_person`` (``billing_purchase_without_account`` for
-    the account) gives the event's id and why. When the event comes again it
-    is decided afresh, as any failed row, and fails the same way: the same
-    state, no new row, no movement. Not a valid signature: refused (400), no
-    row, as before.
+    refund or a dispute of a purchase that credited nothing: the row is
+    written FAILED in the event's own transaction, nothing in the journal
+    moves, and the provider is answered 200 — sending it again would not
+    help. ``error`` says why in plain English, ending "for a person to
+    settle", without personal data (an account by its first 8 characters at
+    most); a WARNING ``billing_event_for_a_person``
+    (``billing_purchase_without_account`` for the account) gives the event's
+    id and why. When the event comes again it is decided afresh, as any
+    failed row, and fails the same way: the same state, no new row, no
+    movement. Not a valid signature: refused (400), no row, as before.
 
 A failure:
     Anything raised in 1-4 rolls the transaction back, the journal's action
@@ -104,7 +113,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from course_supporter.billing import ledger, provider_figures, refunds, testmark
 from course_supporter.billing.errors import BillingConflictError, BillingError
-from course_supporter.billing.kinds import AccountStatus, EventState, MarkOrigin
+from course_supporter.billing.kinds import (
+    AccountStatus,
+    EventKind,
+    EventState,
+    MarkOrigin,
+)
 from course_supporter.billing.payments.catalog import Catalog
 from course_supporter.billing.payments.checkout import checkout_refusal, link_purchase
 from course_supporter.billing.payments.port import (
@@ -297,6 +311,13 @@ async def _act(
             )
             return EventState.PROCESSED, None
         case Chargeback():
+            if await _uncredited(session, provider, event.transaction_id):
+                return _after_nothing(
+                    provider,
+                    event,
+                    f"a dispute of {provider} transaction {event.transaction_id}, "
+                    "a purchase that credited nothing: no units held",
+                )
             held = await refunds.dispute_hold(
                 session,
                 provider=provider,
@@ -344,27 +365,13 @@ async def _approve(
             now=now,
         )
         return EventState.PROCESSED, None
-    credited = await session.scalar(
-        select(BillingBatch.id)
-        .where(
-            BillingBatch.provider == provider,
-            BillingBatch.provider_transaction_id == event.transaction_id,
-        )
-        .limit(1)
-    )
-    if credited is None:
-        why = (
+    if await _uncredited(session, provider, event.transaction_id):
+        return _after_nothing(
+            provider,
+            event,
             f"a refund of {provider} transaction {event.transaction_id}, "
-            "a purchase that credited nothing: no units taken"
+            "a purchase that credited nothing: no units taken",
         )
-        log.warning(
-            "billing_event_for_a_person",
-            provider=provider,
-            event_id=event.event_id,
-            event_type=event.kind.value,
-            reason=why,
-        )
-        return EventState.FAILED, f"{why}, for a person to settle"
     taken = await refunds.refund_at_provider(
         session,
         provider=provider,
@@ -390,6 +397,87 @@ async def _approve(
         repeated=taken.repeated,
     )
     return EventState.PROCESSED, None
+
+
+_AFTER_A_PURCHASE: Final = (
+    EventKind.REFUND_APPROVED.value,
+    EventKind.REFUND_REJECTED.value,
+    EventKind.CHARGEBACK.value,
+)
+"""Events that follow a purchase: one recorded before it stops its credit."""
+
+
+async def _lock_transaction(
+    session: AsyncSession, provider: str, transaction_id: str
+) -> None:
+    """Hold the provider's transaction until the transaction ends: its
+    purchase and a refund or dispute of it are decided one after the other,
+    whatever order they come in (module docstring)."""
+    key = func.hashtextextended(
+        f"billing_provider_transaction:{provider}:{transaction_id}", 0
+    )
+    await session.execute(select(func.pg_advisory_xact_lock(key)))
+
+
+async def _uncredited(
+    session: AsyncSession, provider: str, transaction_id: str
+) -> bool:
+    """Whether no purchase batch of the provider's transaction exists (under
+    the transaction's lock)."""
+    await _lock_transaction(session, provider, transaction_id)
+    credited = await session.scalar(
+        select(BillingBatch.id)
+        .where(
+            BillingBatch.provider == provider,
+            BillingBatch.provider_transaction_id == transaction_id,
+        )
+        .limit(1)
+    )
+    return credited is None
+
+
+def _after_nothing(
+    provider: str, event: RefundApproved | Chargeback, why: str
+) -> tuple[EventState, str]:
+    """A refund or a dispute of a purchase that credited nothing: FAILED,
+    answered 2xx, waiting for a person (module docstring, Б-2)."""
+    log.warning(
+        "billing_event_for_a_person",
+        provider=provider,
+        event_id=event.event_id,
+        event_type=event.kind.value,
+        reason=why,
+    )
+    return EventState.FAILED, f"{why}, for a person to settle"
+
+
+async def _followed_first(
+    session: AsyncSession, provider: str, event: PurchaseCompleted
+) -> str | None:
+    """Why the purchase is not credited because a refund or dispute of its
+    transaction came first (in any state); None when none did, or when the
+    order is credited already (a repeat credits nothing new)."""
+    await _lock_transaction(session, provider, event.transaction_id)
+    credited = await session.scalar(
+        select(BillingBatch.id).where(
+            BillingBatch.provider == provider,
+            BillingBatch.provider_line_id == event.line_id,
+        )
+    )
+    if credited is not None:
+        return None
+    earlier = await session.scalar(
+        select(BillingProviderEvent.id)
+        .where(
+            BillingProviderEvent.provider == provider,
+            BillingProviderEvent.provider_transaction_id == event.transaction_id,
+            BillingProviderEvent.event_type.in_(_AFTER_A_PURCHASE),
+        )
+        .limit(1)
+    )
+    if earlier is None:
+        return None
+    return "a refund or dispute of this transaction came before the purchase"
 
 
 def _short(account_id: uuid.UUID) -> str:
@@ -471,6 +559,8 @@ async def _credit(
         )
         return EventState.FAILED, f"{why}: {FOR_A_PERSON}"
     refusal = _product_refusal(provider, event, catalog, test_mode=test_mode)
+    if refusal is None:
+        refusal = await _followed_first(session, provider, event)
     if refusal is None:
         refusal = await checkout_refusal(session, provider=provider, event=event)
     if refusal is not None:

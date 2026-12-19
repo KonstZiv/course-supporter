@@ -34,6 +34,7 @@ from course_supporter.api.deps import (
     get_payment_registry,
     get_session,
 )
+from course_supporter.billing import ledger
 from course_supporter.billing.payments.catalog import Catalog, Package
 from course_supporter.billing.payments.creem import (
     CREEM,
@@ -272,6 +273,24 @@ def _refund(world: World, name: str, order: str, amount: int) -> dict[str, Any]:
             "refund_currency": "EUR",
             "transaction": {"id": "tran_x", "object": "transaction", "order": order},
             "order": {"object": "order", "id": order, "currency": "EUR"},
+        },
+    }
+
+
+def _dispute(world: World, name: str, order: str, amount: int) -> dict[str, Any]:
+    """Creem's ``dispute.created`` (https://docs.creem.io/code/webhooks)."""
+    return {
+        "id": world.id("evt", name),
+        "eventType": "dispute.created",
+        "created_at": 1766100200000,
+        "object": {
+            "id": world.id("disp", name),
+            "object": "dispute",
+            "amount": amount,
+            "currency": "EUR",
+            "transaction": {"id": "tran_x", "object": "transaction", "order": order},
+            "order": {"object": "order", "id": order, "currency": "EUR"},
+            "checkout": {"id": "ch_x", "object": "checkout", "status": "completed"},
         },
     }
 
@@ -803,6 +822,149 @@ class TestRefund:
         assert row is not None and row.state == "processed"
         after = await _seen(session_factory, world)
         assert after.movements > before.movements
+
+
+# ── (10) A refund or a dispute before the purchase ─────────────────────
+
+
+@pytest.mark.usefixtures("routes")
+class TestFollowedFirst:
+    async def test_a_refund_before_the_purchase_stops_its_credit(
+        self, session_factory: async_sessionmaker[AsyncSession], world: World
+    ) -> None:
+        """(10) Creem's refund comes first (the purchase failed with 500 and
+        is sent again later): the refund is FAILED, then the purchase is
+        FAILED too — no units, the checkout not linked; again, the same."""
+        ref = await _checkout(
+            session_factory, world, account=world.alice, package="small"
+        )
+        paid = _paid(
+            world,
+            "late",
+            account=world.alice,
+            package="small",
+            product="prod_small_test",
+            checkout_ref=ref,
+        )
+        order = paid["object"]["order"]["id"]
+        refund = await _send(_refund(world, "early-refund", order, 999))
+        await _failed_for_a_person(session_factory, world, "early-refund", refund)
+
+        response = await _send(paid)
+        row = await _failed_for_a_person(session_factory, world, "late", response)
+        assert row.error == (
+            "a refund or dispute of this transaction came before the purchase: "
+            "nothing credited, for a person to settle"
+        )
+        assert await _seen(session_factory, world) == Seen(0, 0, 0, 2, 0)
+
+        assert (await _send(paid)).status_code == 200
+        again = await _event(session_factory, world, "late")
+        assert again is not None
+        assert (again.id, again.state, again.error) == (row.id, "failed", row.error)
+        assert await _seen(session_factory, world) == Seen(0, 0, 0, 2, 0)
+
+    async def test_a_dispute_before_the_purchase_stops_its_credit(
+        self, session_factory: async_sessionmaker[AsyncSession], world: World
+    ) -> None:
+        ref = await _checkout(
+            session_factory, world, account=world.alice, package="small"
+        )
+        paid = _paid(
+            world,
+            "after-dispute",
+            account=world.alice,
+            package="small",
+            product="prod_small_test",
+            checkout_ref=ref,
+        )
+        order = paid["object"]["order"]["id"]
+        assert (
+            await _send(_dispute(world, "early-dispute", order, 999))
+        ).status_code == 200
+        response = await _send(paid)
+        row = await _failed_for_a_person(
+            session_factory, world, "after-dispute", response
+        )
+        assert row.error is not None and "came before the purchase" in row.error
+        assert await _seen(session_factory, world) == Seen(0, 0, 0, 2, 0)
+
+    async def test_a_refund_after_the_credit_and_the_purchase_again_change_nothing(
+        self, session_factory: async_sessionmaker[AsyncSession], world: World
+    ) -> None:
+        """The order credited, then refunded, then its purchase sent again
+        under a new event id: a repeat — nothing new, the refund kept."""
+        ref = await _checkout(
+            session_factory, world, account=world.alice, package="small"
+        )
+        paid = _paid(
+            world,
+            "credited",
+            account=world.alice,
+            package="small",
+            product="prod_small_test",
+            checkout_ref=ref,
+        )
+        assert (await _send(paid)).status_code == 200
+        order = paid["object"]["order"]["id"]
+        assert (await _send(_refund(world, "after", order, 999))).status_code == 200
+        before = await _seen(session_factory, world)
+        again = paid | {"id": world.id("evt", "credited-again")}
+        assert (await _send(again)).status_code == 200
+        row = await _event(session_factory, world, "credited-again")
+        assert row is not None and row.state == "processed"
+        after = await _seen(session_factory, world)
+        assert (after.units, after.batches, after.movements) == (
+            before.units,
+            before.batches,
+            before.movements,
+        )
+
+
+# ── (11) A dispute ─────────────────────────────────────────────────────
+
+
+@pytest.mark.usefixtures("routes")
+class TestDispute:
+    async def test_a_dispute_of_a_purchase_never_credited_is_failed_2xx(
+        self, session_factory: async_sessionmaker[AsyncSession], world: World
+    ) -> None:
+        """(11) No batch of the order: FAILED for a person, answered 200."""
+        order = world.id("ord", "never-disputed")
+        response = await _send(_dispute(world, "dispute-of-nothing", order, 999))
+        row = await _failed_for_a_person(
+            session_factory, world, "dispute-of-nothing", response
+        )
+        assert row.error == (
+            f"a dispute of creem transaction {order}, a purchase that credited "
+            "nothing: no units held, for a person to settle"
+        )
+        assert await _seen(session_factory, world) == Seen(0, 0, 0, 1, 0)
+
+    async def test_a_dispute_of_a_credited_purchase_holds_its_units(
+        self, session_factory: async_sessionmaker[AsyncSession], world: World
+    ) -> None:
+        """(11) As before: the free units of the purchase are held."""
+        ref = await _checkout(
+            session_factory, world, account=world.alice, package="small"
+        )
+        paid = _paid(
+            world,
+            "disputed",
+            account=world.alice,
+            package="small",
+            product="prod_small_test",
+            checkout_ref=ref,
+        )
+        assert (await _send(paid)).status_code == 200
+        order = paid["object"]["order"]["id"]
+        response = await _send(_dispute(world, "dispute", order, 999))
+        assert response.status_code == 200
+        row = await _event(session_factory, world, "dispute")
+        assert row is not None and (row.state, row.error) == ("processed", None)
+        async with session_factory() as session:
+            standing = await ledger.balance(session, world.alice)
+        assert (standing.held, standing.available) == (500, 0)
 
 
 # ── (6) Repeats ────────────────────────────────────────────────────────

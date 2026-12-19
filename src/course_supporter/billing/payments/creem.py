@@ -70,8 +70,10 @@ without ``order.amount_paid``, of ``units`` other than 1, whose two products
 :class:`~.port.PurchaseUnreadable` — recorded FAILED for a person to settle and
 answered 2xx — never :class:`~.port.InvalidWebhookError`, which is for a body
 that is not Creem's (no signature, a wrong one, not an event). The product of
-the event is ``product`` — an object with its ``id`` in Creem's sample
-(https://docs.creem.io/code/webhooks) — or, without it, ``order.product``.
+the event is ``product`` — the checkout's, required, the product's id or the
+product object with its ``id`` — or, without it, ``order.product``, the
+order's, a required id (CheckoutEntity and OrderEntity,
+https://docs.creem.io/api-reference/endpoint/get-checkout, read 2026-12-19).
 Neither ``metadata`` nor the product proves what was bought on its own:
 Creem's public link of a product takes ``?metadata[key]=value``
 (https://docs.creem.io/features/checkout/checkout-link), so the payer can

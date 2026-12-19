@@ -9,8 +9,9 @@ Routes
   :data:`MAX_WEBHOOK_BYTES` (413 beyond). Each event is handled in a
   transaction of its own (``billing.payments.webhooks``): 200 when every
   event was handled or was a repeat — a purchase not credited (no matching
-  checkout or product, unreadable) and a refund of a purchase that credited
-  nothing are handled so too, recorded failed for a person to settle (Б-2);
+  checkout or product, unreadable, a refund or dispute of it came first) and
+  a refund or dispute of a purchase that credited nothing are handled so too,
+  recorded failed for a person to settle (Б-2);
   500 when one failed otherwise — it is recorded, and the provider sends it
   again. No answer says more than its status.
 - ``GET /billing/terms`` — the revision of the billing terms in force and

@@ -385,7 +385,7 @@ class TestTheAnswerIsTimedWhenItIsWritten:
 
     @staticmethod
     async def _clock(session: AsyncSession) -> datetime:
-        stamp = await session.scalar(select(func.clock_timestamp()))
+        stamp: datetime | None = await session.scalar(select(func.clock_timestamp()))
         assert stamp is not None
         return stamp
 

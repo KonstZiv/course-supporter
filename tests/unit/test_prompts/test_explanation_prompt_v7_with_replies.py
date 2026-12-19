@@ -13,29 +13,43 @@ right. Two things were wrong, and this file locks the second:
   whether the remark was right THEN, on the work it was given to, and only
   then how things stand now.
 
-v7_with_replies is v6_with_replies with one marked block, and nothing else:
+v7_with_replies is v6_with_replies with two marked regions, and nothing else:
 "The remark the student answered", in the system message, after the section
-"The student's replies". The plain stage reads v6 still: it has no replies.
+"The student's replies"; and, in the user message after the slot
+``<work_changes>``, the line of a cut list (M-53, 2026-12-19: the list of the
+changes is cut at 20 lines, and a place missing from a cut list proves nothing
+— the input says so in a line of its own, outside the slot, only when the list
+is cut). The plain stage reads v6 still: it has no replies.
 
 The locks:
 
-* taking the block out gives v6_with_replies byte for byte — no other byte
-  moved; v6_with_replies and v6 stay in the repository unchanged;
+* taking the two regions out gives v6_with_replies byte for byte — no other
+  byte moved; v6_with_replies and v6 stay in the repository unchanged;
 * the block says what the decision says: the merit of the remark then comes
   before how things stand now; the work being fixed is no proof; the honest
-  "cannot tell"; a met criterion still gets no remark; no internal term is
-  asked of the student's text;
+  "cannot tell" — for an empty list and for a cut one alike; "the remark was
+  not right" only from a whole list; a met criterion still gets no remark; no
+  internal term is asked of the student's text;
+* the line of a cut list is rendered after the slot, outside it, when the
+  input says the list is cut — and a whole list renders what it did;
 * the stage with replies reads v7_with_replies, the plain stage v6.
 """
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
+from course_supporter.agents import review_explainer
 from course_supporter.homework.path_config import load_path_config
-from tests.unit.test_prompts.test_reply_prompts import _explanation_render
+from course_supporter.llm.prompt_loader_md import load_prompt
+from tests.unit.test_prompts.test_reply_prompts import (
+    _EXPLANATION,
+    _explanation_input,
+    _explanation_render,
+)
 from tests.unit.test_prompts.test_text_stage_inputs_unchanged import (
     _the_stages_prompt,
 )
@@ -46,6 +60,11 @@ _DIR = _REPO_ROOT / "prompts" / "review_explanation"
 # The block with the blank line that follows it: the bytes v7 adds to v6.
 _BEGIN = "{# ── Z-5: the remark the student answered — begin ── -#}\n"
 _END = "{#- ── Z-5: the remark the student answered — end ── #}\n\n"
+
+# The line of a cut list: from its begin marker through its end marker's line.
+_CUT_BEGIN = "{#- ── Z-5: the list is cut — begin ── -#}\n"
+_CUT_END = "{#- ── Z-5: the list is cut — end ── #}\n"
+_CUT_NOTICE = "The list above is cut: it names only some of the blocks that changed"
 
 _HEAD = "### The remark the student answered\n"
 _REPLIES_END = "{#- ── 12a K4: the student's replies — end ── #}\n"
@@ -58,12 +77,14 @@ _SAYS = (
     "`previous_remark` whatever its verdict now, `met` included",
     "such a criterion still gets no remark in `remarks`",
     "was the remark right then, on the work it was given to?",
-    "`<work_changes>` is not empty, the remark said something was missing or "
-    "wrong, the work holds it now",
+    "`<work_changes>` is not empty and is whole — no line after it says the "
+    "list is cut —, the remark said something was missing or wrong, the work "
+    "holds it now",
     "Say it openly and politely, name what the work holds and where, and make "
     "no excuses",
     "an empty list does not: it holds for a work that did not change and for a "
-    "previous work that could not be read alike",
+    "previous work that could not be read alike; nor does a list that is cut, "
+    "where the place of the remark may be among the blocks it does not show",
     "the remark was right then, and the student has fixed the work since",
     "say plainly that you cannot tell what the work held then, and call the "
     "remark neither right nor wrong",
@@ -84,13 +105,31 @@ def _block(text: str) -> str:
 
 
 def without_z5(text: str) -> str:
-    """``text`` with Z-5's marked block out."""
+    """``text`` with both of Z-5's marked regions out."""
     head, rest = text.split(_BEGIN, 1)
-    return head + rest.split(_END, 1)[1]
+    text = head + rest.split(_END, 1)[1]
+    head, rest = text.split(_CUT_BEGIN, 1)
+    return head + rest.split(_CUT_END, 1)[1]
 
 
 def _flat(text: str) -> str:
     return " ".join(text.split())
+
+
+_CUT_LINE = (
+    f"{_CUT_NOTICE}, and its last line counts the rest. "
+    "A block missing from it may be one of those."
+)
+
+
+def _user_with(work_changes: tuple[str, ...]) -> str:
+    """The user message of the stage with replies for the list given."""
+    shown = replace(_explanation_input(replies=True), work_changes=work_changes)
+    rendered = load_prompt(_EXPLANATION, base_path=_REPO_ROOT).render(
+        **review_explainer.render_context(shown)
+    )
+    assert rendered.user is not None
+    return rendered.user
 
 
 class TestNothingElseMoved:
@@ -102,6 +141,14 @@ class TestNothingElseMoved:
 
         assert text.count(_BEGIN) == text.count(_END) == 1
         assert text.count(_HEAD) == 1
+
+    def test_the_line_of_a_cut_list_is_there_once_after_the_slot(self) -> None:
+        text = _read("v7_with_replies.md")
+
+        assert text.count(_CUT_BEGIN) == text.count(_CUT_END) == 1
+        assert text.count(_CUT_NOTICE) == 1
+        assert text.index("</work_changes>\n") < text.index(_CUT_BEGIN)
+        assert text.index(_CUT_END) < text.index("### Student submission")
 
     def test_the_block_is_in_the_system_message_after_the_replies(self) -> None:
         text = _read("v7_with_replies.md")
@@ -116,6 +163,7 @@ class TestNothingElseMoved:
 
         assert _BEGIN not in text
         assert _HEAD not in text
+        assert _CUT_BEGIN not in text
 
 
 class TestTheBlock:
@@ -155,10 +203,31 @@ class TestTheRenderedRequest:
         assert "was the remark right then" in _flat(system)
 
     def test_the_marker_comments_are_not_sent(self) -> None:
-        system, _ = _explanation_render()
+        system, user = _explanation_render()
 
-        assert "Z-5" not in system
-        assert "{#" not in system
+        assert "Z-5" not in system + user
+        assert "{#" not in system + user
+
+    def test_a_whole_list_renders_what_it_did(self) -> None:
+        user = _user_with(("changed: w.md :: One", "added: w.md :: Two"))
+
+        assert _CUT_NOTICE not in user
+        assert "</work_changes>\n\n### Student submission" in user
+
+    def test_an_empty_list_is_not_a_cut_one(self) -> None:
+        user = _user_with(())
+
+        assert _CUT_NOTICE not in user
+        assert "</work_changes>\n\n### Student submission" in user
+
+    def test_a_cut_list_has_its_line_after_the_slot_and_outside_it(self) -> None:
+        user = _user_with(("changed: w.md :: One", "… and 4 more"))
+
+        assert f"</work_changes>\n{_CUT_LINE}\n\n### Student submission" in user
+        lines = user.splitlines()
+        opened, closed = lines.index("<work_changes>"), lines.index("</work_changes>")
+        assert closed - opened == 2, "the slot holds the list alone"
+        assert lines[closed + 1] == _CUT_LINE
 
 
 class TestTheStagesReadIt:

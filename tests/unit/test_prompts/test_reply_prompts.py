@@ -85,9 +85,11 @@ _EVALUATION_STAGE = "prompts/criteria_evaluation/v2_with_replies.md"
 # Moved on purpose to v7_with_replies by Z-5 (the decision of 2026-12-19): the
 # remark the student answered, judged on its merit then; v6_with_replies
 # (b11987aa…) stays pinned as history in test_calibrated_prompts_unchanged.py.
+# Edited in place by the acceptance of #784 (M-53), before the roll-out: the line
+# of a cut list of changes (before: 2987f9f6…).
 _NEW = {
     _EVALUATION: "5b90a8c0161c3c5806f75923489a768f818db368c51977a32070d5e2d3fe4865",
-    _EXPLANATION: "2987f9f65b25d0ce750a5e82a21d226c2bd74980d13d370b4ffca6d689843b00",
+    _EXPLANATION: "7354da175424f3589830c795d74501868caccbd4a39a55933a886977dc9ef30a",
 }
 # sha256 of every prompt the other paths read, as on main before 12a K4; the
 # project's prompts as in project chain K8 (2026-11-22); the text types'

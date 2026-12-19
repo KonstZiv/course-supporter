@@ -101,10 +101,17 @@ def test_the_evaluator_is_where_it_was() -> None:
     ``ev1:b543b4bd3cfb5c3b`` (no reply stage of its own). ``ev1:a0de748a01ae8ed7``
     -> ``ev1:21ff3034ba6b3e4c``: the first identical resubmission of a task or a
     short task after the roll-out is reviewed anew.
+
+    Moved again before the roll-out by the acceptance of #784 (M-53): the
+    prompt gained the line of a cut list of changes — a list cut short proves
+    nothing about a place missing from it, so "the remark was not right" is
+    said only from a whole list. ``ev1:21ff3034ba6b3e4c`` (the head
+    ``653568f``, never rolled out) -> ``ev1:6ec81b4d766d9b36``; the rest is as
+    above: rules 14, the project's version stays.
     """
     shipped = load_path_config(_REPO_ROOT / "config" / "submission_paths.yaml")
 
     for task_type in (AssignmentType.TASK, AssignmentType.SHORT_TASK):
         version = evaluator_version(task_type, shipped, prompt_base_path=_REPO_ROOT)
-        assert version == "ev1:21ff3034ba6b3e4c", task_type
+        assert version == "ev1:6ec81b4d766d9b36", task_type
     assert criteria_verdicts.VERDICT_RULES_VERSION == 14

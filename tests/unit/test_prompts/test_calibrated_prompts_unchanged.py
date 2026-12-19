@@ -88,7 +88,7 @@ _PINNED = {
         "b11987aa43c9e9415d53d96ac86ac56794bc557f6ebe1c64de6af21ee868f763"
     ),
     "prompts/review_explanation/v7_with_replies.md": (
-        "2987f9f65b25d0ce750a5e82a21d226c2bd74980d13d370b4ffca6d689843b00"
+        "7354da175424f3589830c795d74501868caccbd4a39a55933a886977dc9ef30a"
     ),
 }
 

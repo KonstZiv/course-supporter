@@ -48,9 +48,10 @@ Creem ``eventType``    normalized event     from ``object``
                                             included), ``order.currency``,
                                             ``order.id``,
                                             ``order.tax_amount`` (below);
-                                            only an order ``paid`` (else
-                                            Unknown); one it cannot read
-                                            (below):
+                                            only an order ``paid`` (any
+                                            other status, or none, in any
+                                            shape: Unknown); a paid one
+                                            it cannot read (below):
                                             PurchaseUnreadable
 ``refund.created``     RefundApproved       ``id`` (``ref_…``: the adjustment),
                                             ``refund_amount``,
@@ -69,11 +70,16 @@ without ``order.amount_paid``, of ``units`` other than 1, whose two products
 (``product.id``, ``order.product``) differ, or of another shape, is
 :class:`~.port.PurchaseUnreadable` — recorded FAILED for a person to settle and
 answered 2xx — never :class:`~.port.InvalidWebhookError`, which is for a body
-that is not Creem's (no signature, a wrong one, not an event). The product of
-the event is ``product`` — the checkout's, required, the product's id or the
-product object with its ``id`` — or, without it, ``order.product``, the
-order's, a required id (CheckoutEntity and OrderEntity,
+that is not Creem's (no signature, a wrong one, not an event). Whether the
+order is ``paid`` is read from the raw ``object.order.status`` before the body
+is checked against the model, so a ``checkout.completed`` of another shape
+whose order is not ``paid`` (or names no status) is :class:`~.port.Unknown`,
+not a purchase for a person to settle. The product of the event is
+``product`` — the checkout's: the product's id or the product object with its
+``id`` — or, without it, ``order.product``, the order's id
+(CheckoutEntity and OrderEntity,
 https://docs.creem.io/api-reference/endpoint/get-checkout, read 2026-12-19).
+Both are optional; without either, the purchase fails for a person.
 Neither ``metadata`` nor the product proves what was bought on its own:
 Creem's public link of a product takes ``?metadata[key]=value``
 (https://docs.creem.io/features/checkout/checkout-link), so the payer can
@@ -202,7 +208,6 @@ class _Order(BaseModel):
     """The product's id (``prod_…``)."""
     amount_paid: int | None = None
     currency: str
-    status: str | None = None
     tax_amount: int | None = None
     fx_currency: str | None = None
 
@@ -313,6 +318,15 @@ def _unreadable(
         currency=currency,
         transaction_id=PurchaseUnreadable.readable_id(order.get("id")),
     )
+
+
+def _order_status(data: Mapping[str, Any]) -> str | None:
+    """The status ``object.order`` names, read from the raw body without the
+    model: None when there is no order, it is no mapping, or its status is no
+    text."""
+    order = data.get("order")
+    status = order.get("status") if isinstance(order, Mapping) else None
+    return status if isinstance(status, str) else None
 
 
 def _uuid(value: str | None) -> uuid.UUID | None:
@@ -540,14 +554,18 @@ class CreemProvider:
     @staticmethod
     def _purchase(data: dict[str, Any], common: dict[str, Any]) -> ProviderEvent:
         """``checkout.completed``: a purchase, or one it cannot read as such
-        (module docstring, Б-2) — never a refusal, the event being signed."""
+        (module docstring, Б-2) — never a refusal, the event being signed. An
+        order that is not ``paid`` is Unknown, whatever the shape of the body."""
+        # Before the model: only a paid order is a purchase a person has to
+        # settle when it cannot be read; a body of another shape that was
+        # never paid is just another event.
+        if _order_status(data) != _PAID:
+            return Unknown(**common)
         try:
             paid = _CheckoutCompleted.model_validate(data)
         except ValidationError:
             # Not the error's text: it may quote the payer's data.
             return _unreadable(data, common, "a checkout.completed of another shape")
-        if paid.order.status != _PAID:
-            return Unknown(**common)
         if paid.units not in (None, 1):
             return _unreadable(
                 data,

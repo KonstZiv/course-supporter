@@ -405,16 +405,16 @@ class TestCheckoutCompleted:
     @pytest.mark.parametrize(
         "change",
         [
-            {"order": None},
             {"order": {"id": ORDER, "status": "paid"}},  # no currency
             {"metadata": ["not", "a", "mapping"]},
             {"units": "two"},
         ],
-        ids=["no-order", "no-currency", "metadata-list", "units-text"],
+        ids=["no-currency", "metadata-list", "units-text"],
     )
     def test_a_checkout_completed_of_another_shape_is_unreadable(
         self, change: dict[str, Any]
     ) -> None:
+        """Another shape with an order ``paid``: for a person to settle."""
         payload = with_(CHECKOUT_COMPLETED)
         for name, value in change.items():
             if value is None:
@@ -424,6 +424,33 @@ class TestCheckoutCompleted:
         [event] = creem().parse_webhook(*signed(payload))
         assert isinstance(event, PurchaseUnreadable)
         assert event.reason == "a checkout.completed of another shape"
+
+    @pytest.mark.parametrize(
+        "order",
+        [
+            {"id": ORDER, "status": "pending"},  # no currency
+            {"id": ORDER, "currency": "EUR"},  # no status
+            {"id": ORDER, "status": 7},  # a status that is no text
+            {"id": ORDER, "status": None},
+            "ord_not_an_object",
+            None,
+        ],
+        ids=[
+            "pending",
+            "no-status",
+            "status-number",
+            "status-null",
+            "text",
+            "no-order",
+        ],
+    )
+    def test_another_shape_whose_order_is_not_paid_is_ignored(self, order: Any) -> None:
+        """Not a purchase, so none for a person to settle: Unknown (the event's
+        row is not FAILED), whatever else is wrong with the body."""
+        payload = with_(CHECKOUT_COMPLETED, order=order, units="two")
+        [event] = creem().parse_webhook(*signed(payload))
+        assert isinstance(event, Unknown)
+        assert event.provider_type == "checkout.completed"
 
     def test_a_field_out_of_its_rule_is_unreadable(self) -> None:
         payload = with_(CHECKOUT_COMPLETED)

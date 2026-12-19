@@ -238,7 +238,8 @@ class PurchaseCompleted:
     (the event then fails and waits for a person)."""
     checkout_ref: uuid.UUID | None = None
     """From the custom data of the checkout: the platform's own number of it;
-    None when the event names none (a checkout opened before the numbers)."""
+    None when the event names none; such a purchase is not credited (it fails
+    for a person)."""
     package_id: str
     """From the custom data of the checkout: the package the payer asked for.
     The payer can write it (a provider's public link takes custom data), so

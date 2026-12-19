@@ -3878,8 +3878,10 @@ class BillingCheckoutStateResponse(BaseModel):
 
     state: Literal["pending", "credited", "failed"] = Field(
         description="pending: no purchase yet (ask again; it stays pending if "
-        "the payer never paid); credited: the package's units arrived; failed: "
-        "the provider reported the payment failed (no provider reports it yet)."
+        "the payer never paid, and also when the purchase is recorded as not "
+        "credited, for a person to settle); credited: the package's units "
+        "arrived; failed: the provider reported the payment failed (no "
+        "provider reports it yet)."
     )
     package_id: str = Field(description="The package of the checkout.")
     units: int | None = Field(

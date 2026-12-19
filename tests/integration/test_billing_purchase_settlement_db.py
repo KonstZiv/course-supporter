@@ -20,6 +20,7 @@ import json
 import uuid
 from collections.abc import AsyncGenerator, Iterator
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -734,6 +735,46 @@ class TestUnreadable:
         )
         assert await _seen(session_factory, world) == Seen(0, 0, 0, 1, 0)
 
+    @pytest.mark.parametrize(
+        ("status", "state"), [("pending", "ignored"), ("paid", "failed")]
+    )
+    async def test_another_shape_waits_for_a_person_only_when_its_order_is_paid(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        world: World,
+        status: str,
+        state: str,
+    ) -> None:
+        """(4) A ``checkout.completed`` of another shape (the order names no
+        currency): FAILED for a person when its order is ``paid``; when it is
+        not, it is no purchase — the event is ignored, answered 2xx."""
+        ref = await _checkout(
+            session_factory, world, account=world.alice, package="small"
+        )
+        payload = _paid(
+            world,
+            f"shape-{status}",
+            account=world.alice,
+            package="small",
+            product="prod_small_test",
+            checkout_ref=ref,
+        )
+        del payload["object"]["order"]["currency"]
+        payload["object"]["order"]["status"] = status
+
+        response = await _send(payload)
+
+        if state == "failed":
+            await _failed_for_a_person(
+                session_factory, world, f"shape-{status}", response
+            )
+        else:
+            assert response.status_code == 200, response.text
+            row = await _event(session_factory, world, f"shape-{status}")
+            assert row is not None
+            assert (row.state, row.error) == (state, None)
+        assert await _seen(session_factory, world) == Seen(0, 0, 0, 1, 0)
+
     async def test_a_wrong_signature_is_refused_and_not_recorded(
         self, session_factory: async_sessionmaker[AsyncSession], world: World
     ) -> None:
@@ -888,6 +929,52 @@ class TestFollowedFirst:
         )
         assert row.error is not None and "came before the purchase" in row.error
         assert await _seen(session_factory, world) == Seen(0, 0, 0, 2, 0)
+
+    async def test_a_rejected_refund_before_the_purchase_does_not_stop_its_credit(
+        self, session_factory: async_sessionmaker[AsyncSession], world: World
+    ) -> None:
+        """(10) A refund the provider rejected returns no money: the purchase
+        that comes after it is credited and its checkout is linked.
+
+        Creem's adapter reads no rejection (its ``refund.created`` is always
+        an approval), so the journal is given the row of one, as another
+        provider's adapter would leave it.
+        """
+        ref = await _checkout(
+            session_factory, world, account=world.alice, package="small"
+        )
+        paid = _paid(
+            world,
+            "after-rejection",
+            account=world.alice,
+            package="small",
+            product="prod_small_test",
+            checkout_ref=ref,
+        )
+        order = paid["object"]["order"]["id"]
+        async with session_factory() as session:
+            session.add(
+                BillingProviderEvent(
+                    provider=CREEM,
+                    provider_event_id=world.id("evt", "early-rejection"),
+                    event_type="refund_rejected",
+                    provider_event_type="refund.rejected",
+                    state="processed",
+                    body_sha256=hashlib.sha256(b"early-rejection").hexdigest(),
+                    processed_at=datetime.now(UTC),
+                    provider_transaction_id=order,
+                )
+            )
+            await session.commit()
+
+        response = await _send(paid)
+
+        assert response.status_code == 200, response.text
+        row = await _event(session_factory, world, "after-rejection")
+        assert row is not None
+        assert (row.state, row.error) == ("processed", None)
+        seen = await _seen(session_factory, world)
+        assert (seen.units, seen.batches, seen.events, seen.linked) == (500, 1, 2, 1)
 
     async def test_a_refund_after_the_credit_and_the_purchase_again_change_nothing(
         self, session_factory: async_sessionmaker[AsyncSession], world: World

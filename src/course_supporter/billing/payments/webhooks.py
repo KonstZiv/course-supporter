@@ -32,12 +32,15 @@ One event, one transaction:
            no other purchase (:func:`.checkout.checkout_refusal`, its row
            locked).
          - no refund or dispute of its transaction came before it (a row of
-           ``refund_approved`` / ``refund_rejected`` / ``chargeback`` with
-           that ``provider_transaction_id``, in any state; Б-2, operator
+           ``refund_approved`` / ``chargeback`` with that
+           ``provider_transaction_id``, in any state; Б-2, operator
            2026-12-19) — unless the order is credited already, a repeat that
-           credits nothing new. The transaction is held by an advisory lock
-           (``billing_provider_transaction:{provider}:{id}``) that a refund
-           and a dispute take too, so whichever comes second sees the first.
+           credits nothing new. A refund the provider rejected
+           (``refund_rejected``) does not count: it returns no money, so the
+           purchase after it is credited. The transaction is held by an
+           advisory lock (``billing_provider_transaction:{provider}:{id}``)
+           that a refund and a dispute take too, so whichever comes second
+           sees the first.
 
          Then :func:`.ledger.credit_purchase`: the units of the package from
          the catalog, the amount and currency the provider says were paid,
@@ -401,10 +404,11 @@ async def _approve(
 
 _AFTER_A_PURCHASE: Final = (
     EventKind.REFUND_APPROVED.value,
-    EventKind.REFUND_REJECTED.value,
     EventKind.CHARGEBACK.value,
 )
-"""Events that follow a purchase: one recorded before it stops its credit."""
+"""Events that follow a purchase and mean the money is already returned or
+disputed: one recorded before the purchase stops its credit. A rejected refund
+returns nothing, so it is not here."""
 
 
 async def _lock_transaction(

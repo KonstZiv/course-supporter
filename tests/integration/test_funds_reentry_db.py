@@ -1608,17 +1608,29 @@ class TestASettlementThatFailsAfterAStageEndedThePath:
         assert given_up["retries"] == 0
         await _consistent(session_factory, journal["tenant_id"])
 
-        # Run again (a reactivated job): it ends at its door (finding 4) --
-        # no model, no settlement, the reserve as it was.
-        await _run(
-            session_factory,
-            router,
-            journal["port"],
-            journal,
-            answers,
-            config=_paid_config(),
-        )
+        # Run again, as ``/jobs/{id}/reactivate`` re-queues the job (the
+        # seam skips a job at rest, so it goes back to ``queued`` first): the
+        # body ends at its door (finding 4) -- no model, no settlement, the
+        # reserve as it was.
+        async with session_factory() as session:
+            await session.execute(
+                update(Job).where(Job.id == journal["job_id"]).values(status="queued")
+            )
+            await session.commit()
+        with capture_logs() as again:
+            await _run(
+                session_factory,
+                router,
+                journal["port"],
+                journal,
+                answers,
+                config=_paid_config(),
+            )
 
+        assert [e["status"] for e in again if e["event"] == "path_already_ended"] == [
+            ended_as
+        ]
+        assert not [e for e in again if e["event"] == "path_settle_given_up"]
         assert router.calls == ran
         assert await _paid_calls(session_factory, submission_id) == paid
         assert (await _submission(session_factory, submission_id)).status == (ended_as)

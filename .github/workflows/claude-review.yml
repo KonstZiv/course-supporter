@@ -45,8 +45,34 @@ jobs:
           # no eligibility pre-check and follows REVIEW.md from the default branch.
           prompt: "/code-review high --comment ${{ github.event.pull_request.number }}"
           # The action starts the inline-comment server only when that tool is listed here.
-          # The built-in review posts nothing when it finds nothing, so the appended
-          # instruction asks for one summary comment in that case.
           claude_args: >-
-            --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr comment:*),Bash(git show:*),Bash(git log:*),Bash(git blame:*),Bash(git grep:*),Read,Grep,Glob"
-            --append-system-prompt "When /code-review has finished: if it found nothing to report and so made no inline comment (a buffered one counts as made), post exactly one comment on this pull request with gh pr comment ${{ github.event.pull_request.number }} --body '<text>', where <text> is one line: Огляд Claude (/code-review high): знахідок немає. followed by the review reply's sentence that begins Followed REVIEW.md, or by the reason REVIEW.md was not followed. If it made any inline comment, post nothing more."
+            --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr diff:*),Bash(gh pr view:*),Bash(git show:*),Bash(git log:*),Bash(git blame:*),Bash(git grep:*),Read,Grep,Glob"
+
+  # The built-in review runs as a subagent and posts nothing when it finds
+  # nothing, so an empty pull request page cannot be told from a skipped
+  # review. This job counts the bot's inline comments on the head commit
+  # without a model and posts one summary line when there are none.
+  summary:
+    name: Claude review summary
+    needs: review
+    if: always() && needs.review.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Post a summary when the review left no inline comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          count=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR}/comments" --paginate \
+            --jq ".[] | select(.user.login == \"claude[bot]\" and .commit_id == \"${HEAD_SHA}\") | .id" | wc -l | tr -d ' ')
+          echo "claude[bot] inline comments on ${HEAD_SHA}: ${count}"
+          if [ "${count}" = "0" ]; then
+            gh pr comment "${PR}" --repo "${GITHUB_REPOSITORY}" \
+              --body "Огляд Claude (/code-review high) для ${HEAD_SHA:0:8}: вбудованих коментарів бота немає — знахідок не опубліковано, або огляд не відбувся. Запуск: ${RUN_URL}"
+          fi

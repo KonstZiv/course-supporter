@@ -226,6 +226,7 @@ class TestTheRecord:
             ("v5_with_replies.md", False),
             ("v6.md", True),
             ("v6_with_replies.md", True),
+            ("v7_with_replies.md", True),
         ],
     )
     def test_only_a_prompt_of_task_13b_reads_the_changed_blocks(

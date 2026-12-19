@@ -34,7 +34,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 import structlog
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from structlog.testing import capture_logs
 
@@ -53,6 +53,10 @@ from course_supporter.homework.course_links import (
 from course_supporter.homework.criteria_form import Criterion, criteria_to_document
 from course_supporter.homework.criteria_verdicts import WorkFile, with_remark_states
 from course_supporter.homework.doors import DoorReading
+from course_supporter.homework.earlier_review import (
+    read_attempt_memory,
+    read_work_changes,
+)
 from course_supporter.homework.explanation_input_rebuild import (
     rebuild_input,
     verify_against_register,
@@ -66,15 +70,21 @@ from course_supporter.homework.path_config import (
 from course_supporter.homework.path_runner import _open_the_doors
 from course_supporter.homework.path_stages import (
     REVIEW_EXPLANATION,
+    REVIEW_EXPLANATION_WITH_REPLIES,
     StageContext,
     StageOutcome,
     _execution,
 )
+from course_supporter.homework.reply_source import RepliesRead
 from course_supporter.homework.review_explanation import (
     explain_verdicts,
     explanation_input,
 )
-from course_supporter.homework.verdict_explanation import ExplanationAnswer
+from course_supporter.homework.student_replies import ThreadEntry
+from course_supporter.homework.verdict_explanation import (
+    CriterionRemark,
+    ExplanationAnswer,
+)
 from course_supporter.llm.error_categories import ErrorCategory, LadderExhaustedError
 from course_supporter.llm.ladder_config import LadderConfig, StageConfig
 from course_supporter.llm.prompt_loader_md import load_prompt
@@ -83,6 +93,12 @@ from course_supporter.llm.registry import load_registry
 from course_supporter.llm.schemas import LLMResponse
 from course_supporter.llm.stage_router import StageResult, StageRouter
 from course_supporter.models.source import AssignmentType
+from course_supporter.remark_kinds import (
+    CommentAuthor,
+    CommentKind,
+    CommentTopic,
+    RemarkState,
+)
 from course_supporter.service_logging import CourseLinkTrace, job_scope
 from course_supporter.storage.document_segment_repository import SegmentAnchor
 from course_supporter.storage.homework_repository import HomeworkRepository
@@ -1262,7 +1278,12 @@ class TestTheRemarkMadeBefore:
             submission_id=second.id,
             criteria_layer=CriteriaLayer.AUTHOR,
             criteria_source_id=source_id,
-            records=with_remark_states(_RECORDS, earlier.rows),
+            records=with_remark_states(
+                _RECORDS,
+                earlier.rows,
+                criteria_layer=CriteriaLayer.AUTHOR,
+                criteria_source_id=source_id,
+            ),
         )
         router = _Router(_answer())
         context = dataclasses.replace(
@@ -1580,3 +1601,311 @@ class TestTheInputIsRebuiltFromWhatTheStageLeft:
 
         assert verification["matched"] is False
         assert verification["first_rung_rows"] == 1
+
+
+# ── Z-5: an objection is answered on its merit ──
+
+_SEVEN = tuple(f"c{n}" for n in range(1, 8))
+
+
+class _Replies:
+    """The reply source double: the entries it is given, the answers it keeps."""
+
+    def __init__(self, *entries: ThreadEntry) -> None:
+        self._entries = entries
+        self.kept: list[Any] = []
+
+    async def replies(
+        self,
+        session: AsyncSession,
+        submission: HomeworkSubmission,
+        *,
+        task_type: AssignmentType,
+        config: Any = None,
+    ) -> RepliesRead:
+        del session, submission, task_type, config
+        return RepliesRead(entries=self._entries)
+
+    async def keep_answers(
+        self, session: AsyncSession, submission: HomeworkSubmission, answers: Any
+    ) -> None:
+        del session, submission
+        self.kept.extend(answers)
+
+
+def _objection(item_id: str) -> ThreadEntry:
+    """A student's objection on the topic, which this review answers."""
+    return ThreadEntry(
+        comment_id=str(uuid.uuid4()),
+        item_id=item_id,
+        author=CommentAuthor.STUDENT,
+        kind=CommentKind.OBJECTION,
+        text="Зауваження було хибним: тести в роботі є.",
+        created_at=datetime.now(UTC),
+        topic=CommentTopic.ON_TOPIC,
+        pending=True,
+    )
+
+
+def _remark_of(cid: str) -> CriterionRemark:
+    return CriterionRemark(
+        id=cid,
+        what=f"WHAT-{cid}",
+        why=f"WHY-{cid}",
+        todo=f"TODO-{cid}",
+        links=(),
+    )
+
+
+async def _two_attempts_all_fixed(
+    session: AsyncSession, first: HomeworkSubmission, doc: AuthoredDocument
+) -> HomeworkSubmission:
+    """The acceptance of 2026-12-16: seven remarks, all seven fixed.
+
+    The first attempt met none of seven criteria and was explained by seven
+    remarks; the second meets all seven — every row "fixed" — against the
+    very same list. The second is returned, its rows written.
+    """
+    criteria = tuple(_criterion(cid, "should") for cid in _SEVEN)
+    source_id = await _authors_list(session, doc, criteria)
+    repository = SubmissionVerdictRepository(session)
+    await repository.replace_for_submission(
+        tenant_id=first.tenant_id,
+        submission_id=first.id,
+        criteria_layer=CriteriaLayer.AUTHOR,
+        criteria_source_id=source_id,
+        records=[
+            VerdictRecord(
+                cid,
+                VerdictItemKind.CRITERION,
+                WeightCategory.SHOULD,
+                VerdictValue.NOT_MET,
+                VerdictValue.NOT_MET,
+                missing=f"Немає {cid}.",
+            )
+            for cid in _SEVEN
+        ],
+    )
+    await repository.store_explanation(
+        tenant_id=first.tenant_id,
+        submission_id=first.id,
+        language="ukr",
+        body=ExplanationAnswer(
+            passed=False,
+            why="Робота не зарахована.",
+            remarks=tuple(_remark_of(cid) for cid in _SEVEN),
+            mentor_voice=None,
+        ).model_dump(mode="json"),
+    )
+    second = await HomeworkRepository(session).create(
+        tenant_id=first.tenant_id,
+        student_id=first.student_id,
+        course_node_id=first.course_node_id,
+        node_id=first.node_id,
+        authored_document_id=doc.id,
+        file_url="s3://bucket/solution.py",
+        file_type="text/plain",
+        original_filename="solution.py",
+    )
+    first.status = "delivered"
+    first.task_version = second.task_version = "v1"
+    first.created_at = datetime.now(UTC) - timedelta(hours=1)
+    await session.flush()
+    await repository.replace_for_submission(
+        tenant_id=second.tenant_id,
+        submission_id=second.id,
+        criteria_layer=CriteriaLayer.AUTHOR,
+        criteria_source_id=source_id,
+        records=[
+            VerdictRecord(
+                cid,
+                VerdictItemKind.CRITERION,
+                WeightCategory.SHOULD,
+                VerdictValue.MET,
+                VerdictValue.MET,
+                quote="def fibonacci(n):",
+                quote_file="solution.py",
+                quote_lines=(1, 1),
+                remark_state=RemarkState.FIXED,
+            )
+            for cid in _SEVEN
+        ],
+    )
+    return second
+
+
+def _with_replies(
+    session: AsyncSession, router: Any, second: HomeworkSubmission
+) -> StageContext:
+    """The context of the stage with replies, the path ``repeat_with_replies``."""
+    config = load_path_config(_REPO_ROOT / "config" / "submission_paths.yaml")
+    return dataclasses.replace(
+        _context(session, router, second),
+        stage_name=REVIEW_EXPLANATION_WITH_REPLIES,
+        stage=config.stages[REVIEW_EXPLANATION_WITH_REPLIES],
+        path_key=PathKey(AssignmentType.TASK, SubmissionState.REPEAT_WITH_REPLIES),
+    )
+
+
+def _answer_to(reply: str = "r1") -> str:
+    return json.dumps(
+        {
+            "passed": True,
+            "why": "Роботу зараховано: усі пункти виконано.",
+            "remarks": [],
+            "mentor_voice": None,
+            "replies": [{"comment_id": reply, "answer": "Відповідь по суті."}],
+        },
+        ensure_ascii=False,
+    )
+
+
+class TestAnObjectionIsAnsweredOnItsMerit:
+    """Z-5 (the acceptance of 2026-12-16): the student objected "the remark was
+    wrong", and in the next attempt fixed all seven points. The answer was
+    about the new file, not about whether the remark was right — the stage was
+    shown the earlier remark only for the points still open: 0 of 7.
+
+    The model is a double; what is under test is what the stage shows it.
+    """
+
+    async def test_the_remark_objected_to_is_shown_though_its_criterion_is_met_now(
+        self,
+        db_session: AsyncSession,
+        submission: HomeworkSubmission,
+        doc: AuthoredDocument,
+    ) -> None:
+        second = await _two_attempts_all_fixed(db_session, submission, doc)
+        router = _Router(_answer_to())
+        replies = _Replies(_objection("c4"))
+        context = _with_replies(db_session, router, second)
+
+        outcome = await explain_verdicts(
+            context, execution=_execution(context), reply_source=replies
+        )
+
+        assert outcome == StageOutcome.ok()
+        (request,) = router.requests
+        shown = {c["id"]: c for c in request["render"]["criteria"]}
+        assert shown["c4"]["verdict"] == "met"
+        assert shown["c4"]["previous_remark"] == {
+            "what": "WHAT-c4",
+            "why": "WHY-c4",
+            "todo": "TODO-c4",
+        }
+        # Only the criterion under which there is a reply: no other fixed one.
+        assert [cid for cid, c in shown.items() if "previous_remark" in c] == ["c4"]
+        assert len(replies.kept) == 1
+
+
+class _BreaksTheTransaction:
+    """An earlier-work source whose read fails in the database, as a query of
+    the doors (``door_languages``) does: the statement is refused, and with it
+    the transaction, unless the read is held in a savepoint."""
+
+    async def read(
+        self, session: AsyncSession, submission: HomeworkSubmission
+    ) -> DoorReading:
+        del submission
+        await session.execute(text("SELECT 1 / 0"))
+        raise AssertionError("unreachable: the statement is refused")
+
+
+class TestAReadOfTheEarlierWorkThatFailsInTheDatabase:
+    """The failed read is a hint lost, never a job failed (a savepoint holds it).
+
+    The readers catch every error of the source and go on — and the session
+    they go on in must still be usable: a refused statement aborts the
+    transaction for everything after it, the stage's own writes included.
+    """
+
+    @staticmethod
+    async def _second(
+        session: AsyncSession, first: HomeworkSubmission, doc: AuthoredDocument
+    ) -> tuple[HomeworkSubmission, uuid.UUID]:
+        """Two attempts on one list; the second, and the list's id."""
+        source_id = await _authors_list(session, doc)
+        await _verdicts(session, first, layer=CriteriaLayer.AUTHOR, source_id=source_id)
+        second = await HomeworkRepository(session).create(
+            tenant_id=first.tenant_id,
+            student_id=first.student_id,
+            course_node_id=first.course_node_id,
+            node_id=first.node_id,
+            authored_document_id=doc.id,
+            file_url="s3://bucket/solution.md",
+            file_type="text/markdown",
+            original_filename="solution.md",
+        )
+        first.status = "delivered"
+        first.task_version = second.task_version = "v1"
+        first.created_at = datetime.now(UTC) - timedelta(hours=1)
+        await session.flush()
+        await _verdicts(
+            session, second, layer=CriteriaLayer.AUTHOR, source_id=source_id
+        )
+        return second, source_id
+
+    async def test_the_changes_of_the_work_leave_a_session_that_still_works(
+        self,
+        db_session: AsyncSession,
+        submission: HomeworkSubmission,
+        doc: AuthoredDocument,
+    ) -> None:
+        second, _ = await self._second(db_session, submission, doc)
+
+        changes = await read_work_changes(
+            db_session,
+            second,
+            current=_SECOND_WORK,
+            source=_BreaksTheTransaction(),
+        )
+
+        assert changes == ()
+        assert await db_session.scalar(select(1)) == 1
+
+    async def test_the_memory_of_the_evaluation_leaves_a_session_that_still_works(
+        self,
+        db_session: AsyncSession,
+        submission: HomeworkSubmission,
+        doc: AuthoredDocument,
+    ) -> None:
+        second, source_id = await self._second(db_session, submission, doc)
+
+        memory = await read_attempt_memory(
+            db_session,
+            second,
+            current=DoorReading(text="", files=_SECOND_WORK),
+            criteria_layer=CriteriaLayer.AUTHOR,
+            criteria_source_id=source_id,
+            judged=["c1"],
+            source=_BreaksTheTransaction(),
+            rewritten_share=0.5,
+            context_lines=1,
+        )
+
+        assert memory is not None
+        assert memory.earlier_work_unavailable
+        assert await db_session.scalar(select(1)) == 1
+
+    async def test_the_stage_is_not_failed_by_it(
+        self,
+        db_session: AsyncSession,
+        submission: HomeworkSubmission,
+        doc: AuthoredDocument,
+    ) -> None:
+        second, _ = await self._second(db_session, submission, doc)
+        router = _Router(_answer())
+        context = dataclasses.replace(
+            _context(db_session, router, second),
+            path_key=PathKey(
+                AssignmentType.TASK, SubmissionState.REPEAT_WITHOUT_REPLIES
+            ),
+            work=_SECOND_WORK,
+            earlier_work=_BreaksTheTransaction(),
+        )
+
+        outcome = await explain_verdicts(context, execution=_execution(context))
+
+        assert outcome == StageOutcome.ok()
+        (request,) = router.requests
+        assert request["render"]["work_changes"] == []

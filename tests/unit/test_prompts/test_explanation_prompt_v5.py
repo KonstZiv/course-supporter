@@ -266,7 +266,7 @@ class TestTheRequestOfTheStage:
         assert _the_stages_prompt() == "review_explanation/v6.md"
         assert (
             _the_stages_prompt("review_explanation_with_replies")
-            == "review_explanation/v6_with_replies.md"
+            == "review_explanation/v7_with_replies.md"  # Z-5, 2026-12-19
         )
         assert (_DIR / "v5.md").is_file()
         assert (_DIR / "v5_with_replies.md").is_file()

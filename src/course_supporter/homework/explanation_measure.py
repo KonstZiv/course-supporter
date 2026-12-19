@@ -133,12 +133,15 @@ blocks (task 13b) — measured before v6 goes out, on the operator's word (a
 measurement is paid). Until task 13b: v4 and v5; until task 12b: v3 and v4."""
 
 PROMPT_REFS_WITH_REPLIES: Final = (
-    "prompts/review_explanation/v5_with_replies.md",
     "prompts/review_explanation/v6_with_replies.md",
+    "prompts/review_explanation/v7_with_replies.md",
 )
-"""The same pair on the stage with replies (``review_explanation_with_replies``).
-Its request needs the replies, which a record does not keep: the stand of the
-replies sends it (``homework/replies_measure.py``)."""
+"""The pair on the stage with replies (``review_explanation_with_replies``):
+v6_with_replies and its successor v7_with_replies — the remark the student
+answered, judged on its merit then (Z-5, 2026-12-19). Until Z-5 the pair was
+v5_with_replies and v6_with_replies. Its request needs the replies, which a
+record does not keep: the stand of the replies sends it
+(``homework/replies_measure.py``)."""
 
 BEFORE_TASK_13: Final = frozenset(
     {

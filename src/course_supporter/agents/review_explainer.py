@@ -20,7 +20,9 @@ criterion are cut by the stage, not by the check here
 (:func:`~course_supporter.homework.verdict_explanation.drop_unshown_links`).
 
 The stage with the student's replies (task 12a, K4) renders
-``prompts/review_explanation/v6_with_replies.md``: the same variables and one
+``prompts/review_explanation/v7_with_replies.md`` (v6_with_replies until Z-5,
+2026-12-19: v6's with one block, the remark the student answered): the same
+variables and one
 more, ``replies`` — the threads under the remarks and the replies to answer
 now (:class:`~course_supporter.homework.student_replies.RepliesView`) — and
 asks through :meth:`ReviewExplainerAgent.explain_with_replies`, whose answer
@@ -34,8 +36,9 @@ limits of examples the code counted from the number of criteria
 (:class:`~course_supporter.homework.verdict_explanation.ExampleLimits`):
 ``result.example_limit`` on every request, and ``result.reply_example_limit``
 on the stage with replies; and, beside a criterion whose remark stayed open
-since the earlier attempt, ``previous_remark`` — the explanation's own
-remark on it then
+since the earlier attempt — and, on the stage with replies, beside every
+criterion a reply of the student stands under, whatever its state now (Z-5)
+— ``previous_remark``: the explanation's own remark on it then
 (:func:`~course_supporter.homework.earlier_review.previous_remarks`).
 Since task 12b (2026-12-03) a criterion of a text type that is not met also
 carries ``hint_rung`` — how concrete its remark is, 1 to 3, as the evaluation
@@ -48,7 +51,10 @@ Since task 13b (2026-12-07) a text type's request also carries
 the previous attempt, by their keys
 (:func:`~course_supporter.homework.earlier_review.read_work_changes`) — and
 its prompts are ``v6.md`` and ``v6_with_replies.md``: v5's with one rule,
-"One cause, one remark", and the slot that shows them.
+"One cause, one remark", and the slot that shows them. Since Z-5 the stage
+with replies reads ``v7_with_replies.md``: v6_with_replies with the block that
+asks to judge an objection first on the remark's merit then, on the work it
+was given to, and only then on how things stand now.
 
 The answer is held twice, as the evaluation's is. On the wire, by the strict
 schema of :class:`~course_supporter.homework.verdict_explanation.ExplanationAnswer`
@@ -158,7 +164,9 @@ class ExplanationInput:
             has no field for them and stays what it was.
         previous_remarks: The explanation's own remark at the earlier
             attempt, by criterion id, for each criterion whose remark stayed
-            open (task 13); empty when there is none to show.
+            open (task 13) and, on the stage with replies, each one a reply
+            of the student stands under, whatever its state now (Z-5);
+            empty when there is none to show.
         hint_rungs: How concrete the remark on each criterion is, 1 to 3, by
             criterion id — the rungs the evaluation stage wrote on the rows
             (task 12b); empty on the project's stage, and for a row written
@@ -425,8 +433,10 @@ def _criterion_for_prompt(
 
     A criterion judged on its own carries its verdict's fields; one checked
     by mandatory points carries its points, each with its own. A criterion
-    whose remark stayed open also carries ``previous_remark`` — on the
-    criterion, never on a point — and only then (task 13). A criterion not
+    whose remark stayed open — or, on the stage with replies, a criterion a
+    reply stands under, a met one included (Z-5) — also carries
+    ``previous_remark``, on the criterion, never on a point, and only then
+    (task 13). A criterion not
     met carries ``hint_rung`` when the input has one for it (task 12b) — on
     the criterion, never on a point; a met one has none to carry.
     """

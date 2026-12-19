@@ -515,9 +515,16 @@ stages:
   # (task 13b, step 2, 2026-12-07) — v5_with_replies with v6's two marked
   # blocks, the same bytes in the same places: the rule "One cause, one
   # remark" and the slot `<work_changes>`. v5_with_replies stays beside it.
+  # v7_with_replies (Z-5, the decision of 2026-12-19) — v6_with_replies with
+  # one marked block, "The remark the student answered": under a reply the
+  # criterion carries the remark the student answered whatever its verdict
+  # now, and an objection is answered first on the remark's merit then, on the
+  # work it was given to, and only then on how things stand now. v6_with_replies
+  # stays beside it. The evaluator version of `task` and `short_task` moves with
+  # it (the prompt's hash is part of it); `project` stays.
   review_explanation_with_replies:
     deterministic: false
-    prompt_ref: "prompts/review_explanation/v6_with_replies.md"
+    prompt_ref: "prompts/review_explanation/v7_with_replies.md"
     requires: [json_mode]
     input_budget_ratio: 0.5
     record_output: false
@@ -538,14 +545,18 @@ stages:
       #   (homework/student_replies.py): 24 000 characters            6 857
       #   twelve replies to answer, four of them jokes with their
       #   style and sentence: ~3 000 characters                         857
-      #   in all                                                     89 175
+      #   Z-5 (2026-12-19), v7_with_replies over v6_with_replies, the
+      #   block "The remark the student answered":
+      #   24 061 - 21 390 = 2 671 characters                            764
+      #   in all                                                     89 939
       # at the registry rates (config/external_services.yaml, read 2026-11-17):
-      #   qwen3.7-max, 8 192 out:    89 175 x 0.00165/1k + 8 192 x 0.004951/1k = 0.187697
-      #   deepseek-flash, 8 192 out: 89 175 x 0.00015/1k + 8 192 x 0.0006/1k   = 0.018291
+      #   qwen3.7-max, 8 192 out:    89 939 x 0.00165/1k + 8 192 x 0.004951/1k = 0.188957
+      #   deepseek-flash, 8 192 out: 89 939 x 0.00015/1k + 8 192 x 0.0006/1k   = 0.018406
       #   qwen's reasoning, 10 000 tokens:                10 000 x 0.004951/1k = 0.049510
-      #   total 0.255499 — 0.015 above the copied 0.24, inside the reserve for
+      #   total 0.256873 — 0.017 above the copied 0.24, inside the reserve for
       # qwen's reasoning, which the router's estimate does not count: both
-      # rungs stay reachable (0.187697, then 0.018291 of the 0.052303 left).
+      # rungs stay reachable (0.188957, then 0.018406 of the 0.051043 left).
+      # Before Z-5: 89 175 tokens, total 0.255499 (0.015 above), 0.052303 left.
       money_usd: 0.24
     ladder:
       - provider: dashscope

@@ -34,13 +34,25 @@ Interface:
 The rule of :func:`previous_remarks` — a criterion's earlier remark is shown
 only when all of these hold, and never otherwise:
 
+* the criterion is on the same list as the earlier attempt was judged against
+  — the same layer and the same row (``criteria_layer`` +
+  ``criteria_source_id``): an item id names an item in ONE list, and a list
+  composed anew under the same version of the task starts again at ``c1``
+  (Z-5, 2026-12-19; also the rule the states of the remarks are counted by,
+  :func:`~course_supporter.homework.criteria_verdicts.with_remark_states`);
 * the criterion's remark is ``open`` on its row now — credited neither at the
-  earlier attempt nor now; another state, a point of a criterion, a criterion
-  without a state: never;
+  earlier attempt nor now — **or** a reply of the student stands under that
+  remark and this review answers it (``replied``; Z-5): then the earlier
+  remark is shown whatever the state is now, a "fixed" one included, because
+  the reply is about THAT remark and an honest answer first says whether it
+  was right then. Another state without a reply, a point of a criterion, a
+  criterion without a state: never;
 * there is an earlier attempt (``SubmissionVerdictRepository.earlier_attempt``
   — the same read the evaluation stage counts the states against);
-* it has a stored explanation, written in the language of this request: a
-  remark in another language would be quoted to the student in it;
+* it has a stored explanation that reads, written in the language of this
+  request: a remark in another language would be quoted to the student in it.
+  An explanation that does not read gives no remarks and is logged, never a
+  failure: the earlier remark is a hint (:func:`read_earlier_review`);
 * that explanation has a remark with the criterion's id.
 
 The memory of the evaluation (task 13, K4):
@@ -131,6 +143,7 @@ from course_supporter.homework.attempts import (
     line_count,
 )
 from course_supporter.homework.explanation_read import read_stored_explanation
+from course_supporter.homework.result_builders import ResultNotBuiltError
 from course_supporter.homework.verdict_explanation import (
     CriterionRemark,
     PreviousRemark,
@@ -165,6 +178,12 @@ class StatedRow(Protocol):
     @property
     def remark_state(self) -> str | None: ...
 
+    @property
+    def criteria_layer(self) -> str: ...
+
+    @property
+    def criteria_source_id(self) -> uuid.UUID: ...
+
 
 @dataclass(frozen=True, slots=True)
 class EarlierReview:
@@ -174,9 +193,9 @@ class EarlierReview:
         submission_id: The earlier attempt's submission.
         rows: Its verdict rows, in the order they were written.
         language: The language of its explanation (ISO 639-3); ``None`` when
-            it has no stored explanation.
+            it has no stored explanation, or one that does not read.
         remarks: Its explanation's remarks by criterion id; empty without an
-            explanation.
+            explanation that reads.
     """
 
     submission_id: uuid.UUID
@@ -195,15 +214,14 @@ async def read_earlier_review(
     the task that has verdict rows; its explanation, the row the explanation
     stage kept for it, read as every stored row is
     (:func:`~course_supporter.homework.explanation_read.read_stored_explanation`):
-    a field the model does not know is left out and logged by its path, never
-    a refusal of the row. Reads only.
+    a field the model does not know is left out and logged by its path. One
+    that does not read at all — a row written before a change of the schema of
+    the explanation, say — is no reason to fail the attempt that came after:
+    the earlier remarks are only a hint, so it gives none and the log names the
+    two submissions (never a value of the row; Z-5, 2026-12-19). Reads only.
 
     Returns:
         ``None`` when there is nothing to compare with.
-
-    Raises:
-        ResultNotBuiltError: ``path_failed`` — the earlier attempt's
-            explanation does not read; the error holds no values.
     """
     stored = SubmissionVerdictRepository(session)
     attempt = await stored.earlier_attempt(
@@ -223,11 +241,25 @@ async def read_earlier_review(
         )
     # The boundary of every reader of a stored explanation: a field a newer
     # release added is left out, a row that does not read fails without values.
-    remarks = read_stored_explanation(
-        explained.body,
-        submission_id=attempt.submission_id,
-        whose="earlier explanation",
-    ).remarks
+    try:
+        remarks = read_stored_explanation(
+            explained.body,
+            submission_id=attempt.submission_id,
+            whose="earlier explanation",
+        ).remarks
+    except ResultNotBuiltError:
+        # The reader has logged where the row fails, without its values.
+        logger.warning(
+            "earlier_explanation_unreadable",
+            submission_id=str(submission.id),
+            earlier_submission_id=str(attempt.submission_id),
+        )
+        return EarlierReview(
+            submission_id=attempt.submission_id,
+            rows=attempt.rows,
+            language=None,
+            remarks=MappingProxyType({}),
+        )
     return EarlierReview(
         submission_id=attempt.submission_id,
         rows=attempt.rows,
@@ -237,7 +269,11 @@ async def read_earlier_review(
 
 
 def previous_remarks(
-    rows: Iterable[StatedRow], earlier: EarlierReview | None, *, language: str
+    rows: Iterable[StatedRow],
+    earlier: EarlierReview | None,
+    *,
+    language: str,
+    replied: Iterable[str] = (),
 ) -> dict[str, PreviousRemark]:
     """The earlier remarks the explanation is shown, by criterion id.
 
@@ -248,14 +284,22 @@ def previous_remarks(
             stage wrote on them.
         earlier: The earlier attempt (:func:`read_earlier_review`).
         language: The language of this request (ISO 639-3).
+        replied: The items under whose remark a reply of the student stands
+            that this review answers — a criterion's id or one of its points'
+            (``c3.p2`` counts for ``c3``). Their earlier remark is shown
+            whatever the state is now; ``()`` — the stage without replies.
     """
     if earlier is None or earlier.language != language:
         return {}
+    lists = {(row.criteria_layer, row.criteria_source_id) for row in earlier.rows}
+    asked = {item.partition(".")[0] for item in replied}
     shown: dict[str, PreviousRemark] = {}
     for row in rows:
         if row.item_kind != VerdictItemKind.CRITERION:
             continue
-        if row.remark_state != RemarkState.OPEN:
+        if (row.criteria_layer, row.criteria_source_id) not in lists:
+            continue
+        if row.remark_state != RemarkState.OPEN and row.item_id not in asked:
             continue
         remark = earlier.remarks.get(row.item_id)
         if remark is not None:
@@ -458,7 +502,7 @@ async def read_attempt_memory(
     earlier_work: DoorReading | None = None
     if source is not None:
         try:
-            earlier_work = await source.read(session, earlier)
+            earlier_work = await _read_held(source, session, earlier)
         except Exception as exc:
             # One line, and no text of the work: an error's message may quote
             # the bytes it failed on, so only its kind is written.
@@ -524,7 +568,7 @@ async def read_work_changes(
     if earlier is None:  # pragma: no cover - the row was just read by id
         return ()
     try:
-        reading = await source.read(session, earlier)
+        reading = await _read_held(source, session, earlier)
     except Exception as exc:
         logger.warning(
             "work_changes_earlier_work_unavailable",
@@ -535,6 +579,30 @@ async def read_work_changes(
         )
         return ()
     return change_lines(compare(WorkBlocks(reading.files), WorkBlocks(current)))
+
+
+async def _read_held(
+    source: EarlierWorkSource, session: AsyncSession, submission: HomeworkSubmission
+) -> DoorReading:
+    """The earlier work, read inside a savepoint of its own.
+
+    The read asks the database too (``door_languages``) and its failure is
+    caught by the callers — the work is then "unavailable" and the stage goes
+    on. A statement the database refuses aborts the whole transaction, though,
+    so without a savepoint the caller that caught the error would go on in a
+    session where every statement, the stage's own write included, is refused
+    (Z-5, 2026-12-19). The savepoint undoes the read alone: released when the
+    read stands, rolled back to when it fails — and the error goes on to the
+    caller, who logs it.
+    """
+    savepoint = await session.begin_nested()
+    try:
+        reading = await source.read(session, submission)
+    except Exception:
+        await savepoint.rollback()
+        raise
+    await savepoint.commit()
+    return reading
 
 
 def attempt_memory(

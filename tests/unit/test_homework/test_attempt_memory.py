@@ -302,14 +302,33 @@ class TestTheRewrittenWork:
 _MARKER = "MARKER-7f3a-THE-STUDENTS-OWN-LINE"
 
 
+class _Savepoint:
+    """A savepoint the reader opens around the work's read (Z-5, finding 4)."""
+
+    def __init__(self) -> None:
+        self.ended: str | None = None
+
+    async def commit(self) -> None:
+        self.ended = "commit"
+
+    async def rollback(self) -> None:
+        self.ended = "rollback"
+
+
 class _Session:
     """What :func:`read_attempt_memory` asks of a session beyond the repository."""
 
     def __init__(self, earlier: Any) -> None:
         self._earlier = earlier
+        self.savepoints: list[_Savepoint] = []
 
     async def get(self, model: Any, ident: Any) -> Any:
         return self._earlier
+
+    async def begin_nested(self) -> _Savepoint:
+        savepoint = _Savepoint()
+        self.savepoints.append(savepoint)
+        return savepoint
 
 
 class _Repository:
@@ -359,11 +378,12 @@ async def _read(
     *,
     earlier_version: str | None = "v1",
     current_version: str | None = "v1",
+    session: _Session | None = None,
 ) -> AttemptMemory | None:
     monkeypatch.setattr(earlier_review, "SubmissionVerdictRepository", _Repository)
     earlier = SimpleNamespace(id=_EARLIER, task_version=earlier_version)
     return await read_attempt_memory(
-        _Session(earlier),  # type: ignore[arg-type]
+        session or _Session(earlier),  # type: ignore[arg-type]
         _submission(current_version),
         current=_reading(_MARKER + "\n" + _AFTER),
         criteria_layer=_LAYER,
@@ -429,6 +449,21 @@ class TestTheReader:
         assert line["earlier_submission_id"] == str(_EARLIER)
         assert line["log_level"] == "warning"
         assert _MARKER not in repr(logs)
+
+    async def test_the_read_runs_in_a_savepoint_that_a_failure_rolls_back(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Z-5, finding 4: a database error in the read must not poison the
+        job's transaction, so the read is wrapped in a savepoint, and the
+        failure rolls back to it before it is turned into "unavailable"."""
+        unreadable = _Session(SimpleNamespace(id=_EARLIER, task_version="v1"))
+        readable = _Session(SimpleNamespace(id=_EARLIER, task_version="v1"))
+
+        await _read(monkeypatch, _Unreadable(), session=unreadable)
+        await _read(monkeypatch, _Readable(_BEFORE), session=readable)
+
+        assert [point.ended for point in unreadable.savepoints] == ["rollback"]
+        assert [point.ended for point in readable.savepoints] == ["commit"]
 
     async def test_no_source_is_an_unavailable_work(
         self, monkeypatch: pytest.MonkeyPatch

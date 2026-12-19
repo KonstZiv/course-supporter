@@ -64,7 +64,7 @@ from course_supporter.remark_kinds import CommentAuthor, CommentKind, CommentTop
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _EVALUATION = "prompts/criteria_evaluation/v1_with_replies.md"
-_EXPLANATION = "prompts/review_explanation/v6_with_replies.md"
+_EXPLANATION = "prompts/review_explanation/v7_with_replies.md"
 # The prompt the evaluation's stage with replies reads since task 13, K4.
 _EVALUATION_STAGE = "prompts/criteria_evaluation/v2_with_replies.md"
 
@@ -82,9 +82,12 @@ _EVALUATION_STAGE = "prompts/criteria_evaluation/v2_with_replies.md"
 # Moved on purpose to v6_with_replies by task 13b, step 2 (2026-12-07): one
 # cause, one remark; v5_with_replies (272f60ce…) stays pinned as history in
 # test_calibrated_prompts_unchanged.py.
+# Moved on purpose to v7_with_replies by Z-5 (the decision of 2026-12-19): the
+# remark the student answered, judged on its merit then; v6_with_replies
+# (b11987aa…) stays pinned as history in test_calibrated_prompts_unchanged.py.
 _NEW = {
     _EVALUATION: "5b90a8c0161c3c5806f75923489a768f818db368c51977a32070d5e2d3fe4865",
-    _EXPLANATION: "b11987aa43c9e9415d53d96ac86ac56794bc557f6ebe1c64de6af21ee868f763",
+    _EXPLANATION: "2987f9f65b25d0ce750a5e82a21d226c2bd74980d13d370b4ffca6d689843b00",
 }
 # sha256 of every prompt the other paths read, as on main before 12a K4; the
 # project's prompts as in project chain K8 (2026-11-22); the text types'

@@ -164,7 +164,9 @@ class ExplanationInput:
             has no field for them and stays what it was.
         previous_remarks: The explanation's own remark at the earlier
             attempt, by criterion id, for each criterion whose remark stayed
-            open (task 13); empty when there is none to show.
+            open (task 13) and, on the stage with replies, each one a reply
+            of the student stands under, whatever its state now (Z-5);
+            empty when there is none to show.
         hint_rungs: How concrete the remark on each criterion is, 1 to 3, by
             criterion id — the rungs the evaluation stage wrote on the rows
             (task 12b); empty on the project's stage, and for a row written
@@ -431,8 +433,10 @@ def _criterion_for_prompt(
 
     A criterion judged on its own carries its verdict's fields; one checked
     by mandatory points carries its points, each with its own. A criterion
-    whose remark stayed open also carries ``previous_remark`` — on the
-    criterion, never on a point — and only then (task 13). A criterion not
+    whose remark stayed open — or, on the stage with replies, a criterion a
+    reply stands under, a met one included (Z-5) — also carries
+    ``previous_remark``, on the criterion, never on a point, and only then
+    (task 13). A criterion not
     met carries ``hint_rung`` when the input has one for it (task 12b) — on
     the criterion, never on a point; a met one has none to carry.
     """

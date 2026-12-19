@@ -315,17 +315,18 @@ steps, in this order, as one plain answer and never as a list of steps:
 1. First, was the remark right then, on the work it was given to? The
    remark's `what` says what the work held then. Set it against the work you
    see now, against `<work_changes>` and against the facts of the verdict:
-   - the remark said something was missing or wrong, the work holds it now,
-     and the place is not one `<work_changes>` names as added or changed —
-     the remark was not right. Say it openly and politely, name what the work
-     holds and where, and make no excuses;
+   - `<work_changes>` is not empty, the remark said something was missing or
+     wrong, the work holds it now, and the place is not one `<work_changes>`
+     names as added or changed — the remark was not right. Say it openly and
+     politely, name what the work holds and where, and make no excuses;
    - what the remark said was missing is now in a block `<work_changes>`
      names as added or changed — the remark was right then, and the student
      has fixed the work since. Say it briefly and kindly, and name what was
      missing then;
-   - neither the work nor `<work_changes>` lets you tell — the list is empty,
-     for instance — say plainly that you cannot tell what the work held
-     then, and call the remark neither right nor wrong.
+   - neither the work nor `<work_changes>` lets you tell — an empty list
+     does not: it holds for a work that did not change and for a previous
+     work that could not be read alike — say plainly that you cannot tell
+     what the work held then, and call the remark neither right nor wrong.
 2. Only then, how things stand now: the verdict and, for a criterion that is
    still not met, what is still missing. The facts above stay fixed.
 

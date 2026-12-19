@@ -440,13 +440,13 @@ class TestShippedFile:
         Moved on purpose by Z-5, the decision of 2026-12-19: the reply stage
         reads ``v7_with_replies.md`` (the remark the student answered is
         judged first on its merit then, and only then on how things stand
-        now), so ``ev1:a0de748a01ae8ed7`` -> ``ev1:3512bbcc0c0178ed``. The
+        now), so ``ev1:a0de748a01ae8ed7`` -> ``ev1:21ff3034ba6b3e4c``. The
         prompt alone: the verdict rules stay 14, the project's version stays.
         """
         shipped = load_path_config(_REPO_ROOT / "config" / "submission_paths.yaml")
 
         assert (
             evaluator_version(AssignmentType.TASK, shipped, prompt_base_path=_REPO_ROOT)
-            == "ev1:3512bbcc0c0178ed"
+            == "ev1:21ff3034ba6b3e4c"
         )
         assert criteria_verdicts.VERDICT_RULES_VERSION == 14

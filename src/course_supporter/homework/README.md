@@ -2784,7 +2784,7 @@ router=..., config=...)`) питає модель рішень Gemini Decision 1
   `prompt_ref` стадії в `config/submission_paths.yaml` — на v7 (арифметику `money_usd` у коментарі
   перераховано: стеля та сама, `cost_estimate.yaml` не змінено — жоден замок цього не вимагає).
 - **Версія оцінювача.** Хеш нового промпту зрушив версію `task` і `short_task`:
-  `ev1:a0de748a01ae8ed7` → `ev1:3512bbcc0c0178ed`; `project` — `ev1:b543b4bd3cfb5c3b`, без змін;
+  `ev1:a0de748a01ae8ed7` → `ev1:21ff3034ba6b3e4c`; `project` — `ev1:b543b4bd3cfb5c3b`, без змін;
   `VERDICT_RULES_VERSION` не піднято (лишається 14), за прецедентом 12б. Наслідок: перша ідентична
   повторна подача на `task`/`short_task` після викладення рецензується заново.
 - Інше з тієї ж задачі (замки — `tests/unit/test_homework/test_earlier_review.py`,

@@ -99,12 +99,12 @@ def test_the_evaluator_is_where_it_was() -> None:
     on how things stand now). The prompt's hash is the only thing that moved:
     the verdict rules stay 14 and the project's version stays
     ``ev1:b543b4bd3cfb5c3b`` (no reply stage of its own). ``ev1:a0de748a01ae8ed7``
-    -> ``ev1:3512bbcc0c0178ed``: the first identical resubmission of a task or a
+    -> ``ev1:21ff3034ba6b3e4c``: the first identical resubmission of a task or a
     short task after the roll-out is reviewed anew.
     """
     shipped = load_path_config(_REPO_ROOT / "config" / "submission_paths.yaml")
 
     for task_type in (AssignmentType.TASK, AssignmentType.SHORT_TASK):
         version = evaluator_version(task_type, shipped, prompt_base_path=_REPO_ROOT)
-        assert version == "ev1:3512bbcc0c0178ed", task_type
+        assert version == "ev1:21ff3034ba6b3e4c", task_type
     assert criteria_verdicts.VERDICT_RULES_VERSION == 14

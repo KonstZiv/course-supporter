@@ -264,8 +264,8 @@ def test_the_premise_the_marks_are_there() -> None:
 # v7_with_replies — before: ev1:a0de748a01ae8ed7 for both text types; the
 # project's version and the rules (14) stay.
 _EVALUATOR_VERSIONS_ON_MAIN = {
-    AssignmentType.SHORT_TASK: "ev1:3512bbcc0c0178ed",
-    AssignmentType.TASK: "ev1:3512bbcc0c0178ed",
+    AssignmentType.SHORT_TASK: "ev1:21ff3034ba6b3e4c",
+    AssignmentType.TASK: "ev1:21ff3034ba6b3e4c",
     AssignmentType.PROJECT: "ev1:b543b4bd3cfb5c3b",
 }
 _VERDICT_RULES_VERSION_ON_MAIN = 14

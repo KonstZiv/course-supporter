@@ -87,7 +87,7 @@ _EVALUATION_STAGE = "prompts/criteria_evaluation/v2_with_replies.md"
 # (b11987aa…) stays pinned as history in test_calibrated_prompts_unchanged.py.
 _NEW = {
     _EVALUATION: "5b90a8c0161c3c5806f75923489a768f818db368c51977a32070d5e2d3fe4865",
-    _EXPLANATION: "b2ac29b33571e05f3ffca083ec0ed7ca415ecf1c84070e4824d387c15ff18706",
+    _EXPLANATION: "2987f9f65b25d0ce750a5e82a21d226c2bd74980d13d370b4ffca6d689843b00",
 }
 # sha256 of every prompt the other paths read, as on main before 12a K4; the
 # project's prompts as in project chain K8 (2026-11-22); the text types'

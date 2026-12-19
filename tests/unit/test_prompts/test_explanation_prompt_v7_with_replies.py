@@ -58,8 +58,12 @@ _SAYS = (
     "`previous_remark` whatever its verdict now, `met` included",
     "such a criterion still gets no remark in `remarks`",
     "was the remark right then, on the work it was given to?",
+    "`<work_changes>` is not empty, the remark said something was missing or "
+    "wrong, the work holds it now",
     "Say it openly and politely, name what the work holds and where, and make "
     "no excuses",
+    "an empty list does not: it holds for a work that did not change and for a "
+    "previous work that could not be read alike",
     "the remark was right then, and the student has fixed the work since",
     "say plainly that you cannot tell what the work held then, and call the "
     "remark neither right nor wrong",

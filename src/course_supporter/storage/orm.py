@@ -3154,7 +3154,9 @@ class RemarkComment(Base):
     ``student_id`` + ``authored_document_id`` + ``task_version``, as on
     ``homework_submissions``. A student's comment the Mentor has answered names
     the attempt whose review holds the answer (``answered_in_submission_id``);
-    the unanswered ones have an index of their own.
+    the mark counts only while that attempt is live and ``completed`` or
+    ``delivered`` (``remark_comment_repository``). The comments with no mark
+    have an index of their own.
 
     Not ``student_feedback``: the touches "helped / did not help" stay there,
     unchanged.
@@ -3221,7 +3223,9 @@ class RemarkComment(Base):
             "authored_document_id",
             "task_version",
         ),
-        # The student's comments still waiting for the Mentor's answer.
+        # The student's comments with no mark yet. A comment whose mark names
+        # an attempt that failed waits for an answer too, but is not here: the
+        # readers judge the mark by its attempt (``remark_comment_repository``).
         Index(
             "ix_remark_comments_unanswered",
             "student_id",

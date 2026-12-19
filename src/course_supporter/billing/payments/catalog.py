@@ -13,7 +13,9 @@ package means a new id.
 Each provider has a section of its own — package id → the provider's id of
 the product or price its checkout needs (a Creem product id, say). An empty
 section, or none, is allowed; whether a provider can sell a package without
-one is its adapter's business.
+one is its adapter's business. A product stands for one package in each
+table (Б-2): a purchase is credited only when the product paid for is its
+package's (``webhooks.py``), so the file is refused when one product names two.
 
 Two tables of such sections, by the provider's mode (its adapter's
 ``test_mode``), since a provider's test and live environments know different
@@ -169,6 +171,14 @@ class Catalog(_Frozen):
                         msg = (
                             f"{table}.{provider} id of {package_id} must be 1 to "
                             f"{_MAX_ITEM_ID} characters"
+                        )
+                        raise ValueError(msg)
+                for item in sorted(set(items.values())):
+                    shared = sorted(p for p, i in items.items() if i == item)
+                    if len(shared) > 1:
+                        msg = (
+                            f"{table}.{provider}: product {item} stands for "
+                            f"several packages {shared}; a product is one package"
                         )
                         raise ValueError(msg)
         return self

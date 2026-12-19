@@ -176,7 +176,7 @@ def routes(
 
     app.dependency_overrides[get_session] = _session
     app.dependency_overrides[get_payment_registry] = lambda: ProviderRegistry(
-        [world.creem]  # type: ignore[list-item]
+        [world.creem]
     )
     app.dependency_overrides[get_billing_catalog] = lambda: CATALOG
     yield
@@ -656,7 +656,7 @@ class TestCheckout:
 # ── (4) A purchase the adapter cannot read ─────────────────────────────
 
 
-UNREADABLE = {
+UNREADABLE: dict[str, dict[str, Any]] = {
     "no-package": {"package": None},
     "no-amount": {"amount_paid": None},
     "two-units": {"units": 2},

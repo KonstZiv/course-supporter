@@ -20,8 +20,10 @@ Its webhook body (JSON)::
 
 * ``purchase.completed`` — ``data``: ``custom_data`` {``account_id``,
   ``package_id``, ``checkout_ref``} (as the checkout sent them), ``transaction_id``,
-  ``line_id``, ``amount_minor``, ``currency``, and optionally ``tax_minor``,
-  ``fee_minor`` (Б-3);
+  ``line_id``, ``amount_minor``, ``currency``, and optionally ``product_id``
+  (the product paid for: the checkout's ``provider_item``, Б-2), ``tax_minor``,
+  ``fee_minor`` (Б-3); one without a package is
+  :class:`~.port.PurchaseUnreadable`;
 * ``refund.approved`` / ``refund.rejected`` — ``adjustment_id``, and
   optionally ``transaction_id``, ``amount_minor``, ``currency``;
 * ``chargeback.created`` — ``custom_data`` {``account_id``},
@@ -53,6 +55,7 @@ from course_supporter.billing.payments.port import (
     InvalidWebhookError,
     ProviderEvent,
     PurchaseCompleted,
+    PurchaseUnreadable,
     RefundApproved,
     RefundRejected,
     RefundRequest,
@@ -86,6 +89,7 @@ class _Purchase(BaseModel):
     line_id: str
     amount_minor: int
     currency: str
+    product_id: str | None = None
     tax_minor: int | None = None
     fee_minor: int | None = None
 
@@ -207,12 +211,15 @@ class FakeProvider:
         tax_minor: int | None = None,
         fee_minor: int | None = None,
         event_id: str | None = None,
+        product_id: str | None = None,
     ) -> tuple[dict[str, str], bytes]:
         """The checkout was paid: its account and package come back as sent.
 
         The amount is the package's price in ``currency`` unless given; the
+        product is the checkout's (its ``provider_item``) unless given; the
         tax and the fee travel only when given.
         """
+        product = product_id or self.checkouts[checkout_id].provider_item
         request = self.checkouts[checkout_id]
         token = checkout_id.removeprefix("fake_chk_")
         amount = (
@@ -232,6 +239,7 @@ class FakeProvider:
                 "line_id": f"fake_line_{token}",
                 "amount_minor": amount,
                 "currency": currency,
+                **({} if product is None else {"product_id": product}),
                 **({} if tax_minor is None else {"tax_minor": tax_minor}),
                 **({} if fee_minor is None else {"fee_minor": fee_minor}),
             },
@@ -259,7 +267,17 @@ class FakeProvider:
         if envelope.event_type == PURCHASE:
             paid = _Purchase.model_validate(envelope.data)
             if not paid.custom_data.package_id:
-                raise InvalidWebhookError("a purchase names no package")
+                amount, currency = PurchaseUnreadable.readable_money(
+                    paid.amount_minor, paid.currency
+                )
+                return PurchaseUnreadable(
+                    **common,
+                    reason="a purchase names no package",
+                    account_id=_uuid(paid.custom_data.account_id),
+                    amount_minor=amount,
+                    currency=currency,
+                    transaction_id=PurchaseUnreadable.readable_id(paid.transaction_id),
+                )
             return PurchaseCompleted(
                 **common,
                 account_id=_uuid(paid.custom_data.account_id),
@@ -269,6 +287,7 @@ class FakeProvider:
                 currency=paid.currency,
                 transaction_id=paid.transaction_id,
                 line_id=paid.line_id,
+                product_id=paid.product_id,
                 tax_minor=paid.tax_minor,
                 fee_minor=paid.fee_minor,
             )

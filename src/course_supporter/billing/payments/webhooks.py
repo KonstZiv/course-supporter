@@ -15,26 +15,41 @@ One event, one transaction:
        repeat. Nothing changes, and the provider is answered 200.
     3. The journal's action:
 
-       * :class:`~.port.PurchaseCompleted` — :func:`.ledger.credit_purchase`
-         to the account the custom data names: the units of the package from
-         the catalog (on sale or not by now — it was paid for), the amount
-         and currency the provider says were paid, its transaction and line.
-         The tax and the fee the event carries (Creem: the tax) go on the
-         batch with it (:func:`.provider_figures.record_from_purchase`, Б-3).
-         No such account, or a closed one: the event FAILS with a WARNING and
-         is answered 200 — the provider repeating it would not help; the row
-         waits for a person. The batch is then linked to the checkout the
-         purchase names (:func:`.checkout.link_purchase`, by its
-         ``checkout_ref``), so the screen asking the checkout's state finds
-         it credited; a purchase that names no checkout, or not its own, is
-         credited all the same. No test-mode guard here: what was paid is
-         credited. But a test purchase (``test_purchases``: the provider that
-         signed the event is in its test mode, or
-         ``BILLING_PURCHASE_MARKED_ONLY`` is on —
+       * :class:`~.port.PurchaseCompleted` — credited ONLY when every
+         condition holds (Б-2, operator 2026-12-18), checked before anything
+         is written:
+
+         - the account the custom data names exists and is active;
+         - (c) the package is in the catalog (on sale or not by now — it was
+           paid for);
+         - (b) the product paid for (:attr:`~.port.PurchaseCompleted.product_id`)
+           is the catalog's product of that package in the provider's mode
+           (:meth:`.catalog.Catalog.provider_item`, ``test_mode``): the
+           package in the custom data alone proves nothing, since a payer can
+           write custom data on a provider's public link;
+         - (a) the event names a checkout of the platform (``checkout_ref``)
+           opened at this provider for that account and package and linked to
+           no other purchase (:func:`.checkout.checkout_refusal`, its row
+           locked).
+
+         Then :func:`.ledger.credit_purchase`: the units of the package from
+         the catalog, the amount and currency the provider says were paid,
+         its transaction and line. The tax and the fee the event carries
+         (Creem: the tax) go on the batch with it
+         (:func:`.provider_figures.record_from_purchase`, Б-3), and the batch
+         is linked to the checkout (:func:`.checkout.link_purchase`), so the
+         screen asking the checkout's state finds it credited. A condition
+         that does not hold: FAILED for a person (below). No test-mode guard
+         here: what was paid is credited. But a test purchase
+         (``test_purchases``: the provider that signed the event is in its
+         test mode, or ``BILLING_PURCHASE_MARKED_ONLY`` is on —
          :func:`.checkout.is_test_purchase`) is MARKED as such in the same
          transaction as its credit (:func:`..testmark.mark`, BIL-TESTMARK):
          its units are taken out by one administrator's command before
          charging is switched on. In live mode with the setting off, no mark.
+       * :class:`~.port.PurchaseUnreadable` — a signed purchase the adapter
+         cannot read as one (no package, no amount, more than one unit):
+         FAILED for a person.
        * :class:`~.port.RefundApproved` / :class:`~.port.RefundRejected` —
          :func:`.refunds.refund_approve` / :func:`.refunds.refund_reject` of
          the provider's adjustment. An approval of an adjustment the journal
@@ -42,7 +57,7 @@ One event, one transaction:
          its transaction: :func:`.refunds.refund_at_provider` takes the units
          the money stands for, no more than are free (the rest is the
          platform's loss), with a WARNING ``billing_refund_at_provider``; no
-         purchase of that transaction: the event FAILS (500, sent again).
+         purchase of that transaction credited (Б-2): FAILED for a person.
        * :class:`~.port.Chargeback` — :func:`.refunds.dispute_hold`: the free
          units of the purchase are held until the dispute ends
          (``scripts/billing_admin.py dispute-lost`` / ``dispute-won``), with a
@@ -52,6 +67,19 @@ One event, one transaction:
 
     4. The row is written with the outcome — the normalized fields, the
        SHA-256 of the body, never the body — and committed with the action.
+
+FAILED — for a person to settle (Б-2):
+    A purchase not credited (any condition above), an unreadable one, a
+    refund of a purchase that credited nothing: the row is written FAILED in
+    the event's own transaction, nothing in the journal moves, and the
+    provider is answered 200 — sending it again would not help. ``error``
+    says why in plain English, ending "for a person to settle", without
+    personal data (an account by its first 8 characters at most); a WARNING
+    ``billing_event_for_a_person`` (``billing_purchase_without_account`` for
+    the account) gives the event's id and why. When the event comes again it
+    is decided afresh, as any failed row, and fails the same way: the same
+    state, no new row, no movement. Not a valid signature: refused (400), no
+    row, as before.
 
 A failure:
     Anything raised in 1-4 rolls the transaction back, the journal's action
@@ -75,24 +103,32 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from course_supporter.billing import ledger, provider_figures, refunds, testmark
-from course_supporter.billing.errors import BillingError, BillingNotFoundError
+from course_supporter.billing.errors import BillingConflictError, BillingError
 from course_supporter.billing.kinds import AccountStatus, EventState, MarkOrigin
 from course_supporter.billing.payments.catalog import Catalog
-from course_supporter.billing.payments.checkout import link_purchase
+from course_supporter.billing.payments.checkout import checkout_refusal, link_purchase
 from course_supporter.billing.payments.port import (
     Chargeback,
     ProviderEvent,
     PurchaseCompleted,
+    PurchaseUnreadable,
     RefundApproved,
     RefundRejected,
     Unknown,
 )
-from course_supporter.storage.orm import BillingAccount, BillingProviderEvent
+from course_supporter.storage.orm import (
+    BillingAccount,
+    BillingBatch,
+    BillingProviderEvent,
+)
 
 log = structlog.get_logger()
 
 _MAX_ERROR: Final = 1000
 _MAX_PROVIDER_TYPE: Final = 64
+FOR_A_PERSON: Final = "nothing credited, for a person to settle"
+"""The end of a failed purchase's ``error``: the event is answered 2xx and
+waits for a person (module docstring)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,14 +155,18 @@ async def handle_events(
     events: Sequence[ProviderEvent],
     body_sha256: str,
     catalog: Catalog,
+    test_mode: bool,
     test_purchases: bool,
     now: datetime | None = None,
 ) -> list[Handled]:
     """Handle each event in a transaction of its own (module docstring).
 
+    ``test_mode``: the provider that checked the events' signature is in its
+    test mode (:attr:`~.port.PaymentProvider.test_mode`) — a purchase's
+    product is matched against the catalog of that mode.
     ``test_purchases``: a purchase credited now is a test purchase
-    (:func:`.checkout.is_test_purchase` of the provider that checked the
-    events' signature) — its batch is marked.
+    (:func:`.checkout.is_test_purchase` of that provider) — its batch is
+    marked.
 
     Commits and rolls back ``session`` itself: give it a session with nothing
     to keep.
@@ -144,6 +184,7 @@ async def handle_events(
                 event=event,
                 body_sha256=body_sha256,
                 catalog=catalog,
+                test_mode=test_mode,
                 test_purchases=test_purchases,
                 now=at,
             )
@@ -191,6 +232,7 @@ async def _handle(
     event: ProviderEvent,
     body_sha256: str,
     catalog: Catalog,
+    test_mode: bool,
     test_purchases: bool,
     now: datetime,
 ) -> Handled:
@@ -203,6 +245,7 @@ async def _handle(
         provider=provider,
         event=event,
         catalog=catalog,
+        test_mode=test_mode,
         test_purchases=test_purchases,
         now=now,
     )
@@ -225,6 +268,7 @@ async def _act(
     provider: str,
     event: ProviderEvent,
     catalog: Catalog,
+    test_mode: bool,
     test_purchases: bool,
     now: datetime,
 ) -> tuple[EventState, str | None]:
@@ -236,12 +280,14 @@ async def _act(
                 provider,
                 event,
                 catalog,
+                test_mode=test_mode,
                 test_purchases=test_purchases,
                 now=now,
             )
+        case PurchaseUnreadable():
+            return _for_a_person(provider, event, event.reason)
         case RefundApproved():
-            await _approve(session, provider, event, now)
-            return EventState.PROCESSED, None
+            return await _approve(session, provider, event, now)
         case RefundRejected():
             await refunds.refund_reject(
                 session,
@@ -279,8 +325,9 @@ async def _act(
 
 async def _approve(
     session: AsyncSession, provider: str, event: RefundApproved, now: datetime
-) -> None:
-    """A held refund approved; else a refund made at the provider, followed."""
+) -> tuple[EventState, str | None]:
+    """A held refund approved; else a refund made at the provider, followed;
+    a refund of a purchase that credited nothing fails for a person (Б-2)."""
     held = await refunds.find_refund(
         session, provider=provider, provider_adjustment_id=event.adjustment_id
     )
@@ -296,7 +343,28 @@ async def _approve(
             provider_adjustment_id=event.adjustment_id,
             now=now,
         )
-        return
+        return EventState.PROCESSED, None
+    credited = await session.scalar(
+        select(BillingBatch.id)
+        .where(
+            BillingBatch.provider == provider,
+            BillingBatch.provider_transaction_id == event.transaction_id,
+        )
+        .limit(1)
+    )
+    if credited is None:
+        why = (
+            f"a refund of {provider} transaction {event.transaction_id}, "
+            "a purchase that credited nothing: no units taken"
+        )
+        log.warning(
+            "billing_event_for_a_person",
+            provider=provider,
+            event_id=event.event_id,
+            event_type=event.kind.value,
+            reason=why,
+        )
+        return EventState.FAILED, f"{why}, for a person to settle"
     taken = await refunds.refund_at_provider(
         session,
         provider=provider,
@@ -321,6 +389,49 @@ async def _approve(
         units_lost=taken.lost,
         repeated=taken.repeated,
     )
+    return EventState.PROCESSED, None
+
+
+def _short(account_id: uuid.UUID) -> str:
+    """An account in a reason: its first 8 characters, never the whole id."""
+    return str(account_id)[:8]
+
+
+def _for_a_person(
+    provider: str, event: PurchaseCompleted | PurchaseUnreadable, why: str
+) -> tuple[EventState, str]:
+    """A purchase not credited: FAILED, answered 2xx, waiting for a person
+    (module docstring); a WARNING with the event's id and why."""
+    log.warning(
+        "billing_event_for_a_person",
+        provider=provider,
+        event_id=event.event_id,
+        event_type=event.kind.value,
+        reason=why,
+    )
+    return EventState.FAILED, f"{why}: {FOR_A_PERSON}"
+
+
+def _product_refusal(
+    provider: str, event: PurchaseCompleted, catalog: Catalog, *, test_mode: bool
+) -> str | None:
+    """Why the purchase is not of its package by the catalog (conditions (b)
+    and (c)); None when it is."""
+    package = catalog.package(event.package_id)
+    if package is None:
+        return f"package {event.package_id} is not in the catalog"
+    mode = "test" if test_mode else "live"
+    expected = catalog.provider_item(provider, package.id, test_mode=test_mode)
+    if expected is None:
+        return f"the catalog has no {provider} product of package {package.id} ({mode})"
+    if event.product_id is None:
+        return "the purchase names no product"
+    if event.product_id != expected:
+        return (
+            f"product {event.product_id} paid for is not the {mode} product "
+            f"of package {package.id} ({expected})"
+        )
+    return None
 
 
 async def _credit(
@@ -329,9 +440,14 @@ async def _credit(
     event: PurchaseCompleted,
     catalog: Catalog,
     *,
+    test_mode: bool,
     test_purchases: bool,
     now: datetime,
 ) -> tuple[EventState, str | None]:
+    """Credit the purchase when ALL its conditions hold (module docstring):
+    an active account; (c) the package in the catalog; (b) the product paid
+    for its package's in the provider's mode; (a) the platform's checkout.
+    Else nothing is credited and the event fails for a person."""
     account = (
         await session.get(BillingAccount, event.account_id)
         if event.account_id is not None
@@ -341,9 +457,9 @@ async def _credit(
         if event.account_id is None:
             why = "the purchase names no account"
         elif account is None:
-            why = f"account {event.account_id} not found"
+            why = f"account {_short(event.account_id)}… not found"
         else:
-            why = f"account {event.account_id} is closed"
+            why = f"account {_short(event.account_id)}… is closed"
         log.warning(
             "billing_purchase_without_account",
             provider=provider,
@@ -351,12 +467,14 @@ async def _credit(
             reason=why,
             transaction_id=event.transaction_id,
         )
-        return EventState.FAILED, f"{why}: nothing credited, for a person to settle"
+        return EventState.FAILED, f"{why}: {FOR_A_PERSON}"
+    refusal = _product_refusal(provider, event, catalog, test_mode=test_mode)
+    if refusal is None:
+        refusal = await checkout_refusal(session, provider=provider, event=event)
+    if refusal is not None:
+        return _for_a_person(provider, event, refusal)
     package = catalog.package(event.package_id)
-    if package is None:
-        raise BillingNotFoundError(
-            f"package {event.package_id!r} is not in the catalog"
-        )
+    assert package is not None  # _product_refusal found it
     credit = await ledger.credit_purchase(
         session,
         account_id=account.id,
@@ -387,7 +505,15 @@ async def _credit(
             batch_id=str(credit.batch.id),
             units=credit.batch.units,
         )
-    await link_purchase(session, provider=provider, event=event, batch=credit.batch)
+    if not await link_purchase(
+        session, provider=provider, event=event, batch=credit.batch
+    ):
+        # checkout_refusal let it through under the checkout's lock: a broken
+        # invariant, so the credit is rolled back (500, sent again).
+        raise BillingConflictError(
+            f"checkout {event.checkout_ref} could not be linked to batch "
+            f"{credit.batch.id}"
+        )
     return EventState.PROCESSED, None
 
 
@@ -438,6 +564,14 @@ def _fields(event: ProviderEvent) -> dict[str, Any]:
                 "currency": event.currency,
                 "provider_transaction_id": event.transaction_id,
                 "provider_line_id": event.line_id,
+            }
+        case PurchaseUnreadable():
+            account_id = event.account_id
+            fields |= {
+                "package_id": event.package_id,
+                "amount_minor": event.amount_minor,
+                "currency": event.currency,
+                "provider_transaction_id": event.transaction_id,
             }
         case RefundApproved() | RefundRejected():
             fields |= {

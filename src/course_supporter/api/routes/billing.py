@@ -173,7 +173,10 @@ async def _read_body(request: Request) -> bytes:
 @router.post(
     "/billing/webhooks/{provider}",
     responses={
-        200: {"description": "Every event handled, or a repeat."},
+        200: {
+            "description": "Every event handled (a purchase not credited is "
+            "recorded failed, for a person to settle), or a repeat."
+        },
         400: {"description": "No valid signature, or not the provider's event."},
         404: {"description": "No such provider switched on."},
         413: {"description": "The body is too large."},
@@ -204,6 +207,7 @@ async def receive_webhook(
             events=events,
             body_sha256=hashlib.sha256(body).hexdigest(),
             catalog=catalog,
+            test_mode=adapter.test_mode,
             test_purchases=is_test_purchase(
                 adapter, marked_only=registry.purchase_marked_only
             ),

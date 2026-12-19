@@ -18,10 +18,11 @@ The checkout's number (``checkout_ref``):
     checkout's custom data beside the account and the package. Once the
     provider has opened the checkout, a ``billing_checkouts`` row keeps the
     number with the account, the package, the provider and its id of the
-    checkout (:func:`start_checkout`). The purchase's webhook links the batch
-    it credited (:func:`link_purchase`); the screen asks the state by the
-    number (:func:`checkout_view`): coming back from the provider proves no
-    payment.
+    checkout (:func:`start_checkout`). The purchase's webhook credits only a
+    purchase that answers such a row (:func:`checkout_refusal`, Б-2) and links
+    the batch it credited to it (:func:`link_purchase`); the screen asks the
+    state by the number (:func:`checkout_view`): coming back from the provider
+    proves no payment.
 
 Test purchases (operator 2026-11-15, 2026-11-18):
     While the provider serving the purchase is in its test mode
@@ -261,6 +262,54 @@ async def start_checkout(
 # ── The purchase, by the checkout's number ─────────────────────────────
 
 
+async def checkout_refusal(
+    session: AsyncSession, *, provider: str, event: PurchaseCompleted
+) -> str | None:
+    """Why the purchase does not answer a checkout the platform opened; None
+    when it does (condition (a) of crediting, Б-2, operator 2026-12-18).
+
+    Called by the purchase's webhook in its transaction, BEFORE the credit.
+    The checkout is the one the event names (``checkout_ref``), opened at
+    this provider for the event's account and package, and linked to no
+    other purchase: free, or linked to the batch of this very order (the
+    purchase again, under another event id). Its row is locked until the
+    transaction ends, so two purchases naming one checkout are decided one
+    after the other: the second finds it linked. The answer, a reason for
+    the event's row, names no person (an account by its first 8
+    characters at most).
+    """
+    ref = event.checkout_ref
+    if ref is None:
+        return "the purchase names no checkout of the platform (checkout_ref)"
+    checkout = await session.scalar(
+        select(BillingCheckout).where(BillingCheckout.id == ref).with_for_update()
+    )
+    if checkout is None:
+        return f"checkout {ref} is not one the platform opened"
+    if checkout.provider != provider:
+        return f"checkout {ref} was opened at {checkout.provider}, not {provider}"
+    if checkout.account_id != event.account_id:
+        return f"checkout {ref} is of another account"
+    if checkout.package_id != event.package_id:
+        return (
+            f"checkout {ref} is of package {checkout.package_id}, "
+            f"the purchase names {event.package_id}"
+        )
+    credited = await session.scalar(
+        select(BillingBatch.id).where(
+            BillingBatch.provider == provider,
+            BillingBatch.provider_line_id == event.line_id,
+        )
+    )
+    if checkout.batch_id is None:
+        if credited is not None:
+            return f"the order is already credited without checkout {ref}"
+        return None
+    if checkout.batch_id != credited:
+        return f"checkout {ref} is already linked to another purchase"
+    return None
+
+
 async def link_purchase(
     session: AsyncSession,
     *,
@@ -270,13 +319,12 @@ async def link_purchase(
 ) -> bool:
     """Link the batch a purchase credited to the checkout it answers.
 
-    Called by the purchase's webhook in its transaction, after the credit.
-    The checkout must be the one the event names (``checkout_ref``), of the
-    batch's account, of this provider and of the event's package; a repeat
-    finds the link there is. Anything else — no number (a checkout opened
-    before the numbers), an unknown one, one of another account — links
-    nothing, with a WARNING: the units are credited all the same, and the
-    screen's checkout stays pending.
+    Called by the purchase's webhook in its transaction, after the credit,
+    for a purchase :func:`checkout_refusal` let through (under its lock): the
+    checkout is the event's, of the batch's account, of this provider and of
+    the event's package, free or linked to this batch already (a repeat).
+    Anything else links nothing, with a WARNING; the webhook then rolls the
+    credit back.
 
     Returns:
         True when the checkout is (now, or already) linked to ``batch``.

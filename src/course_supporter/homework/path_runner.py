@@ -371,7 +371,7 @@ async def _settle_completed(port: FundsPort, context: SubmissionContext) -> bool
 
 
 @dataclass(slots=True)
-class _Sent:
+class _FinishProgress:
     """How far the finish of this run got.
 
     ``completed`` — the status ``completed`` is committed (or was, before the
@@ -426,7 +426,7 @@ async def _deliver_and_settle(
     release: nothing but the re-queue is raised for it.
     """
     if deliver:
-        sent = _Sent(completed=completed)
+        progress = _FinishProgress(completed=completed)
         try:
             await _finish(
                 session,
@@ -435,13 +435,15 @@ async def _deliver_and_settle(
                 student=student,
                 tenant=tenant,
                 completed=completed,
-                sent=sent,
+                progress=progress,
                 log=log,
             )
         except Exception:
             await session.rollback()
-            log.warning("path_finish_failed", event_sent=sent.reviewed, exc_info=True)
-            if sent.reviewed:
+            log.warning(
+                "path_finish_failed", event_sent=progress.reviewed, exc_info=True
+            )
+            if progress.reviewed:
                 if not await _settle_completed(port, context):
                     _given_up(
                         context,
@@ -451,7 +453,7 @@ async def _deliver_and_settle(
                         event_sent=True,
                     )
                 return None, True
-            if not sent.completed and not _may_requeue(retried, job_try):
+            if not progress.completed and not _may_requeue(retried, job_try):
                 raise
             again = await _requeue_or_give_up(
                 session,
@@ -1534,7 +1536,7 @@ async def _finish(
     student: Student | None,
     tenant: Tenant | None,
     completed: bool = False,
-    sent: _Sent | None = None,
+    progress: _FinishProgress | None = None,
     log: Any,
 ) -> None:
     """Complete the revision and deliver its result, with today's own code.
@@ -1547,7 +1549,7 @@ async def _finish(
     ``completed`` — the revision is already complete (a run re-entered after
     it was), so only the delivery is left.
 
-    ``sent`` hears that ``completed`` is committed — a failure before it
+    ``progress`` hears that ``completed`` is committed — a failure before it
     leaves no review given (M-51, 1) — and, before the status that records
     it, that the caller's webhook took the ``reviewed`` event: a failure after
     that point must not re-queue the delivery and send the event twice
@@ -1562,8 +1564,8 @@ async def _finish(
     if not completed:
         await hw_repo.update_status(submission.id, "completed")
         await session.commit()
-        if sent is not None:
-            sent.completed = True
+        if progress is not None:
+            progress.completed = True
 
     webhook_url = resolve_webhook_url(submission, tenant)
     if webhook_url and student:
@@ -1574,8 +1576,8 @@ async def _finish(
             session=session,
         )
         if delivered:
-            if sent is not None:
-                sent.reviewed = True
+            if progress is not None:
+                progress.reviewed = True
             await hw_repo.update_status(submission.id, "delivered")
     await session.commit()
     log.info("path_finished")

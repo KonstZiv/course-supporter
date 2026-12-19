@@ -146,7 +146,7 @@ class Settlement:
     """Covered by the author's benefit (no units taken)."""
     platform_units: int
     """Covered by the platform (re-processing, or the excess over the reserve
-    of a payer without credit; no units taken)."""
+    of a payer without credit, or over the cap of a review; no units taken)."""
     charged_from_reserve: int
     charged_from_available: int
     released_units: int
@@ -554,6 +554,7 @@ async def settle(
     rule_id: uuid.UUID | None = None,
     account_id: uuid.UUID | None = None,
     excess_to_platform: bool = False,
+    charge_cap: int | None = None,
     now: datetime | None = None,
 ) -> Settlement:
     """Charge an action that ended (models 3, 4, 5, 10).
@@ -572,14 +573,23 @@ async def settle(
     — no charge beyond the reserve, no difference. For a student, and for an
     author without credit; an author with credit keeps the difference.
 
+    ``charge_cap`` (Б-5, operator 2026-12-19): the most the payer is charged,
+    the price shown before the action. What the fact (after the benefit) holds
+    over it is a ``platform_covered`` movement too, and the reserve that the
+    capped charge leaves is released as any other rest. It limits the charge
+    of a payer who is already limited by the reserve, so it needs
+    ``excess_to_platform``; the charge is then ``min(fact, cap, reserve)``.
+    ``None``: no cap. The fact kept on the reservation stays the real one.
+
     ``account_id`` (the payer) is needed only when the action has no reserve;
     with one, it must match. The movements carry ``beneficiary_account_id``
     ("за кого"), ``payer_source`` and ``rule_id`` as :func:`.payer.resolve_payer`
     gave them. A repeat with the same fact returns the first outcome.
 
     Raises:
-        BillingInvalidError: a negative fact; ``payer_source=benefit`` (the
-            benefit is decided here, not by the caller).
+        BillingInvalidError: a negative fact or cap; ``payer_source=benefit``
+            (the benefit is decided here, not by the caller); a cap without
+            ``excess_to_platform``.
         BillingNotFoundError: no reserve and no ``account_id``; no such account.
         BillingConflictError: the action was released (it failed), was settled
             with another fact (:class:`ActionAlreadySettledError`), or is
@@ -589,6 +599,11 @@ async def settle(
         raise BillingInvalidError("an action cannot cost a negative number of units")
     if payer_source is PayerSource.BENEFIT:
         raise BillingInvalidError("the benefit is applied by settle, not passed to it")
+    if charge_cap is not None and (charge_cap < 0 or not excess_to_platform):
+        raise BillingInvalidError(
+            "a charge cap is non-negative and needs excess_to_platform: "
+            "what it cuts off is the platform's, never a difference"
+        )
     now = now or datetime.now(UTC)
     action = Action(action_kind, action_key)
     found = await _reservation(session, action)
@@ -658,6 +673,11 @@ async def settle(
             )
             to_charge -= covered
 
+    over_cap = 0
+    if charge_cap is not None:
+        over_cap = max(0, to_charge - charge_cap)
+        to_charge -= over_cap
+
     found_positions = await positions(session, payer_id)
     for batch_id, units in allocation_parts(reservation):
         take = min(units, to_charge)
@@ -683,12 +703,14 @@ async def settle(
                 batch_id=batch_id,
                 action=action,
             )
-    if excess_to_platform and to_charge:
+    if excess_to_platform and (to_charge or over_cap):
+        # One movement for both: what the cap cut off and what the reserve
+        # does not cover.
         write(
             session,
             account_id=payer_id,
             kind=MovementKind.PLATFORM_COVERED,
-            units=to_charge,
+            units=to_charge + over_cap,
             now=now,
             action=action,
             payment=Payment(beneficiary_account_id, PayerSource.PLATFORM, rule_id),

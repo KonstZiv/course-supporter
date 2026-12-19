@@ -38,6 +38,7 @@ from course_supporter.billing.accounts import (
     get_or_create_author_account,
     get_or_create_student_account,
 )
+from course_supporter.billing.errors import BillingInvalidError
 from course_supporter.billing.kinds import (
     ActionKind,
     Benefit,
@@ -1557,3 +1558,382 @@ async def test_the_portal_detail_carries_the_billing_note(
         "cost_units": 90,
         "charged_units": 70,
     }
+
+
+# ── The price shown before the submission caps the charge (Б-5, 2026-12-19) ──
+#
+# E = 0.0555 → P = ceil(0.0555 x 1.2 x 900) = 60, R = 2E = 100 units; the fact
+# is set in units through the dollars that make it (K = 900).
+
+E_CAP = Decimal("0.0555")
+P_CAP = 60
+R_CAP = 100
+
+
+def usd_of(units: int) -> str:
+    """The dollars whose fact is ``units`` (K = 900, half up)."""
+    return str((Decimal(units) / 900).quantize(Decimal("0.000001")))
+
+
+def review_cap(world: World) -> SubmissionContext:
+    return replace(review(world), expected_usd=E_CAP)
+
+
+async def shown_price(
+    session_factory: async_sessionmaker[AsyncSession],
+    world: World,
+    p_units: int | None,
+    *,
+    action_kind: ActionKind = ActionKind.REVIEW,
+    action_key: str | None = None,
+) -> None:
+    """The estimate row of an action: the price a payer was shown (P)."""
+    row = {**ESTIMATE_ROW, "e_usd": E_CAP}
+    if p_units is None:  # no rate was set: the table's check needs all three NULL
+        row |= {"reserve_units": None, "units_per_usd": None}
+    async with session_factory() as session:
+        session.add(
+            ActionCostEstimate(
+                action_kind=action_kind.value,
+                action_key=action_key or key_of(world),
+                tenant_id=world.tenant_id,
+                p_units=p_units,
+                **row,
+            )
+        )
+        await session.commit()
+
+
+async def review_ended(
+    session_factory: async_sessionmaker[AsyncSession],
+    world: World,
+    fact_units: int,
+    *,
+    ceiling: float = 1.0,
+) -> funds.LedgerFundsPort:
+    """Start a review at E_CAP, spend ``fact_units`` on it, and end it."""
+    port = funds.LedgerFundsPort(session_factory)
+    answer = await port.check_and_reserve(review_cap(world), ceiling)
+    assert answer.decision is FundsDecision.ALLOWED
+    await call(session_factory, world.homework_job_id, usd_of(fact_units))
+    await port.release_remainder(review_cap(world), SubmissionOutcome.COMPLETED)
+    return port
+
+
+async def fact_recorded(
+    session_factory: async_sessionmaker[AsyncSession], kind: ActionKind, key: str
+) -> int | None:
+    (reservation,) = await reservations(session_factory, kind, key)
+    return reservation.fact_units
+
+
+class TestReviewPriceCap:
+    """A student (or an author without credit) is charged ``min(F, P, R)`` for a
+    review: never more than the price shown before the submission."""
+
+    @pytest.fixture(autouse=True)
+    async def _drop_estimates(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> AsyncGenerator[None]:
+        yield
+        async with session_factory() as session:
+            await session.execute(
+                delete(ActionCostEstimate).where(
+                    ActionCostEstimate.tenant_id.in_(_WORLDS)
+                )
+            )
+            await session.commit()
+
+    async def test_fact_over_the_price_is_charged_the_price(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """(1) F = 80 > P = 60 < R = 100."""
+        w = await make_world(session_factory)
+        await buy(session_factory, w.student, 500)
+        await shown_price(session_factory, w, P_CAP)
+
+        await review_ended(session_factory, w, 80)
+
+        moved = await sums(session_factory, ActionKind.REVIEW, key_of(w))
+        assert moved == {
+            MovementKind.RESERVE.value: R_CAP,
+            MovementKind.DEBIT.value: P_CAP,
+            MovementKind.PLATFORM_COVERED.value: 80 - P_CAP,
+            MovementKind.RESERVE_RELEASE.value: R_CAP - P_CAP,
+        }
+        assert await fact_recorded(session_factory, ActionKind.REVIEW, key_of(w)) == 80
+        after = await balance(session_factory, w.student)
+        assert (after.balance, after.available, after.difference) == (440, 440, 0)
+
+    async def test_fact_under_the_price_is_charged_the_fact(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """(2) F = 36 < P: as before — the fact, the rest released."""
+        w = await make_world(session_factory)
+        await buy(session_factory, w.student, 500)
+        await shown_price(session_factory, w, P_CAP)
+
+        await review_ended(session_factory, w, 36)
+
+        moved = await sums(session_factory, ActionKind.REVIEW, key_of(w))
+        assert moved == {
+            MovementKind.RESERVE.value: R_CAP,
+            MovementKind.DEBIT.value: 36,
+            MovementKind.RESERVE_RELEASE.value: R_CAP - 36,
+        }
+        assert await fact_recorded(session_factory, ActionKind.REVIEW, key_of(w)) == 36
+
+    async def test_a_reserve_under_the_price_stays_the_bound_by_the_ceiling(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """(3) R = 45 (the path's ceiling, $0.05) < P = 60, F = 80 > R: min(F, P, R)
+        is R, as before; the excess over R is the platform's, in one movement."""
+        w = await make_world(session_factory)
+        await buy(session_factory, w.student, 500)
+        await shown_price(session_factory, w, P_CAP)
+
+        await review_ended(session_factory, w, 80, ceiling=0.05)
+
+        moved = await sums(session_factory, ActionKind.REVIEW, key_of(w))
+        assert moved == {
+            MovementKind.RESERVE.value: 45,
+            MovementKind.DEBIT.value: 45,
+            MovementKind.PLATFORM_COVERED.value: 80 - 45,
+        }
+        async with session_factory() as session:
+            note = await funds.billing_note(session, w.submission_id)
+        assert note is not None
+        assert (note["cost_units"], note["charged_units"]) == (80, 45)
+
+    async def test_few_available_units_stay_the_bound(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """(3) R = 40 (all that is available) < P: the ledger holds what is there."""
+        w = await make_world(session_factory)
+        await buy(session_factory, w.student, 40)
+        await shown_price(session_factory, w, P_CAP)
+        async with session_factory() as session:
+            payer = await charging.payer_of(
+                session,
+                action_kind=ActionKind.REVIEW,
+                tenant_id=w.tenant_id,
+                course_node_id=w.course_id,
+                student_id=w.student_id,
+            )
+            await charging.reserve_for(
+                session,
+                action_kind=ActionKind.REVIEW,
+                action_key=key_of(w),
+                payer=payer,
+                e_usd=E_CAP,
+                ceiling_usd=Decimal(1),
+            )
+            await session.commit()
+        await call(session_factory, w.homework_job_id, usd_of(80))
+
+        await funds.LedgerFundsPort(session_factory).release_remainder(
+            review_cap(w), SubmissionOutcome.COMPLETED
+        )
+
+        moved = await sums(session_factory, ActionKind.REVIEW, key_of(w))
+        assert moved == {
+            MovementKind.RESERVE.value: 40,
+            MovementKind.DEBIT.value: 40,
+            MovementKind.PLATFORM_COVERED.value: 40,
+        }
+
+    async def test_without_an_estimate_row_the_reserve_is_the_bound(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """(4) No row: as before — F = 80 is under R = 100, so it is charged."""
+        w = await make_world(session_factory)
+        await buy(session_factory, w.student, 500)
+
+        await review_ended(session_factory, w, 80)
+
+        moved = await sums(session_factory, ActionKind.REVIEW, key_of(w))
+        assert moved[MovementKind.DEBIT.value] == 80
+        assert MovementKind.PLATFORM_COVERED.value not in moved
+
+    async def test_a_row_without_a_price_is_no_row(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """(4) ``p_units`` NULL (no rate was set): the reserve is the bound, F > R."""
+        w = await make_world(session_factory)
+        await buy(session_factory, w.student, 500)
+        await shown_price(session_factory, w, None)
+
+        await review_ended(session_factory, w, 130)
+
+        moved = await sums(session_factory, ActionKind.REVIEW, key_of(w))
+        assert moved[MovementKind.DEBIT.value] == R_CAP
+        assert moved[MovementKind.PLATFORM_COVERED.value] == 130 - R_CAP
+
+    async def test_an_author_without_credit_is_charged_the_price_too(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """(5) The author pays for a student's review under a rule: min(F, P, R)."""
+        w = await make_world(session_factory)
+        await course_rule(session_factory, w)
+        await buy(session_factory, w.author, 500)
+        await shown_price(session_factory, w, P_CAP)
+
+        await review_ended(session_factory, w, 80)
+
+        moved = await sums(session_factory, ActionKind.REVIEW, key_of(w))
+        assert moved[MovementKind.DEBIT.value] == P_CAP
+        assert moved[MovementKind.PLATFORM_COVERED.value] == 80 - P_CAP
+        assert moved[MovementKind.RESERVE_RELEASE.value] == R_CAP - P_CAP
+        assert (await balance(session_factory, w.author)).difference == 0
+
+    async def test_an_author_with_credit_is_not_capped(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """(6) With credit the ledger's difference stands: F = 130 > R = 100, and
+        only R is there to take."""
+        w = await make_world(session_factory)
+        await course_rule(session_factory, w)
+        await set_credit(session_factory, w, credit_allowed=True)
+        await buy(session_factory, w.author, R_CAP)
+        await shown_price(session_factory, w, P_CAP)
+
+        await review_ended(session_factory, w, 130)
+
+        moved = await sums(session_factory, ActionKind.REVIEW, key_of(w))
+        assert moved == {
+            MovementKind.RESERVE.value: R_CAP,
+            MovementKind.DEBIT.value: R_CAP,
+            MovementKind.DIFFERENCE_ARISEN.value: 130 - R_CAP,
+        }
+        assert MovementKind.PLATFORM_COVERED.value not in moved
+
+    async def test_a_processing_is_not_capped(
+        self, session_factory: async_sessionmaker[AsyncSession], monkeypatch: Any
+    ) -> None:
+        """(7) A material's processing: its row's P (40) does not bound F = 72."""
+        monkeypatch.setattr(funds, "processing_e_usd", lambda **_: E)
+        w = await make_world(session_factory)
+        await buy(session_factory, w.author, 500)
+        key = str(w.processing_job_id)
+        await start_processing(session_factory, w)
+        await shown_price(
+            session_factory, w, 40, action_kind=ActionKind.PROCESSING, action_key=key
+        )
+        await call(session_factory, w.processing_job_id, usd_of(72))
+
+        await funds.job_ended(
+            session_factory,
+            job_id=w.processing_job_id,
+            authored_document_id=w.task_id,
+            completed=True,
+        )
+
+        moved = await sums(session_factory, ActionKind.PROCESSING, key)
+        assert moved[MovementKind.DEBIT.value] == 72
+        assert MovementKind.PLATFORM_COVERED.value not in moved
+
+    async def test_a_task_preparation_is_not_capped(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """(7) A task's key explanations: its row's P (40) does not bound F = 72."""
+        w = await make_world(session_factory, task_type="test")
+        await buy(session_factory, w.author, 500)
+        port = funds.LedgerFundsPort(session_factory)
+        work = version_work(w, by_submission=False)
+        key = f"{w.task_id}:{work.reference_id}:key_explanation"
+        await shown_price(
+            session_factory,
+            w,
+            40,
+            action_kind=ActionKind.TASK_PREPARATION,
+            action_key=key,
+        )
+
+        await port.check_and_reserve_for_version(work, 0.08)
+        await port.account_version_work_cost(work, 0.08)
+
+        moved = await sums(session_factory, ActionKind.TASK_PREPARATION, key)
+        assert moved[MovementKind.DEBIT.value] == 72
+        assert MovementKind.PLATFORM_COVERED.value not in moved
+
+    async def test_the_end_repeated_with_the_same_fact_moves_nothing(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """(8) The cap is read at the end, never applied twice."""
+        w = await make_world(session_factory)
+        await buy(session_factory, w.student, 500)
+        await shown_price(session_factory, w, P_CAP)
+        port = await review_ended(session_factory, w, 80)
+        moved_before = await sums(session_factory, ActionKind.REVIEW, key_of(w))
+        movements_before = await movements_of_tenant(session_factory, w)
+        balance_before = await balance(session_factory, w.student)
+
+        await port.release_remainder(review_cap(w), SubmissionOutcome.COMPLETED)
+        async with session_factory() as session:
+            again = await charging.finish(
+                session,
+                action_kind=ActionKind.REVIEW,
+                action_key=key_of(w),
+                fact_usd=Decimal(usd_of(80)),
+                tenant_id=w.tenant_id,
+                course_node_id=w.course_id,
+                student_id=w.student_id,
+            )
+            await session.commit()
+
+        assert again is not None
+        assert (again.charged_units, again.platform_units) == (60, 20)
+        assert await sums(session_factory, ActionKind.REVIEW, key_of(w)) == moved_before
+        assert await movements_of_tenant(session_factory, w) == movements_before
+        assert await balance(session_factory, w.student) == balance_before
+
+    async def test_the_note_tells_the_fact_and_the_charge(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """(9) F = 80 over P = 60: the note is true — F and what was charged."""
+        w = await make_world(session_factory)
+        await buy(session_factory, w.student, 500)
+        await shown_price(session_factory, w, P_CAP)
+
+        await review_ended(session_factory, w, 80)
+
+        async with session_factory() as session:
+            note = await funds.billing_note(session, w.submission_id)
+        assert note == {
+            "kind": "cost_over_reserve",
+            "cost_units": 80,
+            "charged_units": P_CAP,
+        }
+
+    async def test_no_note_under_the_price(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        w = await make_world(session_factory)
+        await buy(session_factory, w.student, 500)
+        await shown_price(session_factory, w, P_CAP)
+
+        await review_ended(session_factory, w, 36)
+
+        async with session_factory() as session:
+            assert await funds.billing_note(session, w.submission_id) is None
+
+    async def test_the_ledger_refuses_a_cap_without_the_platform_covering_the_rest(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """A cap on a payer who may run into a difference would hide a debt."""
+        w = await make_world(session_factory)
+        await buy(session_factory, w.student, 500)
+        async with session_factory() as session:
+            for cap, excess in ((10, False), (-1, True)):
+                with pytest.raises(BillingInvalidError):
+                    await ledger.settle(
+                        session,
+                        action_kind=ActionKind.REVIEW,
+                        action_key=key_of(w),
+                        fact_units=80,
+                        beneficiary_account_id=w.student,
+                        payer_source=PayerSource.DEFAULT,
+                        account_id=w.student,
+                        excess_to_platform=excess,
+                        charge_cap=cap,
+                    )

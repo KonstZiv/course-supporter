@@ -4,7 +4,9 @@ The shadow estimate (BIL-D) writes its row beside the action and swallows
 every failure; charging needs the number itself. These functions call the
 same pure estimate functions (:mod:`course_supporter.cost_estimate.actions`)
 with the same catalog, ladders and settings, and return E — so a lost row
-costs only the calibration, never the price (operator 2026-11-15, S6).
+changes neither the price nor the reserve (operator 2026-11-15, S6). It does
+lift the cap of a review's charge at the price shown, which the end reads from
+the row (:func:`.charging.shown_price_units`, operator 2026-12-19).
 
 When the computation itself fails, a review says so — ``None``: its path's
 money ceiling stands for E (BIL-E2, 4a), with one WARNING

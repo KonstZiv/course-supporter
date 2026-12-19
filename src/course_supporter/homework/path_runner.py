@@ -43,9 +43,12 @@ Failure:
     :data:`_SETTLE_RETRIES` times and never on the queue's last attempt): the
     re-entry finds the review ``completed`` or ``delivered``, calls no model,
     delivers what is stored and settles (P6). A finish (the delivery) that
-    raised re-queues the run the same way, with the same count (M-49, a) —
-    unless the caller's webhook already took the ``reviewed`` event, which a
-    re-queue would send twice: then nothing is asked again. Once the retries
+    raised re-queues the run the same way (M-49, a) — unless the caller's
+    webhook already took the ``reviewed`` event, which a re-queue would send
+    twice: then nothing is asked again. A finish that raised before
+    ``completed`` was committed leaves the review ``reviewing``: its re-entry
+    builds the result again, whose commit sets the count back to zero, so
+    only ``worker_max_tries`` bounds those re-queues. Once the retries
     are spent, or the event went out, the review stays as it is, the reserve
     active, and an ERROR names the submission and its action key; the
     stale-reserve release then ends the reserve, and the review is charged
@@ -395,11 +398,16 @@ async def _deliver_and_settle(
 
     A finish that raised is asked again like a settlement that raised (M-49,
     a; Billing's choice B of 19.12): the same re-queue, count and limits
-    (:func:`_requeue_or_give_up`) — unless the caller's webhook has already
-    taken the ``reviewed`` event, which a re-queue would send again. Then
-    nothing is asked again: the review stays ``completed``, the reserve
-    active, an ERROR says the event went out, and the stale-reserve release
-    ends the reserve with nothing charged (S3). Neither the review nor its
+    (:func:`_requeue_or_give_up`). One raised before ``completed`` was
+    committed re-enters from ``reviewing``, and the commit of the result
+    rebuilt there sets the count back to zero: ``worker_max_tries`` alone
+    bounds it.
+
+    Once the caller's webhook has taken the ``reviewed`` event, a re-queue
+    would send it again, so nothing is asked again: the review stays
+    ``completed``, the reserve active, an ERROR says the event went out, and
+    the stale-reserve release ends the reserve with nothing charged (S3).
+    Neither the review nor its
     reserve is touched by the failure handler: nothing is raised but the
     re-queue.
     """

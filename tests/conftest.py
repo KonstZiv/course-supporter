@@ -1,9 +1,18 @@
 """Shared pytest fixtures."""
 
+import os
 import shutil
 from collections.abc import Iterator
 
 import pytest
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    # Registered here rather than in pyproject.toml: the marker gates a test
+    # tier, and that gate lives in this file (see pytest_collection_modifyitems).
+    config.addinivalue_line(
+        "markers", "slow: long measurement in a child interpreter (RUN_SLOW=1)"
+    )
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -39,12 +48,20 @@ def pytest_collection_modifyitems(
     # names its own dependency cleanly.
     ffmpeg_missing = shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None
 
+    # Opt-in like RUN_SMOKE: a slow measurement is evidence, not a gate, so the
+    # ordinary run (and CI) never pays for it.
+    slow_skipped = os.environ.get("RUN_SLOW") != "1"
+
     for item in items:
         for marker_name, (should_skip, reason_msg) in skip_conditions.items():
             if should_skip and marker_name in item.keywords:
                 item.add_marker(pytest.mark.skip(reason=reason_msg))
         if ffmpeg_missing and "requires_ffmpeg" in item.keywords:
             item.add_marker(pytest.mark.skip(reason="needs ffmpeg/ffprobe on PATH"))
+        # The marker itself, not ``item.keywords``: keywords also hold
+        # parametrize ids, and a case id of "slow" must not skip its test.
+        if slow_skipped and item.get_closest_marker("slow") is not None:
+            item.add_marker(pytest.mark.skip(reason="slow measurement: set RUN_SLOW=1"))
 
 
 @pytest.fixture(autouse=True)

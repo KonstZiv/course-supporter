@@ -650,8 +650,8 @@ class TestTheFileIsCheckedOffTheEventLoop:
     """Zone 2 No. 25: the routes await the file's check in a worker thread.
 
     ``create_document``, ``confirm_upload`` and a test's YAML on the document
-    route run a synchronous, CPU-bound check of the uploaded file (Stage 1 and
-    what follows it). Run inline in the ``async def`` route, it stops every
+    route run a synchronous, CPU-bound check of the uploaded file (Stage 1, and
+    for a test the YAML parse). Run inline in the ``async def`` route, it stops every
     other request for as long as it takes -- 3.6 s for a 5 MiB cp1251 file.
     Each test replaces the check with one that holds its thread for 0.4 s and
     asserts the loop kept ticking meanwhile, and that the check ran on another
@@ -764,8 +764,8 @@ class TestALargeRecoveredFileLeavesTheLoopFree:
 
     Before the fix a 10 ms ticker beside the request stood still for the whole
     of Stage 1 (3.6 s on the reference machine). Now Stage 1 runs in a worker
-    thread; the loop still shares the interpreter with it, so ticks are late
-    by a few switch intervals, never by the whole check.
+    thread; the loop still shares the GIL with it, so a tick can be late by
+    one long regex scan (tenths of a second), never by the whole check.
     """
 
     async def test_multipart_upload(

@@ -25,7 +25,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
-import threading
 import uuid
 from typing import Annotated, Any, Final
 
@@ -360,10 +359,6 @@ ArqDep = Annotated[ArqRedis, Depends(get_arq_redis)]
 # ARQ worker (sub-area #4 / #7), not the request handler.
 _MAX_PRESENTATION_SLIDES: Final[int] = 100
 
-_PYMUPDF_LOCK: Final[threading.Lock] = threading.Lock()
-"""One PDF open at a time in this process: PyMuPDF does not support use from
-several threads, and the routes count slides in worker threads."""
-
 
 def _presentation_slide_count(ext: str, content: bytes) -> int | None:
     """Count slides/pages of a presentation upload for the slide-count gate.
@@ -372,9 +367,7 @@ def _presentation_slide_count(ext: str, content: bytes) -> int | None:
     KD-2.3-I 200 ms budget:
 
     * ``pdf`` -- PyMuPDF page count (mirrors the worker
-      ``_extract_pdf_pages`` open pattern), under :data:`_PYMUPDF_LOCK`:
-      the routes call this from worker threads, and PyMuPDF must not be used
-      from two at once.
+      ``_extract_pdf_pages`` open pattern).
     * ``pptx`` -- python-pptx slide count.
 
     Returns ``None`` (skip the gate, defer to the worker) for:
@@ -400,7 +393,7 @@ def _presentation_slide_count(ext: str, content: bytes) -> int | None:
 
     try:
         if ext_lower == "pdf":
-            with _PYMUPDF_LOCK, fitz.open(stream=content, filetype="pdf") as doc:
+            with fitz.open(stream=content, filetype="pdf") as doc:
                 return int(doc.page_count)
         return len(Presentation(io.BytesIO(content)).slides)
     except (fitz.FileDataError, PackageNotFoundError, zipfile.BadZipFile) as exc:
@@ -448,47 +441,6 @@ def _enforce_presentation_slide_cap(
         )
         logger.warning("stage1.rejected", **exc.as_log_dict())
         raise exc
-
-
-def _check_authored_file(
-    *,
-    filename: str,
-    content: bytes,
-    languages: list[str],
-    source_type: SourceType,
-    ext: str,
-) -> None:
-    """Stage 1 over an authored upload, then the presentation slide cap.
-
-    The whole synchronous, CPU-bound check of one authored file -- recovery
-    of a non-UTF-8 encoding, the screens, a PDF or PPTX opened to count its
-    slides -- in one function, so that an ``async def`` route awaits it in a
-    worker thread (``await asyncio.to_thread(_check_authored_file, ...)``)
-    instead of stopping the event loop for seconds on a large file.
-
-    Args:
-        filename: The file's name, as Stage 1 reads its extension.
-        content: The file's bytes.
-        languages: What the text is expected to be written in
-            (:func:`_verification_languages`), resolved by the caller: the
-            database is not touched from the thread.
-        source_type: The document's type; only a presentation is
-            slide-counted.
-        ext: The file's extension, for the slide count.
-
-    Returns:
-        Nothing: the file passed.
-
-    Raises:
-        SecurityRejectedError: Stage 1 or the slide cap refused the file.
-    """
-    run_stage1(
-        filename=filename,
-        content=content,
-        context="authored",
-        languages=languages,
-    )
-    _enforce_presentation_slide_cap(source_type, ext, content)
 
 
 async def _verification_languages(
@@ -924,15 +876,20 @@ async def create_document(
                     tenant_id=tenant.tenant_id,
                     explicit=language,
                 )
-                # Off the event loop: seconds of CPU on a large file.
+                # Off the event loop: seconds of CPU on a large file. The
+                # thread still shares the GIL, so one long regex scan of a
+                # very large text can hold the loop for part of a second.
                 await asyncio.to_thread(
-                    _check_authored_file,
+                    run_stage1,
                     filename=upload_filename,
                     content=upload_content,
+                    context="authored",
                     languages=languages,
-                    source_type=source_type,
-                    ext=upload_ext,
                 )
+                # On the loop, as before: PyMuPDF must not run in two threads
+                # at once, and the API's other PyMuPDF reads (a homework
+                # document's text, for a quote) run on the loop thread.
+                _enforce_presentation_slide_cap(source_type, upload_ext, upload_content)
             except SecurityRejectedError as exc:
                 raise HTTPException(
                     status_code=400,
@@ -954,7 +911,7 @@ async def create_document(
     uploaded_s3_key: str | None = None
     if file is not None:
         # KD-2.1-E — Strategy A: SHA-256 from the bytes already loaded
-        # for Stage 1 (line ~217 above). No streaming wrapper needed --
+        # for Stage 1 (``run_stage1`` above). No streaming wrapper needed --
         # Stage 1 forces full-bytes-in-memory anyway, hash compute is
         # zero marginal cost on those same bytes. Closes DD-1.1-1
         # (AuthoredDocument.raw_hash never populated production-wide).
@@ -1158,7 +1115,8 @@ async def confirm_upload(
         actual_filename = body.filename or body.key.rsplit("/", 1)[-1]
 
         # KD-2.1-D — full Stage 1 on the confirm_upload path. Mirrors the
-        # multipart create_document Stage 1 block (lines ~192-233). Size
+        # multipart create_document Stage 1 block (``run_stage1`` in a worker
+        # thread, then the slide cap). Size
         # pre-check via head_response.ContentLength fast-fails before the
         # bytes fetch; full Stage 1 (libmagic MIME + extension match +
         # archive structure + unicode + regex) gates AuthoredDocument
@@ -1195,14 +1153,21 @@ async def confirm_upload(
                     tenant_id=tenant.tenant_id,
                     explicit=body.language,
                 )
-                # Off the event loop: seconds of CPU on a large file.
+                # Off the event loop: seconds of CPU on a large file. The
+                # thread still shares the GIL, so one long regex scan of a
+                # very large text can hold the loop for part of a second.
                 await asyncio.to_thread(
-                    _check_authored_file,
+                    run_stage1,
                     filename=actual_filename,
                     content=body_bytes,
+                    context="authored",
                     languages=languages,
-                    source_type=body.source_type,
-                    ext=upload_ext,
+                )
+                # On the loop, as before: PyMuPDF must not run in two threads
+                # at once, and the API's other PyMuPDF reads (a homework
+                # document's text, for a quote) run on the loop thread.
+                _enforce_presentation_slide_cap(
+                    body.source_type, upload_ext, body_bytes
                 )
             except SecurityRejectedError as exc:
                 raise HTTPException(

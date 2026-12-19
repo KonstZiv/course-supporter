@@ -373,12 +373,6 @@ class TestTheStoreKeepsTheAnswers:
         assert other == []
 
 
-_EB = (
-    "DD-SP-EB: the answer takes the database's now() — the start of the "
-    "transaction, 42-70 s before the write in a review"
-)
-
-
 class TestTheAnswerIsTimedWhenItIsWritten:
     """DD-SP-EB: the Mentor's answer carries the moment it is written.
 
@@ -405,7 +399,6 @@ class TestTheAnswerIsTimedWhenItIsWritten:
             if r.author == CommentAuthor.MENTOR.value
         ]
 
-    @pytest.mark.xfail(strict=True, reason=_EB)
     async def test_the_answer_carries_the_moment_of_its_write(
         self,
         db_session: AsyncSession,
@@ -430,7 +423,6 @@ class TestTheAnswerIsTimedWhenItIsWritten:
         assert answer.created_at > started + timedelta(milliseconds=200)
         assert answer.created_at.tzinfo is not None
 
-    @pytest.mark.xfail(strict=True, reason=_EB)
     async def test_an_answer_written_again_carries_the_moment_of_that_write(
         self,
         db_session: AsyncSession,

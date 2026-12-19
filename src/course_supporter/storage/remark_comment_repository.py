@@ -438,7 +438,14 @@ class SqlRemarkCommentRepository:
         Once per reply and review: an answer ``submission_id`` already gave a
         reply is rewritten in place, so the stage run again in one
         transaction leaves one answer, never two — and nothing is deleted, so
-        no comment written under an answer goes with it. Flushes, never
+        no comment written under an answer goes with it.
+
+        The answer's time (``created_at``) is the moment of the write — the
+        database's ``clock_timestamp()``, ``timestamptz`` as the column is —
+        and an answer rewritten takes the moment of the rewrite. The column's
+        own ``DEFAULT now()`` is the start of the transaction, which in a
+        review is 42-70 s before the answer is written: in the portal the
+        answer could stand before the review it belongs to (DD-SP-EB). Flushes, never
         commits: the answers are committed with what the caller commits next,
         or rolled back with it, all together.
 
@@ -505,6 +512,7 @@ class SqlRemarkCommentRepository:
             earlier = given.get(answer.reply_id)
             if earlier is not None:
                 earlier.body = answer.body
+                earlier.created_at = func.clock_timestamp()
             else:
                 self._session.add(
                     RemarkComment(
@@ -518,6 +526,7 @@ class SqlRemarkCommentRepository:
                         author=_MENTOR,
                         kind=CommentKind.ANSWER.value,
                         body=answer.body,
+                        created_at=func.clock_timestamp(),
                     )
                 )
         await self._session.flush()

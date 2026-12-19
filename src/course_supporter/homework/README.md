@@ -2806,6 +2806,11 @@ router=..., config=...)`) питає модель рішень Gemini Decision 1
   (`read_attempt_memory`, `read_work_changes`) іде в точці збереження — збій бази не валить
   транзакцію; попереднє пояснення, яке не читається, не дає підказок (запис
   `earlier_explanation_unreadable`), і робота йде далі.
+- **Час відповіді Ментора (DD-SP-EB).** `answer_replies` ставить `created_at` відповіді в мить запису
+  (`clock_timestamp()`, `timestamptz` — як колонка), а переписана на місці відповідь отримує час
+  переписування. Раніше діяв `DEFAULT now()` — початок транзакції, на 42–70 с раніше за запис, і в
+  порталі відповідь могла стояти раніше за рецензію. Замок —
+  `tests/integration/test_reply_answers_db.py::TestTheAnswerIsTimedWhenItIsWritten`.
 
 ## Пам'ять оцінки — двадцята частина (задача 13, К4)
 

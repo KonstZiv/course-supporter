@@ -492,6 +492,102 @@ class TestAFailureAfterTheReviewWasCompleted:
         assert held.state != "released", moved
 
 
+def _after_the_review_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Something not a re-queue raises once the review is complete and delivered.
+
+    The settlement's own step (``_settle_or_retry``) raises in place of
+    settling: an error the body does not foresee, so it reaches the body's
+    outer ``except`` -- the failure handler -- with the review committed and
+    the reserve still active (M-49, b).
+    """
+
+    async def _boom(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("an error nobody foresaw")
+
+    monkeypatch.setattr(path_runner, "_settle_or_retry", _boom)
+
+
+_GIVEN = [
+    pytest.param(True, id="in_app_completed"),
+    pytest.param(False, id="delivered"),
+]
+
+
+class TestTheFailureHandlerAfterTheReviewWasGiven:
+    """M-49, b: the lock of finding 3 at the failure handler itself.
+
+    The tests of ``TestAFailureAfterTheReviewWasCompleted`` go through the
+    settlement's re-queue (P5), never through the handler; these go through
+    the handler (``_fail_the_submission`` and the outer ``except`` of
+    ``run_new_path_if_switched``) with a review the student already has.
+    """
+
+    @pytest.mark.parametrize("in_app", _GIVEN)
+    async def test_a_failure_after_completed_leaves_it_completed(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        journal: dict[str, Any],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        in_app: bool,
+    ) -> None:
+        submission_id = journal["submission_id"]
+        if in_app:
+            await _in_app(session_factory, submission_id)
+        await _buy(session_factory, journal["student_account"], 10_000)
+        _after_the_review_raises(monkeypatch)
+        router = _RouterDouble(session_factory)
+
+        await _run(
+            session_factory,
+            router,
+            journal["port"],
+            journal,
+            _answers(tmp_path),
+            config=_paid_config(),
+        )
+
+        await _consistent(session_factory, journal["tenant_id"])
+        assert router.calls == _STAGES, "every stage ran and was paid for"
+        job = await _job(session_factory, journal["job_id"])
+        assert job.status == "failed", "the handler ran: the seam failed the job"
+        submission = await _submission(session_factory, submission_id)
+        assert submission.status == ("completed" if in_app else "delivered")
+
+    @pytest.mark.parametrize("in_app", _GIVEN)
+    async def test_a_failure_after_completed_does_not_release_the_reserve(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        journal: dict[str, Any],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        in_app: bool,
+    ) -> None:
+        submission_id = journal["submission_id"]
+        if in_app:
+            await _in_app(session_factory, submission_id)
+        await _buy(session_factory, journal["student_account"], 10_000)
+        _after_the_review_raises(monkeypatch)
+        router = _RouterDouble(session_factory)
+
+        await _run(
+            session_factory,
+            router,
+            journal["port"],
+            journal,
+            _answers(tmp_path),
+            config=_paid_config(),
+        )
+
+        await _consistent(session_factory, journal["tenant_id"])
+        job = await _job(session_factory, journal["job_id"])
+        assert job.status == "failed", "the handler ran: the seam failed the job"
+        held = await _reservation(session_factory, submission_id)
+        moved = await _moved(session_factory, submission_id)
+        assert held.state == ReservationState.ACTIVE.value, moved
+        assert moved == {MovementKind.RESERVE.value: held.units}, moved
+
+
 # ── No 4: a submission that has already ended, run again ──────────────
 
 _ENDED = ["rejected", "mismatch", "failed"]

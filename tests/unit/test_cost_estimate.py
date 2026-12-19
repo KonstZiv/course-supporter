@@ -267,8 +267,8 @@ class TestReview:
         safety 5849 in, 64 out → 0.001007325;
         attempt_classifier 5270 in, 120 out → 0.000948750;
         criteria_evaluation 8450 in, 5963 out x 1 → 0.043465313;
-        review_explanation 12793 in, 4662 out (нижче стелі 8192) → 0.044190012;
-        разом 0.089611400.
+        review_explanation 12793 in, 4662 out (below the cap 8192) → 0.044190012;
+        total 0.089611400.
 
         review_explanation's 12793 = its line 9936 + the work's 2857.
         """
@@ -291,9 +291,9 @@ class TestReview:
     def test_criteria_evaluation_counts_one_request(
         self, paths: PathConfig, settings: EstimateSettings, catalog: Catalog
     ) -> None:
-        """Calibration З-3 (2026-12-18, Z3-CALIBRATION-READ-REPORT.md):
+        """Calibration Z-3 (2026-12-18, Z3-CALIBRATION-READ-REPORT.md):
         criteria_evaluation makes one request in all 4 observed task reviews;
-        the estimate prices one call."""  # noqa: RUF002
+        the estimate prices one call."""
         estimate = _review(
             paths, settings, catalog, AssignmentType.TASK, SubmissionState.FIRST, 10_000
         )
@@ -812,9 +812,11 @@ class TestSettings:
             load_estimate_settings(tmp_path / "absent.yaml")
 
 
-# ── Live calibrated bounds (READING-2026-11-07.md) ──
+# ── Live calibrated bounds ──
+# Z-3 2026-12-18 for task reviews;
+# READING-2026-11-07.md for the reserve and task preparation.
 
-# З-3, 2026-12-18, Z3-CALIBRATION-READ-REPORT.md, розділ 3  # noqa: RUF003
+# Z-3, 2026-12-18, Z3-CALIBRATION-READ-REPORT.md, section 3
 # 10 241 chars, task/repeat_without_replies
 FACT_TASK_01A27A49: Final = Decimal("0.063862")
 FACT_TASK_01A27A51: Final = Decimal("0.078665")  # 5 582, task/repeat_without_replies
@@ -823,14 +825,29 @@ FACT_TASK_01A27A5E: Final = Decimal("0.090763")  # 5 582, task/repeat_with_repli
 FACT_TASK_01A27A67: Final = Decimal("0.060503")
 FACT_TASK_01A27EB1: Final = Decimal("0.081215")  # 5 582, task/first
 FACT_TASK_01A27EBB: Final = Decimal("0.080363")  # 10 241, task/repeat_with_replies
+# 2026-11-07, READING-2026-11-07.md: a repeated criteria question in each
+FACT_TASK_1107_01A1AA2E: Final = Decimal("0.100061")  # 10 589 chars, task/first
+# 12 811, task/repeat_without_replies
+FACT_TASK_1107_01A1AA46: Final = Decimal("0.098725")
+# 1 238, task/repeat_without_replies
+FACT_TASK_1107_01A1AA80: Final = Decimal("0.134982")
+# 12 838, task/repeat_without_replies
+FACT_TASK_1107_01A1AD2A: Final = Decimal("0.109401")
+# 12 838, task/repeat_without_replies
+FACT_TASK_1107_01A1B354: Final = Decimal("0.118365")
 # criteria_decomposition in job 01a1aa2e (READING-2026-11-07.md:88, 352, 378)
 FACT_TASK_PREP_01A1AA2E: Final = Decimal("0.025633")
 
 
 class TestCalibratedLiveBounds:
-    """Table test for the 6 task reviews of 2026-12-15/16 on review rules v14
-    (Z3-CALIBRATION-READ-REPORT.md). E = median x 1.25: in all, fact < E and
-    fact / E is within 0.60-1.00.
+    """Table tests on live facts.
+
+    Task reviews: the 6 reviews of 2026-12-15/16 on review rules v14
+    (Z3-CALIBRATION-READ-REPORT.md), E = median x 1.25: fact < E and
+    fact / E within 0.60-1.00; the reserve 2E covers the 5 reviews of
+    2026-11-07 (READING-2026-11-07.md), each with a repeated criteria
+    question. Task preparation: the action of 2026-11-07
+    (criteria_decomposition is still max x 1.25).
     """
 
     @pytest.mark.parametrize(
@@ -900,6 +917,66 @@ class TestCalibratedLiveBounds:
             f"action {sub_id}: ratio {ratio} out of bounds"
         )
 
+    @pytest.mark.parametrize(
+        ("sub_id", "task_type", "state", "chars", "fact_usd"),
+        [
+            (
+                "01a1aa2e",
+                AssignmentType.TASK,
+                SubmissionState.FIRST,
+                10_589,
+                FACT_TASK_1107_01A1AA2E,
+            ),
+            (
+                "01a1aa46",
+                AssignmentType.TASK,
+                SubmissionState.REPEAT_WITHOUT_REPLIES,
+                12_811,
+                FACT_TASK_1107_01A1AA46,
+            ),
+            (
+                "01a1aa80",
+                AssignmentType.TASK,
+                SubmissionState.REPEAT_WITHOUT_REPLIES,
+                1_238,
+                FACT_TASK_1107_01A1AA80,
+            ),
+            (
+                "01a1ad2a",
+                AssignmentType.TASK,
+                SubmissionState.REPEAT_WITHOUT_REPLIES,
+                12_838,
+                FACT_TASK_1107_01A1AD2A,
+            ),
+            (
+                "01a1b354",
+                AssignmentType.TASK,
+                SubmissionState.REPEAT_WITHOUT_REPLIES,
+                12_838,
+                FACT_TASK_1107_01A1B354,
+            ),
+        ],
+    )
+    def test_the_reserve_of_a_task_covers_a_repeated_question(
+        self,
+        paths: PathConfig,
+        settings: EstimateSettings,
+        catalog: Catalog,
+        sub_id: str,
+        task_type: AssignmentType,
+        state: SubmissionState,
+        chars: int,
+        fact_usd: Decimal,
+    ) -> None:
+        """The reserve 2E covers a review with a repeated criteria question:
+        the 5 reviews of 2026-11-07, each with one (fact / 2E 0.54-0.84 at
+        the Z-3 lines).
+        """
+        estimate = _review(paths, settings, catalog, task_type, state, chars)
+        assert 2 * estimate.e_usd > fact_usd, (
+            f"action {sub_id}: fact {fact_usd} >= 2E {2 * estimate.e_usd}"
+        )
+
     def test_task_preparation_fact_over_e_bounds(
         self,
         settings: EstimateSettings,
@@ -939,11 +1016,11 @@ class TestCalibratedLiveBounds:
         chars: int,
         unit_in: int,
     ) -> None:
-        """Prompt tokens + work must not exceed observed unit_in * 1.25 + 1.
-
-        Verifies that prompt_tokens was calibrated by subtracting work from
-        observed unit_in, rather than taking max(unit_in) * 1.25 which would
-        double count the submission text.
+        """Prompt tokens + work must not exceed the observed unit_in x 1.25 + 1
+        on the largest inputs of 2026-11-07 (READING-2026-11-07.md): the Z-3
+        report keeps no per-call pairs of characters and unit_in. Guards against
+        counting the submission text twice (taking max(unit_in) x 1.25 as the
+        prompt).
         """
         prompt_tokens = settings.review[stage_name].prompt_tokens
         work = tokens_for_chars(chars)

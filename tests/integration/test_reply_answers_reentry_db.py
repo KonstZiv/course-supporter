@@ -282,6 +282,15 @@ class TestTheThreadShowsTheAnswersOfAReviewGiven:
             ]
 
         assert await _answers_in_thread(under_way) == []
+        # The review completes: the commit of its result has marked the reply
+        # (M-52: an answer is shown only from the review the mark names).
+        async with session_factory() as session:
+            await session.execute(
+                update(RemarkComment)
+                .where(RemarkComment.id == on_work)
+                .values(answered_in_submission_id=failed_id)
+            )
+            await session.commit()
         assert await _answers_in_thread("completed") == [failed_id]
 
 
@@ -504,7 +513,6 @@ async def _a_then_b(
 
 
 class TestOneAnswerUnderAReply:
-    @pytest.mark.xfail(strict=True, reason="M-52: two answers shown")
     async def test_a_review_finished_after_another_answered_shows_one_answer(
         self,
         session_factory: async_sessionmaker[AsyncSession],
@@ -527,7 +535,6 @@ class TestOneAnswerUnderAReply:
             assert answer.submission_id == b_id
             assert _reply_in(read, on_work).answered_in_submission_id == b_id
 
-    @pytest.mark.xfail(strict=True, reason="M-52: an answer of another review shown")
     async def test_a_mark_that_counts_for_nothing_shows_no_answer(
         self,
         session_factory: async_sessionmaker[AsyncSession],

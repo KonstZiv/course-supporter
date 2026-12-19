@@ -46,7 +46,9 @@ Interface:
     unanswered, and the next review answers it (M-47, finding 13). A thread
     (``thread``) shows the Mentor's answers of a review the student has
     (``completed``, ``delivered``) only: the answers a failed review kept are
-    not shown, nor those of a review still under way (M-49, d).
+    not shown, nor those of a review still under way (M-49, d). Under a reply
+    it shows the answer of the review the reply's mark names, and no other:
+    two reviews may answer one reply, one answer is shown (M-52).
 
     The same rule decides whether a reply IS answered, for every reader: its
     mark counts only while it names a live submission whose review the
@@ -306,11 +308,13 @@ class SqlRemarkCommentRepository:
         """Every comment of the scope's work on these remarks.
 
         Both authors, oldest first (by ``created_at``, then by ``id``), live
-        submissions and a live student only. The Mentor's answers come from a
-        review the student has (``completed``, ``delivered``) only: a review
-        that failed after its answers were kept, or one still under way, has
-        none here, so the next review's answer is the only one under the
-        reply (M-49, d). The student's own comments are all shown; a reply
+        submissions and a live student only. Under a reply the Mentor's
+        answer is shown only from the review its mark names, and only while
+        the mark counts — a review the student has (``completed``,
+        ``delivered``): a review that failed after its answers were kept, one
+        still under way, or one whose answer another review's mark replaced
+        has none here, so one answer at most stands under a reply (M-49, d;
+        M-52). The student's own comments are all shown; a reply
         reads as answered (``answered_in_submission_id``) only while its mark
         names such a review — a mark that does not is handed back empty
         (module docstring).
@@ -325,22 +329,31 @@ class SqlRemarkCommentRepository:
             return []
         answered_by = aliased(HomeworkSubmission)
         held = _review_given(answered_by)
+        asked = aliased(RemarkComment)
         stmt = (
             _live(select(RemarkComment, held))
             .outerjoin(
                 answered_by, answered_by.id == RemarkComment.answered_in_submission_id
             )
+            .outerjoin(asked, asked.id == RemarkComment.parent_id)
             .where(
                 RemarkComment.tenant_id == scope.tenant_id,
                 RemarkComment.student_id == scope.student_id,
                 RemarkComment.authored_document_id == scope.authored_document_id,
                 RemarkComment.task_version == scope.task_version,
                 RemarkComment.item_id.in_(list(item_ids)),
+                # An answer is shown only when it is the one of the review its
+                # reply's mark names — a review the student has (M-52).
                 not_(
                     and_(
                         RemarkComment.author == _MENTOR,
                         RemarkComment.kind == CommentKind.ANSWER.value,
-                        HomeworkSubmission.status.not_in(ATTEMPT_STATUSES),
+                        or_(
+                            HomeworkSubmission.status.not_in(ATTEMPT_STATUSES),
+                            asked.answered_in_submission_id.is_distinct_from(
+                                RemarkComment.submission_id
+                            ),
+                        ),
                     )
                 ),
             )

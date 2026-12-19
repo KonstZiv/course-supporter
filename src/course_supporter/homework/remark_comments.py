@@ -125,11 +125,12 @@ class RemarkCommentRepository(Protocol):
     ) -> list[CommentRecord]:
         """Every comment of the scope's work on these remarks.
 
-        Every reply of the student, but the Mentor's answers of a submission
-        ``completed`` or ``delivered`` only, oldest first (by ``created_at``,
-        then by ``id``). A reply's ``answered_in_submission_id`` is handed
-        back only while it names a live submission ``completed`` or
-        ``delivered``; otherwise it is empty, and the reply unanswered.
+        Every reply of the student, but under a reply only the Mentor's answer
+        of the submission its mark names, ``completed`` or ``delivered``;
+        oldest first (by ``created_at``, then by ``id``). A reply's
+        ``answered_in_submission_id`` is handed back only while it names a
+        live submission ``completed`` or ``delivered``; otherwise it is empty,
+        and the reply unanswered.
         """
         ...
 

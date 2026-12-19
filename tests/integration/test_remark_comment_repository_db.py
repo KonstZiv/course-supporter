@@ -210,7 +210,11 @@ class TestTheReads:
         second = await _attempt(db_session, student=me, doc=doc, minute=1)
         newer = await _attempt(db_session, student=me, doc=doc, minute=2, version=_V2)
         theirs = await _attempt(db_session, student=them, doc=doc, minute=3)
-        question = await a_stored_comment(db_session, first, minute=0)
+        # The second review answered the question and marked it (M-52: an
+        # answer stands under its reply only from the review the mark names).
+        question = await a_stored_comment(
+            db_session, first, minute=0, answered_in=second.id
+        )
         answer = await a_stored_comment(
             db_session,
             second,

@@ -446,3 +446,104 @@ class TestAReplyIsAnsweredByAReviewTheStudentHas:
         assert _reply_in(read, on_work).answered_in_submission_id == second_id
         (answer,) = _mentor_under(read, on_work)
         assert answer.submission_id == second_id
+
+
+# ── M-52, the bot's review of #779: one answer under a reply ──────────
+
+
+async def _set_status(
+    session_factory: async_sessionmaker[AsyncSession],
+    submission_id: uuid.UUID,
+    status: str,
+) -> None:
+    """Put a submission in ``status`` as a run would leave it (no event)."""
+    async with session_factory() as session:
+        await session.execute(
+            update(HomeworkSubmission)
+            .where(HomeworkSubmission.id == submission_id)
+            .values(status=status)
+        )
+        await session.commit()
+
+
+async def _a_then_b(
+    session_factory: async_sessionmaker[AsyncSession],
+    world: dict[str, Any],
+    tmp_path: Path,
+) -> tuple[HomeworkSubmission, uuid.UUID, uuid.UUID, uuid.UUID]:
+    """A reply; review A commits its result and is still ``reviewing`` when
+    review B answers the same reply. Returns the first attempt, the reply, A
+    and B; A is still ``reviewing``."""
+    first = await _first_review(session_factory, world, tmp_path)
+    on_work = await _reply(
+        session_factory, first, item_id="c3", body=_ON_THE_WORK, minute=0
+    )
+    a_id = await _walk_with_replies(
+        session_factory, world, tmp_path, _RepliesRouter(session_factory)
+    )
+    # A's result and marks are committed; its finish has not committed
+    # ``completed`` yet (a re-queue waits): it is ``reviewing``.
+    await _set_status(session_factory, a_id, "reviewing")
+    assert on_work in await _unanswered(session_factory, first)
+    b_id = await _walk_with_replies(
+        session_factory, world, tmp_path, _RepliesRouter(session_factory)
+    )
+    kept = [
+        r
+        for r in await _comments(session_factory, world["student_id"])
+        if r.parent_id == on_work and r.author == CommentAuthor.MENTOR.value
+    ]
+    assert {r.submission_id for r in kept} == {a_id, b_id}, "both answered"
+    marked = next(
+        r
+        for r in await _comments(session_factory, world["student_id"])
+        if r.id == on_work
+    )
+    assert marked.answered_in_submission_id == b_id, "B's mark replaces A's"
+    return first, on_work, a_id, b_id
+
+
+class TestOneAnswerUnderAReply:
+    @pytest.mark.xfail(strict=True, reason="M-52: two answers shown")
+    async def test_a_review_finished_after_another_answered_shows_one_answer(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        task_world: dict[str, Any],
+        tmp_path: Path,
+    ) -> None:
+        """(a) The bot's case: A commits its result and waits in
+        ``reviewing``, B answers the same reply and marks it, then A
+        finishes. The thread shows one answer under the reply: B's, the one
+        of the review the mark names."""
+        first, on_work, a_id, b_id = await _a_then_b(
+            session_factory, task_world, tmp_path
+        )
+        await _set_status(session_factory, a_id, "completed")
+
+        assert on_work not in await _unanswered(session_factory, first)
+        for submission_id in (a_id, b_id):
+            read = await _portal(session_factory, task_world, submission_id)
+            (answer,) = _mentor_under(read, on_work)
+            assert answer.submission_id == b_id
+            assert _reply_in(read, on_work).answered_in_submission_id == b_id
+
+    @pytest.mark.xfail(strict=True, reason="M-52: an answer of another review shown")
+    async def test_a_mark_that_counts_for_nothing_shows_no_answer(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        task_world: dict[str, Any],
+        tmp_path: Path,
+    ) -> None:
+        """(b) B answered and marked the reply, then failed; A is complete.
+        B's mark counts for nothing: no answer is shown under the reply, and
+        the reply waits for the next review."""
+        first, on_work, a_id, b_id = await _a_then_b(
+            session_factory, task_world, tmp_path
+        )
+        await _set_status(session_factory, b_id, "failed")
+        await _set_status(session_factory, a_id, "completed")
+
+        assert on_work in await _unanswered(session_factory, first)
+        read = await _portal(session_factory, task_world, a_id)
+        assert _mentor_under(read, on_work) == []
+        assert _reply_in(read, on_work).answered_in_submission_id is None

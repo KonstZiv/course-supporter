@@ -11,7 +11,8 @@ Interface:
     :class:`TestObjectService` — create a test with its draft, save the draft,
         check it and read what its check found (task 07c), publish it, read
         the version in force, ask for a version's explanations as a submission
-        does, and tell the explanation work which body a version of
+        does (not when the author explained every question), and tell the
+        explanation work which body a version of
         explanations was asked for (task 07c); mark the tests of the author's
         tree as a draft, published, or changed since.
     :data:`WRITTEN_TEST_URL` — the source URL every test written in the
@@ -94,6 +95,7 @@ from course_supporter.homework.test_object import (
     published_form,
     version_digests,
 )
+from course_supporter.homework.test_scoring import explanation_present
 from course_supporter.models.source import AssignmentType, SourceType
 from course_supporter.reference_kinds import ReferenceKind, ReferenceState
 from course_supporter.storage.authored_document_repository import (
@@ -537,8 +539,9 @@ class TestObjectService:
 
 
 def _author_explained_every_question(body: PublishedBody) -> bool:
-    """Whether every question has an author explanation (choose_explanation)."""
-    return all(
-        question.explanation is not None and bool(question.explanation.strip())
-        for question in body.questions
+    """Whether every question has an author explanation (choose_explanation);
+    a test without questions returns False so ordering is not skipped.
+    """
+    return bool(body.questions) and all(
+        explanation_present(question.explanation) for question in body.questions
     )

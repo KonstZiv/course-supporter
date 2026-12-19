@@ -87,3 +87,17 @@ async def test_orders_explanations_when_a_question_has_blank_explanation() -> No
         language="eng",
         retry_failed=False,
     )
+
+
+async def test_orders_explanations_when_the_test_has_no_questions() -> None:
+    service, references, published, document = _make_service(())
+
+    await service.request_explanations(published.id, "eng")
+
+    references.order_explanations.assert_awaited_once_with(
+        document,
+        content_digest="content-digest",
+        answers_digest="answers-digest",
+        language="eng",
+        retry_failed=False,
+    )

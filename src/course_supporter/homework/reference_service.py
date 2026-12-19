@@ -57,7 +57,8 @@ A test written in the system (task 07b):
     digest — through :meth:`ReferenceService.order_explanations`: by a check
     of the draft (task 07c) and by a publication, both in the course language,
     and by a submission in the student's, for the version it was taken for
-    (``TestObjectService.request_explanations``). A review reads them for that
+    (``TestObjectService.request_explanations``), unless the author explained
+    every question of that version. A review reads them for that
     version (:meth:`ReferenceService.explanations_of`). A version left
     ``pending`` with no job of the task in flight is stuck, and all three ask
     for it again; a ``failed`` one only the author's check or publication does

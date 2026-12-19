@@ -253,19 +253,19 @@ def choose_explanation(
     """
     if correct:
         return None
-    if _present(author):
+    if explanation_present(author):
         return Explanation(
             text=author, source=ExplanationSource.AUTHOR, in_course_language=True
         )
     if doubted:
         return _NO_EXPLANATION
-    if _present(in_review_language):
+    if explanation_present(in_review_language):
         return Explanation(
             text=in_review_language,
             source=ExplanationSource.MODEL,
             in_course_language=False,
         )
-    if _present(in_course_language):
+    if explanation_present(in_course_language):
         return Explanation(
             text=in_course_language,
             source=ExplanationSource.MODEL,
@@ -279,7 +279,10 @@ _NO_EXPLANATION = Explanation(
 )
 
 
-def _present(text: str | None) -> bool:
+def explanation_present(text: str | None) -> bool:
+    """Whether an explanation counts as written — not None and not blank;
+    the one rule both for showing an explanation and for not ordering one.
+    """
     return bool(text and text.strip())
 
 

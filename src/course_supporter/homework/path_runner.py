@@ -45,17 +45,19 @@ Failure:
     delivers what is stored and settles (P6). A finish (the delivery) that
     raised re-queues the run the same way (M-49, a) — unless the caller's
     webhook already took the ``reviewed`` event, which a re-queue would send
-    twice: then nothing is asked again. A finish that raised before
-    ``completed`` was committed leaves the review ``reviewing``: its re-entry
-    builds the result again, whose commit sets the count back to zero, so
-    only ``worker_max_tries`` bounds those re-queues. Once the retries
-    are spent, or the event went out, the review stays as it is, the reserve
-    active, and an ERROR names the submission and its action key; the
-    stale-reserve release then ends the reserve, and the review is charged
-    nothing, as under S3. The settlement of a submission a stage ended
-    (``rejected``, ``mismatch``) is not asked again (Billing, 19.12): the same
-    ERROR names the status it ended in (``ended_as``), and the stale-reserve
-    release ends the reserve.
+    twice: then the review is settled once, there and then, and not asked
+    again (M-51, 2). A finish that raised before ``completed`` was committed
+    leaves the review ``reviewing``: its re-entry builds the result again,
+    whose commit sets the count back to zero, so only ``worker_max_tries``
+    bounds those re-queues; on the queue's last attempt the review was never
+    given, and it fails as any other exception does (M-51, 1). Once the
+    retries of a review given are spent, or its settlement after the event
+    failed, the review stays as it is, the reserve active, and an ERROR names
+    the submission and its action key; the stale-reserve release then ends
+    the reserve, and the review is charged nothing, as under S3. The
+    settlement of a submission a stage ended (``rejected``, ``mismatch``) is
+    not asked again (Billing, 19.12): the same ERROR names the status it ended
+    in (``ended_as``), and the stale-reserve release ends the reserve.
 """
 
 from __future__ import annotations
@@ -196,11 +198,13 @@ pay for stages and then fail on a status edge that does not exist (M-47,
 finding 4). ``delivered`` has a re-entry of its own (:func:`_run_path`).
 """
 
-#: How many times a review's failed settlement re-queues its run (M-47, P5,
-#: Billing's answer of 18.12), counted apart from the stages' own retries.
+#: How many times a review's failed finish or settlement re-queues its run
+#: (M-47, P5, Billing's answer of 18.12; M-49, a), counted apart from the
+#: stages' own retries. The names say "settle" for both: the log events
+#: (``path_settle_retrying``, ``path_settle_given_up``) carry ``step``.
 _SETTLE_RETRIES = 3
 
-#: The least pause before a settlement is asked again, in seconds.
+#: The least pause before a finish or a settlement is asked again, in seconds.
 _SETTLE_RETRY_DEFER_S = 60
 
 
@@ -368,8 +372,14 @@ async def _settle_completed(port: FundsPort, context: SubmissionContext) -> bool
 
 @dataclass(slots=True)
 class _Sent:
-    """Whether the caller's webhook took the ``reviewed`` event in this run."""
+    """How far the finish of this run got.
 
+    ``completed`` — the status ``completed`` is committed (or was, before the
+    run re-entered); ``reviewed`` — the caller's webhook took the
+    ``reviewed`` event.
+    """
+
+    completed: bool = False
     reviewed: bool = False
 
 
@@ -401,18 +411,22 @@ async def _deliver_and_settle(
     (:func:`_requeue_or_give_up`). One raised before ``completed`` was
     committed re-enters from ``reviewing``, and the commit of the result
     rebuilt there sets the count back to zero: ``worker_max_tries`` alone
-    bounds it.
+    bounds it. On the queue's last attempt such a review was never given:
+    what raised goes on to the failure handler, which fails the submission
+    and releases its reserve, as before the re-queue (M-51, 1).
 
     Once the caller's webhook has taken the ``reviewed`` event, a re-queue
-    would send it again, so nothing is asked again: the review stays
-    ``completed``, the reserve active, an ERROR says the event went out, and
-    the stale-reserve release ends the reserve with nothing charged (S3).
-    Neither the review nor its
-    reserve is touched by the failure handler: nothing is raised but the
-    re-queue.
+    would send it again, so the review is settled once, there and then, and
+    never re-queued (M-51, 2). A settlement that raised there leaves the
+    review ``completed``, the reserve active and an ERROR saying the event
+    went out; the stale-reserve release ends the reserve with nothing
+    charged (S3).
+
+    A review given is touched by neither the failure handler nor its
+    release: nothing but the re-queue is raised for it.
     """
     if deliver:
-        sent = _Sent()
+        sent = _Sent(completed=completed)
         try:
             await _finish(
                 session,
@@ -428,14 +442,17 @@ async def _deliver_and_settle(
             await session.rollback()
             log.warning("path_finish_failed", event_sent=sent.reviewed, exc_info=True)
             if sent.reviewed:
-                _given_up(
-                    context,
-                    step="finish",
-                    retries=retried,
-                    job_try=job_try,
-                    event_sent=True,
-                )
+                if not await _settle_completed(port, context):
+                    _given_up(
+                        context,
+                        step="finish",
+                        retries=retried,
+                        job_try=job_try,
+                        event_sent=True,
+                    )
                 return None, True
+            if not sent.completed and not _may_requeue(retried, job_try):
+                raise
             again = await _requeue_or_give_up(
                 session,
                 context,
@@ -517,7 +534,7 @@ async def _requeue_or_give_up(
     from course_supporter.config import get_settings
 
     settings = get_settings()
-    if retried < _SETTLE_RETRIES and job_try < settings.worker_max_tries:
+    if _may_requeue(retried, job_try):
         if checkpoint is not None:
             try:
                 await save_checkpoint(
@@ -550,6 +567,18 @@ async def _requeue_or_give_up(
     return None
 
 
+def _may_requeue(retried: int, job_try: int) -> bool:
+    """May a finish or settlement that raised re-queue the run once more?
+
+    Fewer than :data:`_SETTLE_RETRIES` re-queues so far, and not the queue's
+    last attempt (``worker_max_tries``: the seam fails the job on a re-queue
+    there).
+    """
+    from course_supporter.config import get_settings
+
+    return retried < _SETTLE_RETRIES and job_try < get_settings().worker_max_tries
+
+
 def _given_up(
     context: SubmissionContext,
     *,
@@ -573,7 +602,7 @@ def _given_up(
 def _settle_retries(
     entered_as: str, checkpoint: PathCheckpoint | None, job_try: int
 ) -> int:
-    """How many times the settlement of this review has re-queued its run.
+    """How many times the finish or settlement of this review re-queued its run.
 
     Zero in the run that completes the review. A re-entry of a review given
     reads the count from the checkpoint: the commit of the review sets it
@@ -1518,9 +1547,11 @@ async def _finish(
     ``completed`` — the revision is already complete (a run re-entered after
     it was), so only the delivery is left.
 
-    ``sent`` hears, before the status that records it, that the caller's
-    webhook took the ``reviewed`` event: a failure after that point must not
-    re-queue the delivery and send the event twice (M-49, a).
+    ``sent`` hears that ``completed`` is committed — a failure before it
+    leaves no review given (M-51, 1) — and, before the status that records
+    it, that the caller's webhook took the ``reviewed`` event: a failure after
+    that point must not re-queue the delivery and send the event twice
+    (M-49, a).
     """
     from course_supporter.homework.webhook import (
         build_reviewed_payload,
@@ -1531,6 +1562,8 @@ async def _finish(
     if not completed:
         await hw_repo.update_status(submission.id, "completed")
         await session.commit()
+        if sent is not None:
+            sent.completed = True
 
     webhook_url = resolve_webhook_url(submission, tenant)
     if webhook_url and student:

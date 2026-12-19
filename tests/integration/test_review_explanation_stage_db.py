@@ -1383,9 +1383,10 @@ class TestTheChangesOfTheWork:
         doc: AuthoredDocument,
         *,
         earlier_work: _EarlierWorks | None,
+        work: tuple[WorkFile, ...] = _SECOND_WORK,
     ) -> dict[str, Any]:
-        """The first attempt delivered; the second explained with its work;
-        the second's request returned."""
+        """The first attempt delivered; the second explained with its work
+        (``work``, the second's); the second's request returned."""
         source_id = await _authors_list(session, doc)
         await _verdicts(session, first, layer=CriteriaLayer.AUTHOR, source_id=source_id)
         second = await HomeworkRepository(session).create(
@@ -1411,7 +1412,7 @@ class TestTheChangesOfTheWork:
             path_key=PathKey(
                 AssignmentType.TASK, SubmissionState.REPEAT_WITHOUT_REPLIES
             ),
-            work=_SECOND_WORK,
+            work=work,
             earlier_work=earlier_work,
         )
         assert await explain_verdicts(context, execution=_execution(context)) == (
@@ -1488,6 +1489,80 @@ class TestTheChangesOfTheWork:
 
         (request,) = router.requests
         assert request["render"]["work_changes"] == []
+
+
+_SECTIONS = 25
+"""More sections than the list of changes holds (``work_blocks.MAX_CHANGE_LINES``,
+20): all of them changed, the list is cut."""
+
+
+def _sections(value: int) -> tuple[WorkFile, ...]:
+    body = "".join(f"## Задача {n}\nx = {value}\n" for n in range(1, _SECTIONS + 1))
+    return (WorkFile("solution.md", body, True),)
+
+
+class TestAListCutShortIsMarkedSo:
+    """Z-5, the acceptance of #784 (M-53): the list of the changes of the work
+    is cut at 20 lines, and the place a remark stood on can be among the lines
+    not shown. "The place is not in the list" then proves nothing — an empty
+    list is the same, and the prompt already says so — so the input marks the
+    cut list as incomplete, in a line of its own the model reads."""
+
+    async def _the_request(
+        self,
+        session: AsyncSession,
+        first: HomeworkSubmission,
+        doc: AuthoredDocument,
+    ) -> dict[str, Any]:
+        return await TestTheChangesOfTheWork()._second(
+            session,
+            first,
+            doc,
+            earlier_work=_EarlierWorks({first.id: _sections(1)}),
+            work=_sections(2),
+        )
+
+    async def test_the_place_of_the_remark_is_beyond_the_cut(
+        self,
+        db_session: AsyncSession,
+        submission: HomeworkSubmission,
+        doc: AuthoredDocument,
+    ) -> None:
+        """The scenario itself — it holds with and without the mark."""
+        render = await self._the_request(db_session, submission, doc)
+
+        shown = render["work_changes"]
+        assert len(shown) == 20
+        assert shown[-1] == "… and 6 more"
+        assert f"changed: solution.md :: Задача {_SECTIONS}" not in shown
+
+    @pytest.mark.xfail(strict=True, reason="Z-5, M-53: the cut list is not marked")
+    async def test_the_cut_list_is_marked_incomplete(
+        self,
+        db_session: AsyncSession,
+        submission: HomeworkSubmission,
+        doc: AuthoredDocument,
+    ) -> None:
+        render = await self._the_request(db_session, submission, doc)
+
+        assert render.get("work_changes_incomplete") is True
+
+    async def test_a_list_that_is_whole_carries_no_mark(
+        self,
+        db_session: AsyncSession,
+        submission: HomeworkSubmission,
+        doc: AuthoredDocument,
+    ) -> None:
+        """The control: a short list, as before — the request is what it was."""
+        render = await TestTheChangesOfTheWork()._second(
+            db_session,
+            submission,
+            doc,
+            earlier_work=_EarlierWorks({submission.id: _FIRST_WORK}),
+        )
+
+        assert len(render["work_changes"]) == 2
+        assert "work_changes_incomplete" not in render
 
 
 class TestTheInputIsRebuiltFromWhatTheStageLeft:

@@ -569,8 +569,10 @@ class TestTheExplanationWithReplies:
         # task 12b and DD-SP-DS (2026-12-03): v5_with_replies, v4's with the
         # hint's rung and the way `rule`; since task 13b, step 2 (2026-12-07):
         # v6_with_replies, v5's with one cause, one remark and the list of the
-        # work's changed blocks — empty here, a first attempt.
-        assert request["prompt_ref"] == "prompts/review_explanation/v6_with_replies.md"
+        # work's changed blocks — empty here, a first attempt; since Z-5
+        # (2026-12-19): v7_with_replies, v6's with the remark the student
+        # answered, judged on its merit then.
+        assert request["prompt_ref"] == "prompts/review_explanation/v7_with_replies.md"
         assert request["render"]["work_changes"] == []
         assert "replies" in request["schema"]["properties"]
         result = request["render"]["result"]

@@ -48,7 +48,13 @@ def _fresh_loggers(monkeypatch: pytest.MonkeyPatch) -> None:
     A logger bound by an earlier test is cached (``cache_logger_on_first_use``)
     with the processors of that test and would slip past ``capture_logs``.
     """
-    for module in (text_result, explanation_read, path_runner, stored_read):
+    for module in (
+        text_result,
+        explanation_read,
+        path_runner,
+        stored_read,
+        earlier_review,
+    ):
         monkeypatch.setattr(module, "logger", structlog.get_logger())
 
 
@@ -148,9 +154,13 @@ class TestTheBoundaryOfTheBuilder:
     async def test_the_earlier_attempts_explanation_is_read_at_the_same_boundary(
         self,
     ) -> None:
+        """Z-5, finding 5: the earlier explanation is a hint, never a ground
+        to fail the job. Read at the same boundary — no value in a log — it
+        gives the fixed criteria no words of their own, and the words come
+        from the criteria's text, as when there is no earlier explanation."""
         from course_supporter.remark_kinds import RemarkState
 
-        earlier = SimpleNamespace(submission_id=uuid.uuid4())
+        earlier = SimpleNamespace(submission_id=uuid.uuid4(), rows=())
         verdicts = MagicMock()
         verdicts.earlier_attempt = AsyncMock(return_value=earlier)
         verdicts.get_explanation = AsyncMock(
@@ -162,25 +172,29 @@ class TestTheBoundaryOfTheBuilder:
             patch.object(
                 earlier_review, "SubmissionVerdictRepository", return_value=verdicts
             ),
+            patch.object(text_result, "read_judged_list", AsyncMock(return_value=[])),
             capture_logs() as logs,
-            pytest.raises(ResultNotBuiltError) as refused,
         ):
-            await text_result._fixed_words(
+            words = await text_result._fixed_words(
                 MagicMock(),
                 submission,  # type: ignore[arg-type]
                 [],
                 states={"c1": RemarkState.FIXED},
             )
 
-        assert refused.value.code == PATH_FAILED
+        assert words is not None
+        assert dict(words.remarks) == {}
         (line,) = [entry for entry in logs if entry["event"] == _UNREADABLE]
         assert line["whose"] == "earlier explanation"
         assert line["submission_id"] == str(earlier.submission_id)
         assert MARKER not in repr(logs)
-        assert MARKER not in "".join(traceback.format_exception(refused.value))
 
     async def test_the_earlier_review_is_read_at_the_same_boundary(self) -> None:
-        """``read_earlier_review`` itself: the builder and the explanation stage."""
+        """``read_earlier_review`` itself: the builder and the explanation stage.
+
+        Z-5, finding 5: an explanation that does not read gives no hints and
+        the job goes on; the value is in no log line, the unreadable one
+        and the one that says the hints are gone alike."""
         earlier = SimpleNamespace(submission_id=uuid.uuid4(), rows=())
         verdicts = MagicMock()
         verdicts.earlier_attempt = AsyncMock(return_value=earlier)
@@ -194,19 +208,25 @@ class TestTheBoundaryOfTheBuilder:
                 earlier_review, "SubmissionVerdictRepository", return_value=verdicts
             ),
             capture_logs() as logs,
-            pytest.raises(ResultNotBuiltError) as refused,
         ):
-            await earlier_review.read_earlier_review(
+            review = await earlier_review.read_earlier_review(
                 MagicMock(),
                 submission,  # type: ignore[arg-type]
             )
 
-        assert refused.value.code == PATH_FAILED
+        assert review is not None
+        assert dict(review.remarks) == {}
+        assert review.language is None
         (line,) = [entry for entry in logs if entry["event"] == _UNREADABLE]
         assert line["whose"] == "earlier explanation"
         assert line["submission_id"] == str(earlier.submission_id)
+        (gone,) = [
+            entry
+            for entry in logs
+            if entry["event"] == "earlier_explanation_unreadable"
+        ]
+        assert gone["log_level"] == "warning"
         assert MARKER not in repr(logs)
-        assert MARKER not in "".join(traceback.format_exception(refused.value))
 
     async def test_a_readable_explanation_is_read_in_silence(self) -> None:
         with capture_logs() as logs:

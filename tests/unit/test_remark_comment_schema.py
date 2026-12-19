@@ -92,10 +92,19 @@ def test_the_evaluator_is_where_it_was() -> None:
     Moved on purpose by task 13b, step 3 (2026-12-09): the author's mark read
     as set, only a model's through the net — verdict rules 13 -> 14:
     ``ev1:94c535e75d56ec32`` -> ``ev1:a0de748a01ae8ed7``.
+
+    Moved on purpose by Z-5, the decision of 2026-12-19: the new prompt of the
+    reply stage (``v7_with_replies.md`` — the remark the student answered is
+    judged first on its merit then, on the work it was given to, and only then
+    on how things stand now). The prompt's hash is the only thing that moved:
+    the verdict rules stay 14 and the project's version stays
+    ``ev1:b543b4bd3cfb5c3b`` (no reply stage of its own). ``ev1:a0de748a01ae8ed7``
+    -> ``ev1:3512bbcc0c0178ed``: the first identical resubmission of a task or a
+    short task after the roll-out is reviewed anew.
     """
     shipped = load_path_config(_REPO_ROOT / "config" / "submission_paths.yaml")
 
     for task_type in (AssignmentType.TASK, AssignmentType.SHORT_TASK):
         version = evaluator_version(task_type, shipped, prompt_base_path=_REPO_ROOT)
-        assert version == "ev1:a0de748a01ae8ed7", task_type
+        assert version == "ev1:3512bbcc0c0178ed", task_type
     assert criteria_verdicts.VERDICT_RULES_VERSION == 14

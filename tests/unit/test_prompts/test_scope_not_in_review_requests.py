@@ -260,9 +260,12 @@ def test_the_premise_the_marks_are_there() -> None:
 # Moved on purpose by step 3 (2026-12-09): the author's mark read as set, only a
 # model's through the net (rules 13 -> 14) — before: ev1:94c535e75d56ec32 for
 # both text types, ev1:7ba49cf6a1fc3d42 for the project.
+# Moved on purpose by Z-5 (the decision of 2026-12-19): the reply stage's prompt
+# v7_with_replies — before: ev1:a0de748a01ae8ed7 for both text types; the
+# project's version and the rules (14) stay.
 _EVALUATOR_VERSIONS_ON_MAIN = {
-    AssignmentType.SHORT_TASK: "ev1:a0de748a01ae8ed7",
-    AssignmentType.TASK: "ev1:a0de748a01ae8ed7",
+    AssignmentType.SHORT_TASK: "ev1:3512bbcc0c0178ed",
+    AssignmentType.TASK: "ev1:3512bbcc0c0178ed",
     AssignmentType.PROJECT: "ev1:b543b4bd3cfb5c3b",
 }
 _VERDICT_RULES_VERSION_ON_MAIN = 14

@@ -685,6 +685,59 @@ class TestTheStartupPassLeavesAnEndedSubmission:
         after = await _jobs(session_factory, seed["submission_id"])
         assert len(after) == before, [(j.id, j.status) for j in after]
 
+    async def test_a_revision_held_for_its_criteria_list_is_continued(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        seed: dict[str, uuid.UUID],
+        tmp_path: Path,
+    ) -> None:
+        """M-49, g: the pass's ``received`` filter keeps the wait for a list.
+
+        The wait leaves the revision in ``awaiting_criteria``, not in
+        ``received`` (``_HOLD_STATUS``); the pass finds it by that status, not
+        by the checkpoint, and a restarted worker continues it.
+        """
+        submission_id = seed["submission_id"]
+        answers = _answers(tmp_path)
+        config = e2e._config_with_evaluation()
+        source = e2e._ListSource()
+        router = _RouterDouble(
+            session_factory, content={CRITERIA_EVALUATION: e2e._SOLVED}
+        )
+        with patch(
+            "course_supporter.homework.criteria_evaluation.build_criteria_list_service",
+            return_value=source,
+        ):
+            await _run(
+                session_factory, router, _PortDouble(), seed, answers, config=config
+            )
+            held = await _submission(session_factory, submission_id)
+            assert held.status == "awaiting_criteria"
+            frozen = await _checkpoint(session_factory, seed["job_id"])
+            assert frozen.frozen_reason is FreezeReason.CRITERIA_UNAVAILABLE
+
+            source.appears()
+            dispatched = await sweep_frozen_revisions(
+                session_factory, _queue(), config=config
+            )
+            assert dispatched == 1
+            [_, continuation] = await _jobs(session_factory, submission_id)
+
+            await _run(
+                session_factory,
+                router,
+                _PortDouble(),
+                seed,
+                answers,
+                job_id=continuation.id,
+                config=config,
+            )
+
+        assert router.count(CRITERIA_EVALUATION) == 1
+        assert (await _submission(session_factory, submission_id)).status == (
+            "delivered"
+        )
+
 
 # ── No 8: a re-entry after the last stage ─────────────────────────────
 

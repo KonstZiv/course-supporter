@@ -69,6 +69,9 @@ from course_supporter.storage.orm import (
     Student,
     Tenant,
 )
+from course_supporter.storage.remark_comment_repository import (
+    SqlRemarkCommentRepository,
+)
 from course_supporter.storage.student_repository import StudentRepository
 from course_supporter.storage.submission_verdict_repository import (
     SubmissionVerdictRepository,
@@ -270,7 +273,15 @@ class TestTheStoreKeepsTheAnswers:
         )
         assert answer.topic is None
         assert answer.body == "Бо рекурсії немає."
+        # The answer does not mark its reply: the mark waits for the result
+        # (M-47, finding 13), and the body sets it with ``mark_answered_by``.
         (stored_reply,) = [r for r in rows if r.id == reply.id]
+        assert stored_reply.answered_in_submission_id is None
+
+        await SqlRemarkCommentRepository(db_session).mark_answered_by(
+            tenant_id=current.tenant_id, submission_id=current.id
+        )
+        await db_session.refresh(stored_reply)
         assert stored_reply.answered_in_submission_id == current.id
 
     async def test_once_per_reply_and_review(
@@ -619,6 +630,17 @@ class TestTheStageKeepsItsAnswers:
             phrases_for("ukr")["reply.work_only"]
         )
         assert "Гарна спроба" not in answers[hostile.id].body
+        # Unmarked until the result (M-47, finding 13); then the replies the
+        # review answered, and only they.
+        assert {
+            r.id: r.answered_in_submission_id
+            for r in rows
+            if r.id in {asked.id, hostile.id, unjudged.id}
+        } == {asked.id: None, hostile.id: None, unjudged.id: None}
+        await SqlRemarkCommentRepository(db_session).mark_answered_by(
+            tenant_id=current.tenant_id, submission_id=current.id
+        )
+        rows = await _rows(db_session, current)
         marks = {r.id: r.answered_in_submission_id for r in rows}
         assert marks[asked.id] == current.id
         assert marks[hostile.id] == current.id
@@ -631,8 +653,12 @@ class TestTheStageKeepsItsAnswers:
         current: HomeworkSubmission,
         doc: AuthoredDocument,
     ) -> None:
-        """The second run finds the replies answered by this review (they are
-        no longer pending) and the store writes once per reply and review."""
+        """Before the result marks them (M-47, finding 13) the replies are
+        still pending: the second run answers them again, and the store
+        rewrites its answers in place, once per reply and review. Once the
+        result marked them and the review is the student's (``completed``),
+        a run finds none to answer: a mark counts only then (ultrareview of
+        #779, 1)."""
         await _with_verdicts(db_session, current, doc)
         await _comment(db_session, reviewed, minute=0, body="Чому c2?")
         await _comment(db_session, reviewed, minute=1, body="А c1?", item_id="c1")
@@ -645,7 +671,18 @@ class TestTheStageKeepsItsAnswers:
         answers = [r for r in rows if r.author == CommentAuthor.MENTOR.value]
         assert len(answers) == 2
         assert len({a.parent_id for a in answers}) == 2
-        assert again.requests[0]["replies"]["to_answer"] == []
+        assert len(again.requests[0]["replies"]["to_answer"]) == 2
+
+        await SqlRemarkCommentRepository(db_session).mark_answered_by(
+            tenant_id=current.tenant_id, submission_id=current.id
+        )
+        current.status = "completed"
+        await db_session.flush()
+        marked = _AnsweringRouter()
+        await _explain(db_session, marked, current)
+        rows = await _rows(db_session, current)
+        assert len([r for r in rows if r.author == CommentAuthor.MENTOR.value]) == 2
+        assert marked.requests[0]["replies"]["to_answer"] == []
 
     async def test_a_failure_leaves_no_answer_and_no_mark(
         self,
@@ -654,7 +691,7 @@ class TestTheStageKeepsItsAnswers:
         current: HomeworkSubmission,
         doc: AuthoredDocument,
     ) -> None:
-        """The answers, the marks and the explanation share the body's
+        """The answers and the explanation share the body's
         transaction: when the stage fails, none of them stays."""
         await _with_verdicts(db_session, current, doc)
         await db_session.flush()
@@ -664,7 +701,7 @@ class TestTheStageKeepsItsAnswers:
         real = build_remark_comment_repository(db_session)
 
         class _FailingAfterTheFirst:
-            """The store, failing after it wrote the first answer and its mark."""
+            """The store, failing after it wrote the first answer."""
 
             def __getattr__(self, name: str) -> Any:
                 return getattr(real, name)

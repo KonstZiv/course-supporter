@@ -1,0 +1,1154 @@
+"""tar.gz header bounds: metadata is limited before ``tarfile`` keeps it.
+
+``tarfile`` reads GNU long-name and PAX header bodies whole into memory while
+listing members, ahead of every byte measure of ``extract_archive_safely``,
+and the same listing copies global PAX keywords into every member, follows a
+run of meta headers by recursion, keeps every member until it ends and
+inflates the whole stream to find the next header. The tests here pin the
+bounds ``security.archive`` puts on that listing:
+
+- the body of one meta header, and a smaller limit for a global one;
+- the number of meta headers in a row;
+- the member metadata the listing holds, counted as Python holds it;
+- the offset the stream may reach, with a floor for honest archives of many
+  tiny files;
+- the keywords a global PAX header may carry;
+- refusal of sparse members and of negative sizes.
+
+The ratified numbers are written out below rather than imported, so a change
+to any of them has to change this file as well.
+
+Hostile archives are built byte by byte: the ``tarfile`` writer would have to
+hold an oversized header body in memory to produce it, and refuses some shapes
+(a negative size) outright. Honest archives come from real producers --
+``tarfile`` in GNU and PAX format, the system ``tar``, ``git archive``.
+"""
+
+from __future__ import annotations
+
+import gzip
+import io
+import json
+import os
+import random
+import shutil
+import subprocess
+import sys
+import tarfile
+import tracemalloc
+import zlib
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from pathlib import Path
+
+import pytest
+
+from course_supporter.security.archive import (
+    ClassifiedEntry,
+    EntryVerdict,
+    ExtractedFile,
+    extract_archive_safely,
+)
+from course_supporter.security.exceptions import (
+    ErrorCategory,
+    SecurityRejectedError,
+)
+
+_MIB = 1024 * 1024
+_GIB = 1024 * _MIB
+
+# Ratified for task 4 (step-0 decision and the PR #790 review decision,
+# both 2026-12-19).
+_META_CEILING = _MIB  # body of one L / K / x / X / g header
+_RATIO = 100  # next header at most this many times the upload size ...
+_META_FLOOR = 32 * _MIB  # ... or the unzip budget plus this, if larger
+_META_FACTOR = 2  # metadata budget: max(_META_FLOOR, this x the upload)
+_MEMBER_BASE = 420  # held per member besides its strings and wide numbers
+_GLOBAL_BODY_CEILING = 512  # body of one g header
+_META_RUN_CEILING = 4  # meta headers in a row before one member
+_GLOBAL_KEYWORDS_CEILING = 16
+_GLOBAL_KEYWORDS_ALLOWED = {
+    "comment": "homework",
+    "mtime": "1700000000.5",
+    "atime": "1700000000.5",
+    "ctime": "1700000000.5",
+    "charset": "ISO-IR 10646 2000 UTF-8",
+    "hdrcharset": "ISO-IR 10646 2000 UTF-8",
+    "uid": "1000",
+    "gid": "1000",
+}
+
+_PAYLOAD = b"print('hi')\n"
+_ALLOWED = frozenset({"py", "md", "txt"})
+_BUDGET = 10 * _MIB  # the homework unzip budget
+_AUTHORED_BUDGET = 200 * _MIB  # the authored and base-archive unzip budget
+
+# One path component past 100 bytes: no producer can split it into the ustar
+# prefix/name fields, so each must write a long-name meta header.
+_LONG_FILE = "solution_" + "z" * 110 + ".py"
+
+
+# ── Byte-level builders ───────────────────────────────────────────
+
+
+def _header(
+    name: bytes, size: int, typeflag: bytes, *, size_field: bytes | None = None
+) -> bytes:
+    """One 512-byte ustar/GNU header; ``size_field`` overrides the octal size."""
+    header = bytearray(512)
+    header[0 : len(name)] = name
+    header[100:108] = b"0000644\0"
+    header[108:116] = b"0000000\0"
+    header[116:124] = b"0000000\0"
+    header[124:136] = size_field if size_field is not None else b"%011o\0" % size
+    header[136:148] = b"%011o\0" % 0
+    header[148:156] = b" " * 8
+    header[156:157] = typeflag
+    header[257:265] = b"ustar  \0"
+    header[148:156] = b"%06o\0 " % sum(header)
+    return bytes(header)
+
+
+def _pad(data: bytes) -> bytes:
+    return data + b"\0" * (-len(data) % 512)
+
+
+def _pax_record(key: str, value: str) -> bytes:
+    """A PAX record ``"<len> key=value\\n"`` whose length counts itself."""
+    body = f" {key}={value}\n".encode()
+    length = len(body) + 1
+    while len(str(length)) + len(body) != length:
+        length = len(str(length)) + len(body)
+    return str(length).encode() + body
+
+
+_LETTERS = bytes(ord("a") + i % 26 for i in range(256))
+
+
+def _letters(n: int, seed: int) -> bytes:
+    """``n`` deterministic lowercase letters that compress only ~1.6x.
+
+    A body of zeros or of one repeated letter compresses ~1000x and would
+    trip the stream ceiling before the bound under test is reached.
+    """
+    return random.Random(seed).randbytes(n).translate(_LETTERS)  # noqa: S311
+
+
+def _held(*strings: str) -> int:
+    """What the budget counts for one member with these strings."""
+    return _MEMBER_BASE + sum(sys.getsizeof(s) for s in strings if s)
+
+
+def _gzip(chunks: Iterable[bytes]) -> bytes:
+    """Gzip a stream of chunks without ever joining the uncompressed bytes."""
+    comp = zlib.compressobj(9, zlib.DEFLATED, 31)  # wbits 31 = gzip framing
+    return b"".join(comp.compress(chunk) for chunk in chunks) + comp.flush()
+
+
+def _member(name: bytes, data: bytes) -> list[bytes]:
+    return [_header(name, len(data), b"0"), _pad(data)]
+
+
+_END = b"\0" * 1024
+
+
+def _meta_then_member(typeflag: bytes, body_size: int, *, body: bytes = b"") -> bytes:
+    """One meta header of ``typeflag`` with a ``body_size`` body, then ``a.py``.
+
+    The body is zeros for the PAX kinds (a valid, empty record set) and ``a``
+    for the GNU kinds (a long name or link target), streamed 1 MiB at a time,
+    unless ``body`` is given verbatim.
+    """
+    pax = typeflag in (b"x", b"X", b"g")
+    name = b"././@PaxHeader" if pax else b"././@LongLink"
+    fill = b"\0" if pax else b"a"
+
+    def chunks() -> Iterator[bytes]:
+        yield _header(name, body_size, typeflag)
+        if body:
+            yield _pad(body)
+        else:
+            remaining = body_size
+            while remaining:
+                n = min(remaining, _MIB)
+                yield fill * n
+                remaining -= n
+            yield b"\0" * (-body_size % 512)
+        yield from _member(b"a.py", _PAYLOAD)
+        yield _END
+
+    return _gzip(chunks())
+
+
+def _pax_then_member(
+    records: list[tuple[str, str]],
+    data: bytes,
+    *,
+    typeflag: bytes = b"x",
+    member_name: bytes = b"a.py",
+) -> bytes:
+    body = b"".join(_pax_record(key, value) for key, value in records)
+    return _gzip(
+        [
+            _header(b"././@PaxHeader", len(body), typeflag),
+            _pad(body),
+            *_member(member_name, data),
+            _END,
+        ]
+    )
+
+
+def _typeflags(archive: bytes) -> list[bytes]:
+    """Typeflags of every raw header of an honest (octal-size) tar.gz."""
+    data = gzip.decompress(archive)
+    flags: list[bytes] = []
+    pos = 0
+    while pos + 512 <= len(data):
+        header = data[pos : pos + 512]
+        if header == b"\0" * 512:
+            break
+        size = int(header[124:136].split(b"\0")[0].strip() or b"0", 8)
+        flags.append(header[156:157])
+        pos += 512 + -(-size // 512) * 512
+    return flags
+
+
+# ── Extraction helpers ────────────────────────────────────────────
+
+
+def _junk(arcname: str) -> str | None:
+    return "junk/" if arcname.startswith("junk/") else None
+
+
+def _strict(
+    archive: bytes,
+    *,
+    skip_matcher: Callable[[str], str | None] | None = None,
+    allowed: frozenset[str] = _ALLOWED,
+    budget: int = _BUDGET,
+) -> list[ExtractedFile]:
+    return list(
+        extract_archive_safely(
+            archive,
+            archive_kind="tar.gz",
+            max_unzipped_size=budget,
+            max_nesting_depth=3,
+            allowed_extensions=allowed,
+            skip_matcher=skip_matcher,
+        )
+    )
+
+
+def _classified(
+    archive: bytes,
+    *,
+    skip_matcher: Callable[[str], str | None] | None = None,
+    budget: int = _BUDGET,
+) -> list[ClassifiedEntry]:
+    return list(
+        extract_archive_safely(
+            archive,
+            archive_kind="tar.gz",
+            max_unzipped_size=budget,
+            max_nesting_depth=3,
+            allowed_extensions=_ALLOWED,
+            classify=True,
+            skip_matcher=skip_matcher,
+        )
+    )
+
+
+def _extract(
+    archive: bytes, *, classify: bool
+) -> Sequence[ExtractedFile | ClassifiedEntry]:
+    return _classified(archive) if classify else _strict(archive)
+
+
+def _violation(call: Callable[[], object], match: str) -> SecurityRejectedError:
+    """Assert ``call`` is refused as ``archive_violation`` by the named guard."""
+    with pytest.raises(SecurityRejectedError, match=match) as info:
+        call()
+    assert info.value.category is ErrorCategory.ARCHIVE_VIOLATION
+    return info.value
+
+
+_META_TYPES = [b"L", b"K", b"x", b"X", b"g"]
+
+
+# ── Meta header body ceiling ──────────────────────────────────────
+
+
+class TestMetaHeaderCeiling:
+    @pytest.mark.parametrize("classify", [False, True], ids=["strict", "classify"])
+    @pytest.mark.parametrize("typeflag", _META_TYPES, ids=lambda t: t.decode())
+    def test_body_over_ceiling_rejected(self, typeflag: bytes, classify: bool) -> None:
+        archive = _meta_then_member(typeflag, _META_CEILING + 1)
+        _violation(lambda: _extract(archive, classify=classify), match="header body")
+
+    def test_pax_body_at_ceiling_accepted(self) -> None:
+        # One comment record whose value fills the body to exactly 1 MiB.
+        value = _letters(_META_CEILING - len("1048576 comment=\n"), seed=1)
+        record = _pax_record("comment", value.decode())
+        assert len(record) == _META_CEILING
+        archive = _meta_then_member(b"x", _META_CEILING, body=record)
+        assert [e.arcname for e in _strict(archive)] == ["a.py"]
+
+    def test_gnu_long_name_at_ceiling_accepted(self) -> None:
+        # A 1 MiB name is absurd but within the ratified limit: the ceiling
+        # bounds memory, it does not judge names.
+        name = _letters(_META_CEILING - 3, seed=2) + b".py"
+        archive = _meta_then_member(b"L", _META_CEILING, body=name)
+        entries = _strict(archive)
+        assert len(entries) == 1
+        assert entries[0].arcname == name.decode()
+        assert entries[0].content == _PAYLOAD
+
+    @pytest.mark.parametrize("typeflag", [b"L", b"x"], ids=["gnu-long-name", "pax"])
+    def test_rejected_without_reading_the_body(self, typeflag: bytes) -> None:
+        # The mechanism, not only the outcome: a 16 MiB body must never be
+        # allocated. On the unbounded reader the peak is at least the body.
+        archive = _meta_then_member(typeflag, 16 * _MIB)
+        assert len(archive) < 64 * 1024  # the body compresses away
+        outcome: SecurityRejectedError | None = None
+        tracemalloc.start()
+        try:
+            try:
+                _strict(archive)
+            except SecurityRejectedError as exc:
+                outcome = exc
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert peak < 2 * _MIB, f"peak {peak} bytes while refusing"
+        assert outcome is not None
+        assert outcome.category is ErrorCategory.ARCHIVE_VIOLATION
+
+    @pytest.mark.parametrize(
+        "typeflag", [b"L", b"0", b"5"], ids=["meta", "regular", "directory"]
+    )
+    def test_negative_size_rejected(self, typeflag: bytes) -> None:
+        # Base-256 with the sign byte set: L declares -(256**11), the others
+        # -1. A negative meta size would read the rest of the stream. tarfile
+        # never rounds a directory's size, so only the header check sees it.
+        size_field = b"\xff" + b"\x00" * 11 if typeflag == b"L" else b"\xff" * 12
+        name = {b"L": b"././@LongLink", b"0": b"a.py", b"5": b"d/"}[typeflag]
+        archive = _gzip(
+            [
+                _header(name, 0, typeflag, size_field=size_field),
+                *_member(b"b.py", _PAYLOAD),
+                _END,
+            ]
+        )
+        _violation(lambda: _strict(archive), match="negative size")
+
+    def test_negative_size_from_pax_rejected(self) -> None:
+        # Python 3.13.2 moved the next header backwards here; 3.13.18 (CI and
+        # the production image) ends the listing silently -- this archive
+        # was accepted as empty there until _block refused the size.
+        archive = _pax_then_member([("size", "-5")], _PAYLOAD)
+        _violation(lambda: _strict(archive), match="negative size")
+
+
+_NEGATIVE = "-1000000000"
+_NEGATIVE_FORMS = {
+    # A directory's size is never rounded by tarfile: only the check after
+    # the member is built sees it.
+    "directory-behind-x": (b"x", [("size", _NEGATIVE)], b"5", "negative size"),
+    # A global size would be applied to every member after its offset is
+    # computed; the global keyword list refuses it first.
+    "global-g": (b"g", [("size", _NEGATIVE)], b"0", "global pax header"),
+    # A lone realsize reaches no sparse hook; the GNU.sparse.* check refuses.
+    "lone-sparse-realsize": (
+        b"x",
+        [("GNU.sparse.realsize", _NEGATIVE)],
+        b"5",
+        "sparse",
+    ),
+}
+
+
+@pytest.mark.parametrize("form", sorted(_NEGATIVE_FORMS))
+def test_negative_size_set_by_pax_rejected(form: str) -> None:
+    # On c36a930d the directory form lowered the declared total and so
+    # switched off the declared-size and ratio checks: accepted.
+    meta, records, typeflag, match = _NEGATIVE_FORMS[form]
+    body = b"".join(_pax_record(key, value) for key, value in records)
+    target = _header(b"d/" if typeflag == b"5" else b"b.py", 0, typeflag)
+    archive = _gzip(
+        [
+            _header(b"././@PaxHeader", len(body), meta),
+            _pad(body),
+            target,
+            *_member(b"a.py", _PAYLOAD),
+            _END,
+        ]
+    )
+    _violation(lambda: _strict(archive), match=match)
+
+
+# ── Runs of meta headers ──────────────────────────────────────────
+
+
+def _meta_run(count: int, *, member: bool = True) -> bytes:
+    """``count`` small ``x`` headers in a row, then ``a.py``."""
+    body = _pax_record("comment", "honest note")
+    run = [_header(b"././@PaxHeader", len(body), b"x"), _pad(body)] * count
+    return _gzip([*run, *(_member(b"a.py", _PAYLOAD) if member else []), _END])
+
+
+class TestMetaRun:
+    def test_run_over_ceiling_rejected(self) -> None:
+        archive = _meta_run(_META_RUN_CEILING + 1)
+        _violation(lambda: _strict(archive), match="in a row")
+
+    def test_run_at_ceiling_accepted(self) -> None:
+        # Real writers put at most two in a row (GNU K + L; git archive g + x).
+        archive = _meta_run(_META_RUN_CEILING)
+        assert [e.arcname for e in _strict(archive)] == ["a.py"]
+
+    def test_one_meta_header_per_member_accepted(self) -> None:
+        # The run ends with each member: bsdtar and GNU tar --format=posix put
+        # an x before every member with a non-ASCII name (28 009 of them in a
+        # real node_modules archive).
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz", format=tarfile.PAX_FORMAT) as tf:
+            for i in range(10):
+                info = tarfile.TarInfo(f"урок_{i}.py")
+                info.size = len(_PAYLOAD)
+                tf.addfile(info, io.BytesIO(_PAYLOAD))
+        archive = buf.getvalue()
+        assert _typeflags(archive).count(b"x") == 10  # premise
+        assert len(_strict(archive)) == 10
+
+    def test_long_empty_run_refused_not_recursion_error(self) -> None:
+        # tarfile follows a run by recursion: ~330 empty L headers (855 bytes)
+        # raised RecursionError on main, which nothing caught.
+        run = [_header(b"././@LongLink", 0, b"L")] * 400
+        archive = _gzip([*run, *_member(b"a.py", _PAYLOAD), _END])
+        assert len(archive) < 2048
+        _violation(lambda: _strict(archive), match="in a row")
+
+
+# ── Metadata budget ───────────────────────────────────────────────
+
+
+class TestMetaBudget:
+    def test_many_headers_over_budget_rejected(self) -> None:
+        # 80 000 empty members under a skipped folder: 38 MB of held member
+        # metadata, past the 32 MiB floor, in 41 MB of stream, inside the
+        # ceiling; tarfile would keep every one of them.
+        count = 80_000
+        archive = _gzip(
+            [*(_header(b"junk/f%05d.txt" % i, 0, b"0") for i in range(count)), _END]
+        )
+        ceiling = max(_RATIO * len(archive), _BUDGET + _META_FLOOR)
+        budget = max(_META_FLOOR, _META_FACTOR * len(archive))
+        assert budget < count * _held("junk/f00000.txt")  # premise
+        assert count * 512 < ceiling  # premise: only the budget is crossed
+        _violation(lambda: _strict(archive, skip_matcher=_junk), match="metadata")
+
+    def test_wide_names_count_at_their_held_size(self) -> None:
+        # Fourth review round: one character outside the BMP makes tarfile
+        # hold a name at four bytes a character. 40 names of 1 MiB ending in
+        # an emoji: counted by encoded bytes ~32 piled up (133 MB traced);
+        # counted as held, the 9th is refused at 36.8 MB traced -- hence 48 MiB.
+        emoji = chr(0x1F600).encode()
+        chunks: list[bytes] = []
+        for i in range(40):
+            body = b"%03d" % i + b"a" * (_META_CEILING - 64) + emoji + b".txt\0"
+            chunks += [
+                _header(b"././@LongLink", len(body), b"L"),
+                _pad(body),
+                *_member(b"x.txt", b"n\n"),
+            ]
+        archive = _gzip([*chunks, _END])
+        outcome: SecurityRejectedError | None = None
+        tracemalloc.start()
+        try:
+            try:
+                _strict(archive, budget=_AUTHORED_BUDGET)
+            except SecurityRejectedError as exc:
+                outcome = exc
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert outcome is not None
+        assert "metadata" in str(outcome)
+        assert peak < 48 * _MIB, f"peak {peak} bytes while refusing"
+
+    def test_member_counted_once_however_many_meta_headers_precede_it(
+        self,
+    ) -> None:
+        # tarfile builds a member inside the hook of the first meta header of
+        # its run, so every hook of the run sees it: 30 000 members behind an
+        # x and an L header hold ~17 MB, counted three times ~52 MB.
+        count = 30_000
+        mtime = _pax_record("mtime", "1700000000")
+        chunks: list[bytes] = []
+        for i in range(count):
+            name = b"junk/" + b"d" * 100 + b"/f%05d.txt\0" % i
+            chunks += [
+                _header(b"././@PaxHeader", len(mtime), b"x"),
+                _pad(mtime),
+                _header(b"././@LongLink", len(name), b"L"),
+                _pad(name),
+                _header(b"junk/short", 0, b"0"),
+            ]
+        archive = _gzip([*chunks, *_member(b"kept.py", _PAYLOAD), _END])
+        once = count * _held("junk/" + "d" * 100 + "/f00000.txt")
+        assert once < _META_FLOOR < 2 * once  # premise
+        entries = _strict(archive, skip_matcher=_junk, budget=_AUTHORED_BUDGET)
+        assert [e.arcname for e in entries] == ["kept.py"]
+
+    def test_numbers_past_64_bits_count_at_their_held_size(self) -> None:
+        # A PAX uid and gid of 4 299 digits are held as ints of ~1.8 KB each:
+        # 20 000 such members held 264 MB from a 600 KB upload on main.
+        body = _pax_record("uid", "7" * 4299) + _pax_record("gid", "7" * 4299)
+        count = 10_000
+        chunks: list[bytes] = []
+        for i in range(count):
+            chunks += [
+                _header(b"././@PaxHeader", len(body), b"x"),
+                _pad(body),
+                _header(b"junk/f%05d.txt" % i, 0, b"0"),
+            ]
+        archive = _gzip([*chunks, _END])
+        assert count * _held("junk/f00000.txt") < _META_FLOOR  # premise
+        _violation(
+            lambda: _strict(archive, skip_matcher=_junk, budget=_AUTHORED_BUDGET),
+            match="metadata",
+        )
+
+    def test_long_names_refused_before_they_pile_up(self) -> None:
+        # The mechanism: 200 members, each named by a 1 MiB GNU long name that
+        # compresses ~1000x. tarfile keeps every name until the listing ends.
+        # Under the authored budget the stream ceiling (232 MiB) would let all
+        # ~200 MiB of names pile up; the metadata budget stops them at its
+        # 32 MiB floor, 35.9 MB of traced peak measured -- hence 40 MiB.
+        name = (b"n/" + b"0123456789abcdef" * 64 * 1024)[: _META_CEILING - 9]
+        chunks: list[bytes] = []
+        for i in range(200):
+            body = b"%03d" % i + name + b".txt\0"
+            assert len(body) == _META_CEILING - 1
+            chunks += [
+                _header(b"././@LongLink", len(body), b"L"),
+                _pad(body),
+                *_member(b"x.txt", b"n\n"),
+            ]
+        archive = _gzip([*chunks, _END])
+        assert len(chunks) // 4 * _META_CEILING < _AUTHORED_BUDGET + _META_FLOOR
+        outcome: SecurityRejectedError | None = None
+        tracemalloc.start()
+        try:
+            try:
+                _strict(archive, budget=_AUTHORED_BUDGET)
+            except SecurityRejectedError as exc:
+                outcome = exc
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert outcome is not None
+        assert outcome.category is ErrorCategory.ARCHIVE_VIOLATION
+        assert "metadata" in str(outcome)
+        assert peak < 40 * _MIB, f"peak {peak} bytes while refusing"
+
+
+# ── Stream ceiling ────────────────────────────────────────────────
+
+
+class TestStreamCeiling:
+    def test_member_past_ceiling_rejected_before_inflating(self) -> None:
+        # One header declaring 1 GiB, then the gzip stream ends: reaching the
+        # next header would take inflation that is not there. The refusal must
+        # come from the ceiling, before tarfile seeks for it.
+        archive = _gzip([_header(b"junk/blob.bin", _GIB, b"0")])
+        assert _RATIO * len(archive) < _GIB
+        _violation(lambda: _strict(archive, skip_matcher=_junk), match="stream")
+
+    def test_skip_zone_bytes_count_toward_ceiling(self) -> None:
+        # Behaviour change (a): 48 MiB of zeros under a skipped folder was never
+        # read and so passed; it still inflates while tarfile seeks past it,
+        # and now counts toward the ceiling (42 MiB under the homework budget).
+        zeros = 48 * _MIB
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            for name, data in (
+                ("junk/zeros.bin", b"\0" * zeros),
+                ("kept.py", _PAYLOAD),
+            ):
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                tf.addfile(info, io.BytesIO(data))
+        archive = buf.getvalue()
+        assert max(_RATIO * len(archive), _BUDGET + _META_FLOOR) < zeros
+        _violation(lambda: _strict(archive, skip_matcher=_junk), match="stream")
+
+    def test_meta_body_past_ceiling_rejected_before_reading(self) -> None:
+        # 32.5 MiB of skipped zeros bring the stream close to the 33 MiB ceiling;
+        # the x header after them claims 1 MiB and the stream ends there. The
+        # refusal must come before tarfile tries to read that body.
+        zeros = _META_FLOOR + _MIB // 2
+        archive = _gzip(
+            [
+                _header(b"junk/zeros.bin", zeros, b"0"),
+                b"\0" * zeros,
+                _header(b"././@PaxHeader", _META_CEILING, b"x"),
+            ]
+        )
+        budget = _MIB
+        ceiling = max(_RATIO * len(archive), budget + _META_FLOOR)
+        assert 1024 + zeros < ceiling < 1024 + zeros + _META_CEILING  # premise
+        _violation(
+            lambda: _strict(archive, skip_matcher=_junk, budget=budget),
+            match="passes the stream ceiling",
+        )
+
+    @staticmethod
+    def _tiny_files(count: int, data: bytes) -> bytes:
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz", format=tarfile.PAX_FORMAT) as tf:
+            for i in range(count):
+                info = tarfile.TarInfo(f"proj/pkg{i:04d}/__init__.py")
+                info.size = len(data)
+                tf.addfile(info, io.BytesIO(data))
+        return buf.getvalue()
+
+    def test_many_tiny_files_accepted(self) -> None:
+        # Headers and padding compress past 100x: 300 files of 17 bytes make
+        # ~300 KB of stream from a ~2.4 KB upload. The floor keeps them.
+        archive = self._tiny_files(300, b"# package marker\n")
+        assert _RATIO * len(archive) < 300 * 1024  # premise: 100x alone refuses
+        assert len(_strict(archive)) == 300
+
+    def test_many_empty_files_accepted_in_classify_mode(self) -> None:
+        archive = self._tiny_files(900, b"")
+        assert _RATIO * len(archive) < 900 * 512  # premise: 100x alone refuses
+        assert len(_classified(archive)) == 900
+
+    @staticmethod
+    def _node_modules(
+        count: int,
+        size: int,
+        *,
+        long_paths: bool = False,
+        fmt: int = tarfile.GNU_FORMAT,
+    ) -> bytes:
+        # Small JS-like files of dictionary words: as compressible as source
+        # text, so their headers outweigh the upload (third review round of #790).
+        # Long paths pass 100 characters (106-112), as deep node_modules paths do.
+        folder = (
+            "proj/node_modules/@babel/plugin-transform-async-generator-functions/"
+            "lib/helpers/internal/"
+            if long_paths
+            else "proj/node_modules/"
+        )
+        rng = random.Random(31)  # noqa: S311
+        vocabulary = [
+            "".join(rng.choices("abcdefghijklmnopqrstuvwxyz", k=rng.randint(3, 9)))
+            for _ in range(2000)
+        ]
+        corpus = " ".join(rng.choices(vocabulary, k=count * size // 5)).encode()
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz", format=fmt) as tf:
+            for name, data in [("proj/main.py", _PAYLOAD)] + [
+                (
+                    f"{folder}pkg{i // 50}/module_{i}.js",
+                    corpus[i * size : (i + 1) * size],
+                )
+                for i in range(count)
+            ]:
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                tf.addfile(info, io.BytesIO(data))
+        return buf.getvalue()
+
+    @pytest.mark.parametrize(("count", "size"), [(12_000, 200), (30_000, 300)])
+    def test_many_small_files_in_skip_zone_accepted(
+        self, count: int, size: int
+    ) -> None:
+        # main accepts these; under a 4 MiB floor the metadata budget
+        # refused them. The 32 MiB floor keeps them, whatever the ratio.
+        archive = self._node_modules(count, size)
+        headers = (count + 1) * 512
+        assert max(4 * _MIB, _META_FACTOR * len(archive)) < headers  # premise
+        assert headers < _META_FLOOR
+        entries = _classified(
+            archive,
+            skip_matcher=lambda a: (
+                "proj/node_modules/" if a.startswith("proj/node_modules/") else None
+            ),
+            budget=_AUTHORED_BUDGET,
+        )
+        assert len(entries) == count + 1
+        assert "proj/main.py" in {e.arcname for e in entries}
+
+    @pytest.mark.parametrize(
+        "fmt", [tarfile.GNU_FORMAT, tarfile.PAX_FORMAT], ids=["gnu", "pax"]
+    )
+    def test_long_paths_in_skip_zone_accepted(self, fmt: int) -> None:
+        # Fourth review round: a path past 100 characters gives each member an
+        # L or x header -- 1 536 bytes a member while raw header blocks were
+        # counted, so main accepted this and the branch refused it.
+        count = 30_000
+        archive = self._node_modules(count, 300, long_paths=True, fmt=fmt)
+        budget = max(_META_FLOOR, _META_FACTOR * len(archive))
+        assert budget < count * 3 * 512  # premise: raw blocks refused it
+        entries = _classified(
+            archive,
+            skip_matcher=lambda a: (
+                "proj/node_modules/" if a.startswith("proj/node_modules/") else None
+            ),
+            budget=_AUTHORED_BUDGET,
+        )
+        assert len(entries) == count + 1
+
+    def test_ordinary_skip_zone_still_skipped(self) -> None:
+        # Skip-zone content of an ordinary ratio is untouched by the ceiling:
+        # still never read, still exempt from the unzip budget.
+        # Deterministic incompressible bytes; not a secret.
+        noise = random.Random(14).randbytes(256 * 1024)  # noqa: S311
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            for name, data in (("junk/cache.bin", noise), ("kept.py", _PAYLOAD)):
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                tf.addfile(info, io.BytesIO(data))
+        entries = _strict(buf.getvalue(), skip_matcher=_junk)
+        assert [e.arcname for e in entries] == ["kept.py"]
+
+    def test_size_in_a_header_that_occupies_no_stream_still_hits_declared_ratio(
+        self,
+    ) -> None:
+        # The ceiling follows the stream; a directory header may claim a size
+        # it never occupies, and the post-listing declared-ratio check is what
+        # still answers for that.
+        archive = _gzip([_header(b"d/", _MIB, b"5"), *_member(b"a.py", _PAYLOAD), _END])
+        _violation(lambda: _strict(archive), match="compression ratio")
+
+
+class TestMeasuresBehindTheCeiling:
+    """The post-listing measures still answer for incompressible content.
+
+    Compressible fixtures may meet the stream ceiling first, so each measure
+    is pinned here with bytes that do not compress (the ratio measure by the
+    directory case above).
+    """
+
+    @staticmethod
+    def _archive(sizes: list[int]) -> bytes:
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            for i, size in enumerate(sizes):
+                data = random.Random(i).randbytes(size)  # noqa: S311
+                info = tarfile.TarInfo(f"part{i}.txt")
+                info.size = size
+                tf.addfile(info, io.BytesIO(data))
+        return buf.getvalue()
+
+    def test_declared_total(self) -> None:
+        archive = self._archive([400 * 1024] * 3)  # each under the 512 KiB cap
+        _violation(lambda: _strict(archive, budget=_MIB), match="declared total")
+
+    def test_per_entry_cap(self) -> None:
+        archive = self._archive([700 * 1024])
+        _violation(lambda: _strict(archive, budget=_MIB), match="per-entry cap")
+
+
+# ── Per-member PAX dicts ──────────────────────────────────────────
+
+
+def test_member_pax_headers_are_dropped() -> None:
+    # tarfile would keep each member's parsed PAX records until the listing
+    # ends; the bounded reader drops them once the member is built.
+    from course_supporter.security import archive
+
+    honest = _tarfile_archive(tarfile.PAX_FORMAT)
+    assert b"x" in _typeflags(honest)  # premise: PAX records are there
+    with archive._open_tar_gz_bounded(honest, max_unzipped_size=_BUDGET) as tf:
+        members = tf.getmembers()
+    assert [m.name for m in members] == _LONG_NAMES  # premise: records applied
+    assert all(m.pax_headers == {} for m in members)
+
+
+def _members_with_full_pax_headers(count: int, *, pad: int) -> bytes:
+    """``count`` small files, each behind an ``x`` header just under 1 MiB.
+
+    Each header holds ~80 000 distinct empty keywords -- the most dict entries
+    a header within the ceiling can carry. ``pad`` incompressible bytes under
+    ``pad/`` raise the upload so the metadata stays inside its budget.
+    """
+    n_records = (_META_CEILING - 512) // 13
+    records = b"".join(b"13 k%07d=\n" % i for i in range(n_records))
+    noise = random.Random(7).randbytes(pad)  # noqa: S311 -- deterministic filler
+    chunks: list[bytes] = [*_member(b"pad/noise.bin", noise)]
+    for i in range(count):
+        chunks += [
+            _header(b"././@PaxHeader", len(records), b"x"),
+            _pad(records),
+            *_member(b"f%02d.txt" % i, b"note\n"),
+        ]
+    return _gzip([*chunks, _END])
+
+
+_EXTRACT_PEAK = r"""
+import json, resource, sys
+def rss():
+    r = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return r if sys.platform == "darwin" else r * 1024  # Linux reports KiB
+from course_supporter.security.archive import extract_archive_safely
+data = open(sys.argv[1], "rb").read()
+before = rss()
+entries = extract_archive_safely(
+    data, archive_kind="tar.gz", max_unzipped_size=10 * 2**20,
+    max_nesting_depth=3, allowed_extensions=frozenset({"txt"}),
+    skip_matcher=lambda a: "pad/" if a.startswith("pad/") else None,
+)
+n = len(list(entries))
+print(json.dumps({"entries": n, "growth": rss() - before}))
+"""
+
+
+@pytest.mark.slow
+def test_member_pax_dicts_peak_rss(tmp_path: Path) -> None:
+    # Peak RSS of the call in a child interpreter (tracemalloc would take
+    # ~20 s over 1.6 M allocations). Measured on macOS, three runs each:
+    # 172 MB with the records kept, 33-38 MB with them dropped. 80 MiB sits
+    # ~2.2x above the second and ~2x below the first.
+    path = tmp_path / "pax.tar.gz"
+    path.write_bytes(_members_with_full_pax_headers(20, pad=12 * _MIB))
+    proc = subprocess.run(  # noqa: S603 -- fixed argv: this interpreter + own script
+        [sys.executable, "-c", _EXTRACT_PEAK, str(path)],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=300,
+    )
+    m = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert m["entries"] == 20  # premise: all 20 members were listed and read
+    assert m["growth"] < 80 * _MIB, f"peak growth {m['growth']} bytes"
+
+
+# ── Global PAX keywords ───────────────────────────────────────────
+
+
+def _global_keywords(count: int) -> bytes:
+    records = [(f"k{i:02d}", "v") for i in range(count)]
+    return _pax_then_member(records, _PAYLOAD, typeflag=b"g")
+
+
+class TestGlobalPaxKeywords:
+    def test_over_ceiling_rejected(self) -> None:
+        archive = _global_keywords(_GLOBAL_KEYWORDS_CEILING + 1)
+        _violation(lambda: _strict(archive), match="global pax keywords")
+
+    def test_global_body_over_limit_refused_before_reading(self) -> None:
+        # Fourth review round: tarfile parses the global mtime, uid and gid
+        # again for every member (three ~1 MiB values over 10 000 members:
+        # ~50 s of CPU from 75 KB). The body is refused by its declared size:
+        # the stream ends right after the header, so reading it would fail.
+        archive = _gzip([_header(b"././@PaxHeader", _GLOBAL_BODY_CEILING + 1, b"g")])
+        _violation(lambda: _strict(archive), match="global pax header body")
+
+    def test_global_body_at_limit_accepted(self) -> None:
+        value = "c" * (_GLOBAL_BODY_CEILING - len("512 comment=\n"))
+        assert len(_pax_record("comment", value)) == _GLOBAL_BODY_CEILING
+        archive = _pax_then_member([("comment", value)], _PAYLOAD, typeflag=b"g")
+        assert [e.arcname for e in _strict(archive)] == ["a.py"]
+
+    def test_listed_keywords_accepted(self) -> None:
+        records = list(_GLOBAL_KEYWORDS_ALLOWED.items())
+        archive = _pax_then_member(records, _PAYLOAD, typeflag=b"g")
+        assert [e.arcname for e in _strict(archive)] == ["a.py"]
+
+    @pytest.mark.parametrize(
+        ("key", "value"),
+        [
+            ("path", "other.py"),
+            ("linkpath", "target.py"),
+            ("size", "12"),
+            ("uname", "student"),
+            ("gname", "class"),
+            ("GNU.sparse.realsize", "12"),
+            ("SCHILY.xattr.user.note", "x"),
+        ],
+    )
+    def test_unlisted_keyword_rejected(self, key: str, value: str) -> None:
+        archive = _pax_then_member([(key, value)], _PAYLOAD, typeflag=b"g")
+        _violation(lambda: _strict(archive), match="global pax header")
+
+    def test_global_path_refused_before_it_is_copied(self) -> None:
+        # The mechanism: tarfile copies a global path ending in "/" anew into
+        # every member -- 2 719 bytes held 301 MiB across 300 members. The
+        # refusal must come before the first copy.
+        record = _pax_record("path", "a" * (_META_CEILING - 64) + "/")
+        archive = _gzip(
+            [
+                _header(b"././@PaxHeader", len(record), b"g"),
+                _pad(record),
+                *(_header(b"e%03d.txt" % i, 0, b"0") for i in range(300)),
+                _END,
+            ]
+        )
+        assert len(archive) < 4096  # premise: the small upload of the finding
+        outcome: SecurityRejectedError | None = None
+        tracemalloc.start()
+        try:
+            try:
+                _strict(archive)
+            except SecurityRejectedError as exc:
+                outcome = exc
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert outcome is not None
+        assert "global pax header" in str(outcome)
+        assert peak < 8 * _MIB, f"peak {peak} bytes while refusing"
+
+    @pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+    def test_git_archive_output_accepted(self, tmp_path: Path) -> None:
+        # git archive writes one global header (the commit id), and a PAX
+        # extended header for a path the ustar name/prefix split cannot hold.
+        repo = tmp_path / "repo"
+        (repo / "src").mkdir(parents=True)
+        (repo / "src" / _LONG_FILE).write_bytes(_PAYLOAD)
+        (repo / "README.md").write_bytes(b"# Homework\n")
+        env = {
+            **os.environ,
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+        }
+
+        def git(*args: str) -> bytes:
+            return subprocess.run(  # noqa: S603 -- fixed argv, own temp repo
+                ["git", "-C", str(repo), *args],  # noqa: S607 -- git from PATH by design
+                check=True,
+                capture_output=True,
+                env=env,
+            ).stdout
+
+        git("init", "-q")
+        git("add", ".")
+        git(
+            "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "hw"
+        )
+        archive = git("archive", "--format=tar.gz", "HEAD")
+
+        flags = _typeflags(archive)
+        assert b"g" in flags  # premise: the global header is really there
+        assert b"x" in flags  # premise: so is a PAX extended header
+        names = {e.arcname for e in _strict(archive)}
+        assert names == {
+            "README.md",
+            f"src/{_LONG_FILE}",
+        }
+
+
+# ── Sparse members ────────────────────────────────────────────────
+
+
+_SPARSE_PAX = {
+    "0.0": [
+        ("GNU.sparse.size", "12"),
+        ("GNU.sparse.numblocks", "1"),
+        ("GNU.sparse.offset", "0"),
+        ("GNU.sparse.numbytes", "12"),
+        ("GNU.sparse.name", "a.py"),
+    ],
+    "0.1": [
+        ("GNU.sparse.size", "12"),
+        ("GNU.sparse.numblocks", "1"),
+        ("GNU.sparse.map", "0,12"),
+        ("GNU.sparse.name", "a.py"),
+    ],
+    "1.0": [
+        ("GNU.sparse.major", "1"),
+        ("GNU.sparse.minor", "0"),
+        ("GNU.sparse.name", "a.py"),
+        ("GNU.sparse.realsize", "12"),
+    ],
+}
+
+
+class TestSparseRejected:
+    @pytest.mark.parametrize("version", sorted(_SPARSE_PAX))
+    def test_pax_sparse_rejected(self, version: str) -> None:
+        # Behaviour change (b): these were accepted as regular files.
+        data = _pad(b"1\n0\n12\n") + _PAYLOAD if version == "1.0" else _PAYLOAD
+        archive = _pax_then_member(
+            _SPARSE_PAX[version], data, member_name=b"GNUSparseFile.0/a.py"
+        )
+        _violation(lambda: _strict(archive), match="sparse")
+
+    def test_endless_sparse_map_rejected_before_reading_it(self) -> None:
+        # A 1.0 map claiming a billion entries: the unbounded reader collects
+        # numbers until the stream ends, then fails with a bare ValueError.
+        # Varied numbers, so the stream ceiling is not what refuses it.
+        rng = random.Random(3)  # noqa: S311 -- deterministic filler
+        numbers = b"".join(b"%d\n" % rng.randrange(10**6) for _ in range(32 * 1024))
+        data = b"1000000000\n" + numbers
+        archive = _pax_then_member(
+            _SPARSE_PAX["1.0"], data, member_name=b"GNUSparseFile.0/a.py"
+        )
+        _violation(lambda: _strict(archive), match="sparse")
+
+    @pytest.mark.parametrize(
+        ("key", "value"),
+        [
+            ("GNU.sparse.realsize", "300000"),
+            ("GNU.sparse.name", "b.py"),
+            ("GNU.sparse.major", "2"),
+        ],
+    )
+    def test_lone_sparse_record_rejected(self, key: str, value: str) -> None:
+        # None of these reaches a _proc_gnusparse_* hook; realsize alone would
+        # make the member read past its own data.
+        archive = _pax_then_member([(key, value)], b"x")
+        _violation(lambda: _strict(archive), match="sparse")
+
+    def test_old_gnu_sparse_type_rejected(self) -> None:
+        archive = _gzip([_header(b"b.py", 0, b"S"), _END])
+        _violation(lambda: _strict(archive), match="sparse")
+
+
+# ── Honest archives with long names ───────────────────────────────
+
+
+_LONG_NAMES = [
+    "proj/" + "/".join(["segment_" + "x" * 90] * 10) + "/module.py",
+    "proj/" + "/".join(["d" * 250] * 14) + "/m.py",  # ~3.5 KiB, depth 15
+    "proj/завдання_" + "дуже_довга_назва_" * 8 + ".py",
+]
+
+
+def _tarfile_archive(fmt: int) -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz", format=fmt) as tf:
+        for name in _LONG_NAMES:
+            info = tarfile.TarInfo(name)
+            info.size = len(_PAYLOAD)
+            tf.addfile(info, io.BytesIO(_PAYLOAD))
+    return buf.getvalue()
+
+
+class TestHonestLongNamesAccepted:
+    @pytest.mark.parametrize(
+        ("fmt", "meta"),
+        [(tarfile.GNU_FORMAT, b"L"), (tarfile.PAX_FORMAT, b"x")],
+        ids=["gnu", "pax"],
+    )
+    def test_tarfile_writer(self, fmt: int, meta: bytes) -> None:
+        archive = _tarfile_archive(fmt)
+        assert meta in _typeflags(archive)  # premise: long names used meta headers
+        entries = _strict(archive)
+        assert [e.arcname for e in entries] == _LONG_NAMES
+        assert all(e.content == _PAYLOAD for e in entries)
+
+    @pytest.mark.skipif(shutil.which("tar") is None, reason="needs tar")
+    def test_system_tar(self, tmp_path: Path) -> None:
+        # GNU tar (Linux, CI) writes L headers, bsdtar (macOS) PAX x headers.
+        root = tmp_path / "proj"
+        (root / "lesson").mkdir(parents=True)
+        (root / "lesson" / _LONG_FILE).write_bytes(_PAYLOAD)
+        (root / "завдання_з_довгою_назвою_для_перевірки.md").write_bytes(b"# Note\n")
+        out = tmp_path / "hw.tar.gz"
+        # COPYFILE_DISABLE: no AppleDouble ._ sidecars from macOS bsdtar.
+        env = {**os.environ, "COPYFILE_DISABLE": "1"}
+        subprocess.run(  # noqa: S603 -- fixed argv into own temp dir
+            ["tar", "-czf", str(out), "-C", str(tmp_path), "proj"],  # noqa: S607
+            check=True,
+            env=env,
+        )
+        archive = out.read_bytes()
+        flags = _typeflags(archive)
+        assert b"L" in flags or b"x" in flags  # premise: a long-name header
+        names = {e.arcname for e in _strict(archive)}
+        assert names == {
+            f"proj/lesson/{_LONG_FILE}",
+            "proj/завдання_з_довгою_назвою_для_перевірки.md",
+        }
+
+
+# ── Guard on tarfile's private hooks ──────────────────────────────
+
+
+_HOOKS = [
+    "_proc_member",
+    "_block",
+    "_proc_gnusparse_00",
+    "_proc_gnusparse_01",
+    "_proc_gnusparse_10",
+]
+
+
+class TestHookGuard:
+    def test_this_python_has_the_hooks(self) -> None:
+        from course_supporter.security import archive
+
+        archive._require_tarinfo_hooks(tarfile.TarInfo)
+
+    @pytest.mark.parametrize("hook", _HOOKS)
+    def test_missing_hook_fails_loudly(self, hook: str) -> None:
+        from course_supporter.security import archive
+
+        class Stripped(tarfile.TarInfo):
+            pass
+
+        setattr(Stripped, hook, None)
+        with pytest.raises(RuntimeError, match=hook):
+            archive._require_tarinfo_hooks(Stripped)
+
+
+# ── Classify mode keeps its verdicts on honest input ──────────────
+
+
+def test_classify_mode_unchanged_on_long_names() -> None:
+    entries = _classified(_tarfile_archive(tarfile.GNU_FORMAT))
+    assert [(e.arcname, e.verdict) for e in entries] == [
+        (name, EntryVerdict.INCLUDED) for name in _LONG_NAMES
+    ]
+
+
+# ── Slow: peak memory and CPU in a child interpreter ──────────────
+
+_MEASURE = r"""
+import json, resource, sys
+def usage():
+    r = resource.getrusage(resource.RUSAGE_SELF)
+    rss = r.ru_maxrss if sys.platform == "darwin" else r.ru_maxrss * 1024
+    return rss, r.ru_utime + r.ru_stime
+data = open(sys.argv[1], "rb").read()
+from course_supporter.security.exceptions import SecurityRejectedError
+from course_supporter.security.stage1 import run_stage1
+rss0, cpu0 = usage()
+try:
+    run_stage1(filename="work.tar.gz", content=data, context="homework")
+    outcome = {"accepted": True}
+except SecurityRejectedError as exc:
+    outcome = {"accepted": False, "category": exc.category.value, "msg": str(exc)}
+rss1, cpu1 = usage()
+m = {"size": len(data), "growth": rss1 - rss0, "cpu": cpu1 - cpu0}
+print(json.dumps({**m, **outcome}))
+"""
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("typeflag", [b"L", b"x"], ids=["gnu-long-name", "pax"])
+def test_reproduction_archive_refused_with_flat_memory(
+    typeflag: bytes, tmp_path: Path
+) -> None:
+    # The reproduction shape: a 300 MiB header body, about 300 KB on the wire.
+    # Before the bound: +1.46-2.23 GB (GNU, ~70 s CPU) and +0.56-0.72 GB (PAX).
+    path = tmp_path / "work.tar.gz"
+    path.write_bytes(_meta_then_member(typeflag, 300 * _MIB))
+    proc = subprocess.run(  # noqa: S603 -- fixed argv: this interpreter + own script
+        [sys.executable, "-c", _MEASURE, str(path)],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=600,
+    )
+    m = json.loads(proc.stdout.strip().splitlines()[-1])
+    print(f"\n{typeflag.decode()}: {json.dumps(m)}")
+    assert 100_000 < m["size"] < 1_000_000  # premise: the small upload of the finding
+    assert m["category"] == ErrorCategory.ARCHIVE_VIOLATION.value
+    assert m["growth"] < 32 * _MIB
+    assert m["cpu"] < 5.0

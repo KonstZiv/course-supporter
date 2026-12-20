@@ -591,6 +591,11 @@ class CourseNodeRepository:
     ) -> CourseNode:
         """Move a node to a new parent with cycle detection.
 
+        Note: This method does not enforce course boundaries — the single
+        caller, the ``move_node`` route, is responsible for ensuring the
+        node stays within its course, because ``move`` does not rewrite
+        ``course_root_id`` on documents, extracts, and segments.
+
         Args:
             node_id: UUID of the node to move.
             new_parent_id: New parent (None to make root).

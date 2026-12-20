@@ -412,18 +412,27 @@ class TestMoveNode:
     """POST /api/v1/nodes/{nid}/move"""
 
     async def test_move_to_new_parent(self, client: AsyncClient) -> None:
-        """Node moved to a new parent."""
-        node = _mock_node(title="Movable")
-        target = _mock_node(title="Target")
+        """Node moved to a new parent within the same course."""
+        root = _mock_node(title="Course")
+        node = _mock_node(title="Movable", parent_id=root.id)
+        target = _mock_node(title="Target", parent_id=root.id)
         moved = _mock_node(parent_id=target.id)
 
         def fake_get(nid: uuid.UUID) -> MagicMock | None:
             lookup = {node.id: node, target.id: target}
             return lookup.get(nid)
 
+        def fake_get_root(
+            nid: uuid.UUID, *, tenant_id: uuid.UUID | None = None
+        ) -> MagicMock | None:
+            return {node.id: root, target.id: root}.get(nid)
+
         with (
             patch.object(CourseNodeRepository, "get_by_id", side_effect=fake_get),
-            patch.object(CourseNodeRepository, "move", return_value=moved),
+            patch.object(
+                CourseNodeRepository, "get_root_for", side_effect=fake_get_root
+            ),
+            patch.object(CourseNodeRepository, "move", return_value=moved) as mock_move,
         ):
             resp = await client.post(
                 f"/api/v1/nodes/{node.id}/move",
@@ -431,32 +440,60 @@ class TestMoveNode:
             )
         assert resp.status_code == 200
         assert resp.json()["parent_id"] == str(target.id)
+        mock_move.assert_awaited_once_with(node.id, target.id)
 
     async def test_move_to_root(self, client: AsyncClient) -> None:
-        """Node moved to root (parent_id=null)."""
+        """Moving a node to root (parent_id=null) is rejected with 422."""
         node = _mock_node(parent_id=uuid.uuid4())
-        moved = _mock_node(parent_id=None)
         with (
             patch.object(CourseNodeRepository, "get_by_id", return_value=node),
-            patch.object(CourseNodeRepository, "move", return_value=moved),
+            patch.object(CourseNodeRepository, "move") as mock_move,
         ):
             resp = await client.post(
                 f"/api/v1/nodes/{node.id}/move", json={"parent_id": None}
             )
-        assert resp.status_code == 200
-        assert resp.json()["parent_id"] is None
+        assert resp.status_code == 422
+        mock_move.assert_not_called()
+
+    async def test_move_root_node_returns_422(self, client: AsyncClient) -> None:
+        """Moving a course root node under another node returns 422."""
+        root = _mock_node(title="Course", parent_id=None)
+        target = _mock_node(title="Target", parent_id=uuid.uuid4())
+
+        def fake_get(nid: uuid.UUID) -> MagicMock | None:
+            return {root.id: root, target.id: target}.get(nid)
+
+        with (
+            patch.object(CourseNodeRepository, "get_by_id", side_effect=fake_get),
+            patch.object(CourseNodeRepository, "move") as mock_move,
+        ):
+            resp = await client.post(
+                f"/api/v1/nodes/{root.id}/move",
+                json={"parent_id": str(target.id)},
+            )
+        assert resp.status_code == 422
+        mock_move.assert_not_called()
 
     async def test_cycle_returns_422(self, client: AsyncClient) -> None:
         """Cycle detection error returns 422."""
-        node = _mock_node()
-        target = _mock_node()
+        root = _mock_node(title="Course")
+        node = _mock_node(parent_id=root.id)
+        target = _mock_node(parent_id=root.id)
 
         def fake_get(nid: uuid.UUID) -> MagicMock | None:
             lookup = {node.id: node, target.id: target}
             return lookup.get(nid)
 
+        def fake_get_root(
+            nid: uuid.UUID, *, tenant_id: uuid.UUID | None = None
+        ) -> MagicMock | None:
+            return {node.id: root, target.id: root}.get(nid)
+
         with (
             patch.object(CourseNodeRepository, "get_by_id", side_effect=fake_get),
+            patch.object(
+                CourseNodeRepository, "get_root_for", side_effect=fake_get_root
+            ),
             patch.object(
                 CourseNodeRepository,
                 "move",
@@ -485,6 +522,38 @@ class TestMoveNode:
                 json={"parent_id": str(target.id)},
             )
         assert resp.status_code == 404
+
+    async def test_move_to_different_course_returns_422(
+        self, client: AsyncClient
+    ) -> None:
+        """Moving a node under a parent in a different course returns 422."""
+        root_a = _mock_node(title="Course A")
+        root_b = _mock_node(title="Course B")
+        node = _mock_node(title="Movable", parent_id=root_a.id)
+        target = _mock_node(title="Target", parent_id=root_b.id)
+        moved = _mock_node(parent_id=target.id)
+
+        def fake_get(nid: uuid.UUID) -> MagicMock | None:
+            return {node.id: node, target.id: target}.get(nid)
+
+        def fake_get_root(
+            nid: uuid.UUID, *, tenant_id: uuid.UUID | None = None
+        ) -> MagicMock | None:
+            return {node.id: root_a, target.id: root_b}.get(nid)
+
+        with (
+            patch.object(CourseNodeRepository, "get_by_id", side_effect=fake_get),
+            patch.object(
+                CourseNodeRepository, "get_root_for", side_effect=fake_get_root
+            ),
+            patch.object(CourseNodeRepository, "move", return_value=moved) as mock_move,
+        ):
+            resp = await client.post(
+                f"/api/v1/nodes/{node.id}/move",
+                json={"parent_id": str(target.id)},
+            )
+        assert resp.status_code == 422
+        mock_move.assert_not_called()
 
 
 class TestReorderNode:

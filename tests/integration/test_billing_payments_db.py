@@ -469,7 +469,9 @@ class TestRefusedAndFailed:
         event = await _event(session_factory, world.event("nobody"))
         assert event is not None
         assert (event.state, event.account_id) == ("failed", nobody)
-        assert event.error is not None and f"account {nobody} not found" in event.error
+        assert event.error is not None
+        assert f"account {str(nobody)[:8]}… not found" in event.error
+        assert str(nobody) not in event.error  # 8 characters, not the whole id
         async with session_factory() as session:
             assert (
                 await session.scalar(
@@ -541,7 +543,7 @@ class TestRefusedAndFailed:
         assert retried.received_at == event.received_at
         assert retried.processed_at > event.processed_at
 
-    async def test_an_unknown_package_fails_with_500(
+    async def test_an_unknown_package_fails_for_a_person_answered_200(
         self, session_factory: async_sessionmaker[AsyncSession], world: World
     ) -> None:
         async with _client() as client:
@@ -560,10 +562,14 @@ class TestRefusedAndFailed:
                 event_id=world.event("unknown-package"),
             )
             response = await _send(client, signed)
-        assert response.status_code == 500
+        assert response.status_code == 200  # Б-2: the provider need not repeat it
         event = await _event(session_factory, world.event("unknown-package"))
         assert event is not None and event.state == "failed"
-        assert event.error == "BillingNotFoundError: package 'x' is not in the catalog"
+        assert event.error == (
+            "the package the purchase names is not in the catalog: "
+            "nothing credited, for a person to settle"
+        )
+        assert event.package_id == "x"  # in its column, not in the reason
 
 
 # ── Refunds, chargeback, other events ──────────────────────────────────

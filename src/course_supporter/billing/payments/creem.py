@@ -40,13 +40,19 @@ Events:
 =====================  ===================  ==================================
 Creem ``eventType``    normalized event     from ``object``
 =====================  ===================  ==================================
-``checkout.completed`` PurchaseCompleted    ``metadata`` (account, package),
+``checkout.completed`` PurchaseCompleted    ``metadata`` (account, package,
+                                            checkout_ref), ``product.id``
+                                            (or ``order.product``: the
+                                            product paid for),
                                             ``order.amount_paid`` (tax
                                             included), ``order.currency``,
                                             ``order.id``,
                                             ``order.tax_amount`` (below);
-                                            only an order ``paid`` (else
-                                            Unknown)
+                                            only an order ``paid`` (any
+                                            other status, or none, in any
+                                            shape: Unknown); a paid one
+                                            it cannot read (below):
+                                            PurchaseUnreadable
 ``refund.created``     RefundApproved       ``id`` (``ref_…``: the adjustment),
                                             ``refund_amount``,
                                             ``refund_currency``, the order's
@@ -57,6 +63,28 @@ Creem ``eventType``    normalized event     from ``object``
                                             ``checkout.metadata`` (account)
 anything else          Unknown              —
 =====================  ===================  ==================================
+
+A purchase it cannot read (Б-2, operator 2026-12-18): a signed
+``checkout.completed`` of an order ``paid`` without ``metadata.package_id``,
+without ``order.amount_paid``, of ``units`` other than 1, whose two products
+(``product.id``, ``order.product``) differ, or of another shape, is
+:class:`~.port.PurchaseUnreadable` — recorded FAILED for a person to settle and
+answered 2xx — never :class:`~.port.InvalidWebhookError`, which is for a body
+that is not Creem's (no signature, a wrong one, not an event). Whether the
+order is ``paid`` is read from the raw ``object.order.status`` before the body
+is checked against the model, so a ``checkout.completed`` of another shape
+whose order is not ``paid`` (or names no status) is :class:`~.port.Unknown`,
+not a purchase for a person to settle. The product of the event is
+``product`` — the checkout's: the product's id or the product object with its
+``id`` — or, without it, ``order.product``, the order's id
+(CheckoutEntity and OrderEntity,
+https://docs.creem.io/api-reference/endpoint/get-checkout, read 2026-12-19).
+Both are optional; without either, the purchase fails for a person.
+Neither ``metadata`` nor the product proves what was bought on its own:
+Creem's public link of a product takes ``?metadata[key]=value``
+(https://docs.creem.io/features/checkout/checkout-link), so the payer can
+write the metadata; ``webhooks.py`` credits only when the platform's checkout
+and the catalog's product agree with it.
 
 The figures of a purchase (Б-3, read 2026-11-27):
 
@@ -129,6 +157,7 @@ from course_supporter.billing.payments.port import (
     PaymentProviderError,
     ProviderEvent,
     PurchaseCompleted,
+    PurchaseUnreadable,
     RefundApproved,
     RefundRequest,
     RefundUnavailableError,
@@ -175,9 +204,10 @@ class _Envelope(BaseModel):
 
 class _Order(BaseModel):
     id: str
+    product: str | None = None
+    """The product's id (``prod_…``)."""
     amount_paid: int | None = None
     currency: str
-    status: str | None = None
     tax_amount: int | None = None
     fx_currency: str | None = None
 
@@ -198,9 +228,15 @@ class _CheckoutRef(BaseModel):
     metadata: dict[str, Any] | None = None
 
 
+class _ProductRef(BaseModel):
+    id: str
+
+
 class _CheckoutCompleted(BaseModel):
     id: str
     order: _Order
+    product: _ProductRef | str | None = None
+    """The product paid for: an object with its ``id``, or the id alone."""
     units: int | None = None
     metadata: dict[str, Any] | None = None
 
@@ -253,6 +289,44 @@ def _order_id(
 def _metadata(value: Mapping[str, Any] | None, key: str) -> str | None:
     found = (value or {}).get(key)
     return found if isinstance(found, str) and found else None
+
+
+def _product_id(product: _ProductRef | str | None) -> str | None:
+    if isinstance(product, _ProductRef):
+        return product.id
+    return product or None
+
+
+def _unreadable(
+    data: Mapping[str, Any], common: dict[str, Any], reason: str
+) -> PurchaseUnreadable:
+    """A ``checkout.completed`` that is not a purchase billing can credit,
+    with what of it could be read (module docstring, Б-2)."""
+    raw_metadata = data.get("metadata")
+    metadata = raw_metadata if isinstance(raw_metadata, Mapping) else None
+    raw_order = data.get("order")
+    order: Mapping[str, Any] = raw_order if isinstance(raw_order, Mapping) else {}
+    amount, currency = PurchaseUnreadable.readable_money(
+        order.get("amount_paid"), order.get("currency")
+    )
+    return PurchaseUnreadable(
+        **common,
+        reason=reason,
+        account_id=_uuid(_metadata(metadata, "account_id")),
+        package_id=PurchaseUnreadable.readable_id(_metadata(metadata, "package_id")),
+        amount_minor=amount,
+        currency=currency,
+        transaction_id=PurchaseUnreadable.readable_id(order.get("id")),
+    )
+
+
+def _order_status(data: Mapping[str, Any]) -> str | None:
+    """The status ``object.order`` names, read from the raw body without the
+    model: None when there is no order, it is no mapping, or its status is no
+    text."""
+    order = data.get("order")
+    status = order.get("status") if isinstance(order, Mapping) else None
+    return status if isinstance(status, str) else None
 
 
 def _uuid(value: str | None) -> uuid.UUID | None:
@@ -479,29 +553,57 @@ class CreemProvider:
 
     @staticmethod
     def _purchase(data: dict[str, Any], common: dict[str, Any]) -> ProviderEvent:
-        paid = _CheckoutCompleted.model_validate(data)
-        if paid.order.status != _PAID:
+        """``checkout.completed``: a purchase, or one it cannot read as such
+        (module docstring, Б-2) — never a refusal, the event being signed. An
+        order that is not ``paid`` is Unknown, whatever the shape of the body."""
+        # Before the model: only a paid order is a purchase a person has to
+        # settle when it cannot be read; a body of another shape that was
+        # never paid is just another event.
+        if _order_status(data) != _PAID:
             return Unknown(**common)
+        try:
+            paid = _CheckoutCompleted.model_validate(data)
+        except ValidationError:
+            # Not the error's text: it may quote the payer's data.
+            return _unreadable(data, common, "a checkout.completed of another shape")
         if paid.units not in (None, 1):
-            msg = f"a checkout of {paid.units} units: one package is one unit"
-            raise InvalidWebhookError(msg)
+            return _unreadable(
+                data,
+                common,
+                f"a checkout of {paid.units} units: one package is one unit",
+            )
         package_id = _metadata(paid.metadata, "package_id")
         if package_id is None:
-            raise InvalidWebhookError("a purchase names no package")
+            return _unreadable(data, common, "a purchase names no package")
         if paid.order.amount_paid is None:
-            raise InvalidWebhookError("a purchase without the amount paid")
+            return _unreadable(data, common, "a purchase without the amount paid")
+        products = {
+            found
+            for found in (_product_id(paid.product), paid.order.product)
+            if found is not None
+        }
+        if len(products) > 1:
+            return _unreadable(
+                data,
+                common,
+                f"the checkout's product and its order's differ: {sorted(products)}",
+            )
         charged_as_priced = paid.order.fx_currency in (None, paid.order.currency)
-        return PurchaseCompleted(
-            **common,
-            account_id=_uuid(_metadata(paid.metadata, "account_id")),
-            checkout_ref=_uuid(_metadata(paid.metadata, "checkout_ref")),
-            package_id=package_id,
-            amount_paid_minor=paid.order.amount_paid,
-            currency=paid.order.currency,
-            transaction_id=paid.order.id,
-            line_id=paid.order.id,
-            tax_minor=paid.order.tax_amount if charged_as_priced else None,
-        )
+        try:
+            return PurchaseCompleted(
+                **common,
+                account_id=_uuid(_metadata(paid.metadata, "account_id")),
+                checkout_ref=_uuid(_metadata(paid.metadata, "checkout_ref")),
+                package_id=package_id,
+                amount_paid_minor=paid.order.amount_paid,
+                currency=paid.order.currency,
+                transaction_id=paid.order.id,
+                line_id=paid.order.id,
+                product_id=next(iter(products), None),
+                tax_minor=paid.order.tax_amount if charged_as_priced else None,
+            )
+        except InvalidWebhookError as exc:  # its words name rules, not data
+            return _unreadable(data, common, str(exc))
 
     @staticmethod
     def _refund(data: dict[str, Any], common: dict[str, Any]) -> ProviderEvent:

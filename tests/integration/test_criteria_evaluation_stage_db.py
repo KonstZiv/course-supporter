@@ -933,7 +933,15 @@ class TestTheSafeguard:
 # Task 12a, K2: an earlier attempt judged against the model's list, and an
 # author's edit of it — the same ids, and c4 added — that the next is judged by.
 _BEFORE = (*_CRITERIA, _criterion("c3", "may"))
-_AFTER = (*_BEFORE, _criterion("c4", "may"))
+# The list of the table below: a "should" (it can be open) and two "may"
+# (they never are: Z-5, an optional item gives no state), one list for both
+# attempts — the states compare an attempt with the one before ON THE SAME LIST.
+_STATED = (
+    *_CRITERIA,
+    _criterion("c3", "should"),
+    _criterion("c4", "may"),
+    _criterion("c5", "may"),
+)
 _REWORKED = (
     "def fib(n):\n"  # 1
     "    if n < 2:\n"  # 2
@@ -948,9 +956,12 @@ _REWORKED = (
 class TestTheStateOfEachRemark:
     """Task 12a, K2: the stage writes each row's state with the rows.
 
-    Against the student's earlier attempt at the same version of the task —
-    whatever list either was judged by: the items are matched by id. A run of
-    the stage again writes the same states.
+    Against the student's earlier attempt at the same version of the task,
+    on the same list — the same layer and the same row; an item id names an
+    item of one list, and another list's ``c1`` is not this one (Z-5; the
+    lists apart: ``TestAListComposedAnewIsAnotherList``). A "may" the work
+    does not have gets no state (Z-5). A run of the stage again writes the
+    same states.
     """
 
     @staticmethod
@@ -977,12 +988,14 @@ class TestTheStateOfEachRemark:
                     _met("c2.p1", _P1_QUOTE),
                     _not_met("c2.p2"),
                     _not_met("c3"),
+                    _not_met("c4"),
+                    _not_met("c5"),
                 )
             ),
             first,
             source=_Source(
                 CriteriaInForce(
-                    criteria=_BEFORE, layer=CriteriaLayer.MODEL, source_id=_LIST_ID
+                    criteria=_STATED, layer=CriteriaLayer.MODEL, source_id=_LIST_ID
                 )
             ),
         )
@@ -1003,16 +1016,15 @@ class TestTheStateOfEachRemark:
                     _met("c2.p1", "return fib(n - 1) + fib(n - 2)"),
                     _met("c2.p2", "assert fib(10) == 55"),
                     _not_met("c3"),
-                    _not_met("c4"),
+                    _met("c4", "def test_fib():"),
+                    _not_met("c5"),
                 ),
                 call_ids=(call,),
             ),
             second,
             source=_Source(
                 CriteriaInForce(
-                    criteria=_AFTER,
-                    layer=CriteriaLayer.AUTHOR,
-                    source_id=_OTHER_LIST_ID,
+                    criteria=_STATED, layer=CriteriaLayer.MODEL, source_id=_LIST_ID
                 )
             ),
             work=(WorkFile("solution.py", _REWORKED, True),),
@@ -1040,7 +1052,15 @@ class TestTheStateOfEachRemark:
         assert {
             item: row.remark_state
             for item, row in (await _rows(db_session, first)).items()
-        } == {"c1": None, "c2": "new", "c2.p1": None, "c2.p2": "new", "c3": "new"}
+        } == {
+            "c1": None,
+            "c2": "new",
+            "c2.p1": None,
+            "c2.p2": "new",
+            "c3": "new",
+            "c4": None,  # a "may" the work lacks: no remark, no state
+            "c5": None,
+        }
         # The second, row by row, by the table.
         assert {item: row.remark_state for item, row in rows.items()} == {
             "c1": "broken",  # credited then, not now
@@ -1048,7 +1068,8 @@ class TestTheStateOfEachRemark:
             "c2.p1": None,  # credited then and now
             "c2.p2": "fixed",  # not credited then, credited now
             "c3": "open",  # not credited then or now
-            "c4": "new",  # the author added it: not in the earlier attempt
+            "c4": None,  # a "may" not met then, met now: nothing said, not fixed
+            "c5": None,  # a "may" not met then or now: no remark, never open
         }
         # The traces of the calls (#682) stand beside the state.
         assert {item: row.answered_by_call_id for item, row in rows.items()} == {
@@ -1071,11 +1092,11 @@ class TestTheStateOfEachRemark:
 
         once = await self._judge_the_second(db_session, second, call)
         states = {item: row.remark_state for item, row in once.items()}
-        assert set(states.values()) == {"broken", "fixed", "open", "new", None}
+        assert set(states.values()) == {"broken", "fixed", "open", None}
         again = await self._judge_the_second(db_session, second, call)
 
         assert {item: row.remark_state for item, row in again.items()} == states
-        assert len(again) == len(once) == 6
+        assert len(again) == len(once) == 7
 
 
 _C1_MISSING = "Функції fibonacci немає."
@@ -1221,7 +1242,7 @@ class TestTheRungOfEachHint:
         assert {
             item: row.remark_state
             for item, row in (await _rows(db_session, second)).items()
-        } == {"c1": "open", "c2": "open", "c2.p1": None, "c2.p2": "open", "c3": "open"}
+        } == {"c1": "open", "c2": "open", "c2.p1": None, "c2.p2": "open", "c3": None}
         # Run again, the stage writes the same rungs.
         await _evaluate(
             db_session,
@@ -1318,6 +1339,62 @@ class TestTheRungOfEachHint:
 
         assert (await _rows(db_session, broken))["c1"].remark_state == "broken"
         assert rungs["c1"] == 1
+
+
+class TestAListComposedAnewIsAnotherList:
+    """Z-5, finding 5 of the fourth pass: the model's list can be composed
+    again under the same version of the task, and it starts again at ``c1``.
+    An item of it is not the item of the earlier attempt with the same id —
+    its remark is new, never "still open", and its hint starts on the first
+    rung rather than climbing from the other item's."""
+
+    @pytest.fixture()
+    def people(
+        self,
+        seed_tenant: Tenant,
+        student: Student,
+        root: CourseNode,
+        doc: AuthoredDocument,
+    ) -> _People:
+        return seed_tenant, student, root, doc
+
+    async def test_the_same_ids_on_another_list_are_new_not_open(
+        self, db_session: AsyncSession, people: _People
+    ) -> None:
+        await TestTheRungOfEachHint._attempt(
+            db_session, people, _ALL_OPEN, source_id=_LIST_ID
+        )
+
+        second, rungs = await TestTheRungOfEachHint._attempt(
+            db_session, people, _ALL_OPEN, source_id=_OTHER_LIST_ID
+        )
+
+        rows = await _rows(db_session, second)
+        assert {item: rows[item].remark_state for item in ("c1", "c2", "c2.p2")} == {
+            "c1": "new",
+            "c2": "new",
+            "c2.p2": "new",
+        }
+        assert (rungs["c1"], rungs["c2"]) == (1, 1)
+
+    async def test_the_same_list_keeps_its_states_as_before(
+        self, db_session: AsyncSession, people: _People
+    ) -> None:
+        await TestTheRungOfEachHint._attempt(
+            db_session, people, _ALL_OPEN, source_id=_LIST_ID
+        )
+
+        second, rungs = await TestTheRungOfEachHint._attempt(
+            db_session, people, _ALL_OPEN, source_id=_LIST_ID
+        )
+
+        rows = await _rows(db_session, second)
+        assert {item: rows[item].remark_state for item in ("c1", "c2", "c2.p2")} == {
+            "c1": "open",
+            "c2": "open",
+            "c2.p2": "open",
+        }
+        assert (rungs["c1"], rungs["c2"]) == (2, 2)
 
 
 class TestWithoutAList:

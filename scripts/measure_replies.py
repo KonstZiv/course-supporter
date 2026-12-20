@@ -30,10 +30,10 @@ Usage (from the repository root)::
 ``--var file=… --var line=…`` point the synthetic objection to a real place of
 the measured work (default: the work's first file, its first line).
 
-``--explanation-prompt prompts/review_explanation/v5_with_replies.md`` sends
+``--explanation-prompt prompts/review_explanation/v6_with_replies.md`` sends
 the explanation with replies once more, rendered by that prompt as its stage
-built it, beside the stage's own (v6_with_replies since task 13b): the pair
-measured before v6 goes out (one more call; ``explanation.with.<prompt>`` in
+built it, beside the stage's own (v7_with_replies since Z-5): the pair
+measured before v7 goes out (one more call; ``explanation.with.<prompt>`` in
 the output and the summary).
 
 Calls and their price (the stages' first rung, qwen3.7-max, at the registry

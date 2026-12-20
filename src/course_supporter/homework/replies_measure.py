@@ -33,8 +33,8 @@ The calls:
       in that style, so the operator reads each style's jokes;
     * with other prompts of the explanation (``explanation_prompts``),
       ``explanation.with.<prompt>`` — the same request rendered by each of
-      them, beside the stage's own: v5_with_replies against the stage's v6
-      (task 13b, ``explanation_measure.PROMPT_REFS_WITH_REPLIES``).
+      them, beside the stage's own: v6_with_replies against the stage's v7
+      (Z-5, ``explanation_measure.PROMPT_REFS_WITH_REPLIES``).
       Each is rendered from the record as its stage built it
       (:func:`~course_supporter.homework.explanation_measure.as_prompt_reads`).
 

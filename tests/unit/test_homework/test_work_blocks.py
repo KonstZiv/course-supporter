@@ -24,6 +24,7 @@ from course_supporter.homework.work_blocks import (
     WorkBlocks,
     change_lines,
     compare,
+    is_cut,
     paired,
 )
 from course_supporter.llm.prompt_json import prompt_json
@@ -287,6 +288,42 @@ class TestCompare:
         assert len(lines) == work_blocks.MAX_CHANGE_LINES == 20
         assert lines[-1] == "… and 6 more"
         assert lines[0] == "added: w.md :: T0"
+
+
+class TestIsCut:
+    """Z-5, M-53: the explanation is told when its list of changes is cut —
+    a place missing from a cut list proves nothing."""
+
+    @staticmethod
+    def _lines(sections: int, heading: str = "T") -> tuple[str, ...]:
+        text = "".join(f"## {heading}{n}\nx\n" for n in range(sections))
+        return change_lines(compare(WorkBlocks([]), _cut("w.md", text)))
+
+    def test_a_list_cut_by_the_number_of_lines_is_cut(self) -> None:
+        assert is_cut(self._lines(25))
+
+    def test_a_list_cut_by_the_characters_is_cut(self) -> None:
+        lines = self._lines(12, heading="Задача " * 40)
+
+        assert len(lines) < 13
+        assert is_cut(lines)
+
+    def test_a_whole_list_is_not_cut_up_to_the_last_line_it_holds(self) -> None:
+        full = self._lines(work_blocks.MAX_CHANGE_LINES)
+
+        assert len(full) == work_blocks.MAX_CHANGE_LINES
+        assert not is_cut(full)
+        assert not is_cut(self._lines(1))
+
+    def test_an_empty_list_is_not_cut(self) -> None:
+        assert not is_cut(())
+
+    def test_a_heading_of_the_student_cannot_pass_for_the_cut(self) -> None:
+        """Every line of a list begins with what happened to the block."""
+        lines = self._lines(1, heading="… and 3 more")
+
+        assert lines == ("added: w.md :: … and 3 more0",)
+        assert not is_cut(lines)
 
 
 class TestPaired:

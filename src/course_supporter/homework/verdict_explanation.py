@@ -17,7 +17,8 @@ Interface:
     :class:`ExampleLimits`, :func:`example_limits`, :class:`PreviousRemark`
     — what a text type's request also shows (task 13, explanation side): how
     many criteria its examples may cover, and the remark made before on a
-    criterion still open
+    criterion still open — or, on the stage with replies, one a reply stands
+    under, whatever its state now (Z-5)
     (:func:`~course_supporter.homework.earlier_review.previous_remarks`).
     :class:`CriterionRemark`,:class:`ExplanationAnswer` — the model's answer.
     :func:`read_explanation` — the answer, checked against the facts; a
@@ -415,8 +416,11 @@ class PreviousRemark:
 
     Shown beside a criterion whose remark stayed open — credited neither then
     nor now (task 13, decision A) — so that the remark is not repeated word
-    for word and the attempt is acknowledged. The words of a review, never a
-    fact: the verdict's own fields weigh more.
+    for word and the attempt is acknowledged; and, on the stage with replies,
+    beside a criterion a reply of the student stands under, whatever its state
+    is now, ``met`` included (Z-5): the reply is about this remark, and an
+    honest answer first says whether it was right then. The words of a review,
+    never a fact: the verdict's own fields weigh more.
     """
 
     what: str

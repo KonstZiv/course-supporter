@@ -28,10 +28,10 @@ request is captured: whether the user messages are the same is reported, not
 required — v6's user message holds the slot of the work's changed blocks,
 v5's does not.
 
-The same pair of the stage with replies (``v5_with_replies``,
-``v6_with_replies``) needs the replies a record does not keep: it is measured
-by ``scripts/measure_replies.py --explanation-prompt
-prompts/review_explanation/v5_with_replies.md`` beside the stage's own v6.
+The pair of the stage with replies (``v6_with_replies``,
+``v7_with_replies`` since Z-5) needs the replies a record does not keep: it is
+measured by ``scripts/measure_replies.py --explanation-prompt
+prompts/review_explanation/v6_with_replies.md`` beside the stage's own v7.
 """
 
 from __future__ import annotations

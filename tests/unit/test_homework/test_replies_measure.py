@@ -337,9 +337,9 @@ class TestTheStand:
     async def test_the_pair_of_the_explanation_with_replies_is_sent(
         self, stages: dict[str, ModelStage], registry: ModelRegistryConfig
     ) -> None:
-        """Task 13b: v5_with_replies beside the stage's own v6_with_replies, on
-        one plan of the replies, each rendered as its stage built it — v5's
-        request without the slot of the changed blocks, v6's with it."""
+        """Z-5: v6_with_replies beside the stage's own v7_with_replies, on one
+        plan of the replies, each rendered as its stage built it — both read
+        the slot of the changed blocks, v6's as v7's."""
         evaluation, explanation = _records()
         explanation["input"]["work_changes"] = ["changed: main.py :: fibonacci"]
         provider = _Answering(joke="Гарна спроба! Відповідь.")
@@ -361,25 +361,24 @@ class TestTheStand:
             c for c in stand.calls if c.stage_name == "review_explanation_with_replies"
         ]
         assert [(c.label, c.prompt_ref) for c in explained] == [
-            ("explanation.with", "prompts/review_explanation/v6_with_replies.md"),
+            ("explanation.with", "prompts/review_explanation/v7_with_replies.md"),
             (
-                "explanation.with.v5_with_replies",
-                "prompts/review_explanation/v5_with_replies.md",
+                "explanation.with.v6_with_replies",
+                "prompts/review_explanation/v6_with_replies.md",
             ),
         ]
-        v6, v5 = [r for r in provider.requests if "<replies>" in r.prompt]
-        assert '<work_changes>\n["changed: main.py :: fibonacci"]\n</work_changes>' in (
-            v6.prompt
-        )
-        assert "work_changes" not in v5.prompt
+        v7, v6 = [r for r in provider.requests if "<replies>" in r.prompt]
+        slot = '<work_changes>\n["changed: main.py :: fibonacci"]\n</work_changes>'
+        assert slot in v7.prompt
+        assert slot in v6.prompt
 
         def replies(request: LLMRequest) -> str:
             return request.prompt.split("<replies>", 1)[1].split("</replies>", 1)[0]
 
-        assert replies(v5) == replies(v6), "one plan of the replies"
+        assert replies(v7) == replies(v6), "one plan of the replies"
         assert stand.checks == {
             "explanation.with": "agrees",
-            "explanation.with.v5_with_replies": "agrees",
+            "explanation.with.v6_with_replies": "agrees",
         }
 
     async def test_what_it_measures_and_writes(

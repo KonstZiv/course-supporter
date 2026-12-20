@@ -386,7 +386,12 @@ async def evaluate_criteria(
     attempt = await verdicts.earlier_attempt(
         tenant_id=submission.tenant_id, submission_id=submission.id
     )
-    records = with_remark_states(records, attempt.rows if attempt is not None else None)
+    records = with_remark_states(
+        records,
+        attempt.rows if attempt is not None else None,
+        criteria_layer=listed.layer,
+        criteria_source_id=listed.source_id,
+    )
     records = await _with_hint_rungs(context, verdicts, listed, records, attempt)
     await verdicts.replace_for_submission(
         tenant_id=submission.tenant_id,

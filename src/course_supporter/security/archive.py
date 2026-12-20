@@ -48,9 +48,8 @@ each entry syntactically and structurally before yielding.
    ZIP members are inflated only after their declared size and ratio pass,
    and reading stops at the byte budget; a tar.gz is inflated no further
    than one 512-byte header block past the stream ceiling of layer 2, and
-   the global PAX values tarfile parses again for every member are capped
-   at 512 bytes in all. No
-   wall-clock limit is
+   the body of each global PAX header is capped at 512 bytes, which bounds
+   every value tarfile parses again for each member. No wall-clock limit is
    applied here, and none can be assumed upstream: callers include ARQ
    workers (base-archive normalization), outside any HTTP request timeout.
 

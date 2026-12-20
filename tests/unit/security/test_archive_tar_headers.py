@@ -1,21 +1,19 @@
-"""tar.gz header bounds: metadata is limited before ``tarfile`` reads it.
+"""tar.gz header bounds: metadata is limited before ``tarfile`` keeps it.
 
-Zone 2 No. 2 (= zone 3 No. 16) of the external review, reproduced on
-2026-12-18: ``tarfile`` reads GNU long-name and PAX header bodies whole into
-memory while listing members, ahead of every byte measure of
-``extract_archive_safely``. A 305 907-byte upload took peak memory from 68 MB
-to 1.46-2.23 GB. The same listing also copies global PAX keywords into every
-member, reads GNU sparse maps of any length, and inflates the whole stream to
-find the next header -- each bounded here too. After review of PR #790 the
-listing is also bounded in runs of meta headers (tarfile follows them by
-recursion), in total metadata (tarfile keeps every member until the listing
-ends) and in negative sizes on Python 3.13.18, while the stream ceiling got a
-floor for honest archives of many tiny files. The second review round added
-a list of the only keywords a global PAX header may carry, a refusal of any
-``GNU.sparse.*`` record, and negative sizes that ``_block`` never sees. The
-fourth round caps a global PAX header body at 512 bytes and makes the budget
-count the member metadata the listing holds (strings at their Python size)
-instead of raw header blocks.
+``tarfile`` reads GNU long-name and PAX header bodies whole into memory while
+listing members, ahead of every byte measure of ``extract_archive_safely``,
+and the same listing copies global PAX keywords into every member, follows a
+run of meta headers by recursion, keeps every member until it ends and
+inflates the whole stream to find the next header. The tests here pin the
+bounds ``security.archive`` puts on that listing:
+
+- the body of one meta header, and a smaller limit for a global one;
+- the number of meta headers in a row;
+- the member metadata the listing holds, counted as Python holds it;
+- the offset the stream may reach, with a floor for honest archives of many
+  tiny files;
+- the keywords a global PAX header may carry;
+- refusal of sparse members and of negative sizes.
 
 The ratified numbers are written out below rather than imported, so a change
 to any of them has to change this file as well.
@@ -525,7 +523,7 @@ class TestMetaBudget:
         # compresses ~1000x. tarfile keeps every name until the listing ends.
         # Under the authored budget the stream ceiling (232 MiB) would let all
         # ~200 MiB of names pile up; the metadata budget stops them at its
-        # 32 MiB floor, 34.8 MB of traced peak measured -- hence 40 MiB.
+        # 32 MiB floor, 35.9 MB of traced peak measured -- hence 40 MiB.
         name = (b"n/" + b"0123456789abcdef" * 64 * 1024)[: _META_CEILING - 9]
         chunks: list[bytes] = []
         for i in range(200):

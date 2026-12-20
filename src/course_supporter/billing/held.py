@@ -40,7 +40,6 @@ from course_supporter.billing import charging, ledger
 from course_supporter.billing.kinds import ActionKind
 from course_supporter.models.source import AssignmentType
 from course_supporter.storage.orm import (
-    ActionCostEstimate,
     AuthoredDocument,
     HomeworkStatus,
     HomeworkSubmission,
@@ -89,14 +88,11 @@ async def price_of_held(
 
     if task.task_type == AssignmentType.TEST.value:
         return TEST_NEED
-    p_units = await session.scalar(
-        select(ActionCostEstimate.p_units).where(
-            ActionCostEstimate.action_kind == ActionKind.REVIEW.value,
-            ActionCostEstimate.action_key == str(submission.id),
-        )
+    p_units = await charging.shown_price_units(
+        session, ActionKind.REVIEW, str(submission.id)
     )
     if p_units is not None:
-        return int(p_units)
+        return p_units
     return await ceiling_threshold(
         session,
         task=task,

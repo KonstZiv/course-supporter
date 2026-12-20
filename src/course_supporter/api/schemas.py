@@ -20,6 +20,7 @@ from pydantic import (
 
 from course_supporter.billing.statement import StatementLineKind
 from course_supporter.criteria_kinds import CriteriaLayer
+from course_supporter.email_address import single_email_address
 from course_supporter.feedback_kinds import FeedbackKind, FeedbackValue
 from course_supporter.homework.criteria_edit_service import (
     CriteriaReasonCode,
@@ -1788,11 +1789,14 @@ class AuthorInterfaceLanguageResponse(BaseModel):
 class RecoveryEmailRequest(BaseModel):
     """Request body for POST /portal/recovery-email (set/change; protected).
 
-    The email is validated only minimally — a single ``@`` with a non-empty
-    local part and domain (RP6): deliverability is proven by the confirm flow
+    The email is validated only minimally — exactly one address: a single
+    ``@`` with a non-empty local part and domain, and none of the characters
+    that would make it a list, a display name or a header injection
+    (:func:`single_email_address`). Deliverability is proven by the confirm flow
     (the mail must arrive and its token be redeemed), not a strict RFC
-    validator, so no ``email-validator`` dependency is pulled in. ``max_length``
-    mirrors the ``String(320)`` column so an overflow is a 422, not a DB error.
+    validator, so no ``email-validator`` dependency is pulled in. The case is
+    kept as typed. ``max_length`` mirrors the ``String(320)`` column so an
+    overflow is a 422, not a DB error.
     """
 
     email: str = Field(
@@ -1804,11 +1808,7 @@ class RecoveryEmailRequest(BaseModel):
     @field_validator("email")
     @classmethod
     def _validate_email_shape(cls, v: str) -> str:
-        local, sep, domain = v.strip().partition("@")
-        if not sep or not local or not domain:
-            msg = "email must contain a local part and a domain (e.g. name@example.com)"
-            raise ValueError(msg)
-        return v.strip()
+        return single_email_address(v)
 
 
 class RecoveryEmailResponse(BaseModel):
@@ -2013,13 +2013,8 @@ class StudentEnrollmentsResponse(BaseModel):
 
 
 def _email_shape(raw: str) -> str:
-    """A single ``@`` with a local part and a domain (as the recovery email;
-    the confirm mail proves the rest); lower-cased, as stored."""
-    local, sep, domain = raw.strip().partition("@")
-    if not sep or not local or not domain:
-        msg = "email must contain a local part and a domain (e.g. name@example.com)"
-        raise ValueError(msg)
-    return raw.strip().lower()
+    """One plain address (:func:`single_email_address`), lower-cased, as stored."""
+    return single_email_address(raw).lower()
 
 
 def _must_be_adult(value: bool) -> bool:
@@ -2864,10 +2859,11 @@ class FeedbackTouch(BaseModel):
 
 
 class PortalBillingNote(BaseModel):
-    """Notification 6.3 (BIL-E): the review cost more than its reserve.
+    """Notification 6.3 (BIL-E): the review cost more than was charged.
 
-    The student was charged ``charged_units`` (B, the reserve); the platform
-    took the rest of ``cost_units`` (F). The portal shows the words.
+    The student was charged ``charged_units`` (B, at most the price shown before
+    the submission and at most the reserve); the platform took the rest of
+    ``cost_units`` (F). The portal shows the words.
     """
 
     kind: Literal["cost_over_reserve"]
@@ -2928,9 +2924,10 @@ class PortalSubmissionDetail(BaseModel):
     )
     billing_note: PortalBillingNote | None = Field(
         default=None,
-        description="BIL-E: the review cost more than the units held for it "
-        "and the platform took the rest; null otherwise, and always when the "
-        "author pays.",
+        description="BIL-E: the review cost more than was charged to the "
+        "student — more than the units held for it, or than the price shown "
+        "before the submission — and the platform took the rest; null "
+        "otherwise, and always when the author pays.",
     )
     not_opened: list[PortalNotOpened] = Field(
         default_factory=list,
@@ -3880,8 +3877,10 @@ class BillingCheckoutStateResponse(BaseModel):
 
     state: Literal["pending", "credited", "failed"] = Field(
         description="pending: no purchase yet (ask again; it stays pending if "
-        "the payer never paid); credited: the package's units arrived; failed: "
-        "the provider reported the payment failed (no provider reports it yet)."
+        "the payer never paid, and also when the purchase is recorded as not "
+        "credited, for a person to settle); credited: the package's units "
+        "arrived; failed: the provider reported the payment failed (no "
+        "provider reports it yet)."
     )
     package_id: str = Field(description="The package of the checkout.")
     units: int | None = Field(

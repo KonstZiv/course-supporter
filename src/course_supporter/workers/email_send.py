@@ -7,7 +7,8 @@ enqueued directly (``arq.enqueue_job("arq_send_email", ...)``) on the default
 queue and carries no DB tracking. Retry is ARQ's built-in ``max_tries``:
 transient SMTP failures propagate (and are retried); permanent ones are logged
 and swallowed so the single-worker queue is not blocked burning retries on a
-dead address.
+dead address. A recipient that is not one plain address is refused before
+rendering and SMTP (second line of defence behind the request schemas).
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from typing import Any
 import aiosmtplib
 import structlog
 
+from course_supporter.email_address import single_email_address
 from course_supporter.services.email_service import send_email
 from course_supporter.services.email_text import render_email
 
@@ -44,11 +46,24 @@ async def arq_send_email(
     * Any other failure (4xx transient response, connection-level error)
       propagates so ARQ's ``max_tries`` retry fires.
 
+    ``to`` must be exactly one plain address (:func:`single_email_address`),
+    checked before rendering and SMTP: a list of addresses would be mailed to
+    every one of them. A failed check sends nothing and is permanent (a retry
+    cannot fix it): it is logged at WARNING with the message id only — no
+    address, no domain — and returned, not raised.
+
     Returns:
         ``{"sent": True}`` on success, or ``{"sent": False, "error": <str>}``
-        when a permanent rejection was swallowed.
+        when the recipient was refused (``"bad_recipient"``) or a permanent
+        rejection was swallowed.
     """
     log = logger.bind(message_id=message_id)
+    try:
+        to = single_email_address(to)
+    except ValueError:
+        log.warning("email_send.bad_recipient")
+        return {"sent": False, "error": "bad_recipient"}
+
     rendered = render_email(message_id, language=language, **(context or {}))
 
     try:

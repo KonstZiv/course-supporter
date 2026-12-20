@@ -11,7 +11,8 @@ Interface:
     :class:`TestObjectService` — create a test with its draft, save the draft,
         check it and read what its check found (task 07c), publish it, read
         the version in force, ask for a version's explanations as a submission
-        does, and tell the explanation work which body a version of
+        does (not when the author explained every question), and tell the
+        explanation work which body a version of
         explanations was asked for (task 07c); mark the tests of the author's
         tree as a draft, published, or changed since.
     :data:`WRITTEN_TEST_URL` — the source URL every test written in the
@@ -94,6 +95,7 @@ from course_supporter.homework.test_object import (
     published_form,
     version_digests,
 )
+from course_supporter.homework.test_scoring import explanation_present
 from course_supporter.models.source import AssignmentType, SourceType
 from course_supporter.reference_kinds import ReferenceKind, ReferenceState
 from course_supporter.storage.authored_document_repository import (
@@ -412,6 +414,13 @@ class TestObjectService:
         and 14). A stuck version is asked for again; a failed one is not, so a
         generation that keeps failing is not paid for once per submission.
 
+        A version where the author wrote a non-blank explanation for every
+        question is skipped: the review shows the author's words wherever they
+        are present
+        (:func:`~course_supporter.homework.test_scoring.choose_explanation`), so
+        nobody would ever read the model's explanations in the student's
+        language.
+
         Raises:
             GenerationInProgressError: another job of the task is in flight; the
                 caller rolls back, and the next submission asks again.
@@ -422,6 +431,15 @@ class TestObjectService:
         if published is None:
             msg = f"published version {version_id} is not there"
             raise RuntimeError(msg)
+        body = PublishedBody.from_jsonb(published.body)
+        if _author_explained_every_question(body):
+            logger.info(
+                "test_explanations_not_needed",
+                version_id=str(version_id),
+                language=language,
+                reason="author_explained_every_question",
+            )
+            return
         document = await self._require_test_object(published.authored_document_id)
         await self._references.order_explanations(
             document,
@@ -518,3 +536,12 @@ class TestObjectService:
             )
             raise RuntimeError(msg)
         return language
+
+
+def _author_explained_every_question(body: PublishedBody) -> bool:
+    """Whether every question has an author explanation (choose_explanation);
+    a test without questions returns False so ordering is not skipped.
+    """
+    return bool(body.questions) and all(
+        explanation_present(question.explanation) for question in body.questions
+    )

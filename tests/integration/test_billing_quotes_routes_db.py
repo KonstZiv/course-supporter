@@ -256,7 +256,7 @@ class TestReviewEstimate:
         assert with_file.json()["basis"] == "file"
         assert with_file.json()["price_units"] < body["price_units"], (
             "a file of 1 280 characters is priced on its own size, below the "
-            "typical 10 600"
+            "typical 7 912"
         )
 
     async def test_typical_without_history_is_the_configured_size(
@@ -266,7 +266,7 @@ class TestReviewEstimate:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """No earlier estimates of the task: ``typical_submission.chars``
-        (10 600, config/cost_estimate.yaml), not a work of no text."""
+        (7 912, config/cost_estimate.yaml), not a work of no text."""
         from course_supporter.cost_estimate.settings import get_estimate_settings
 
         async with session_factory() as session:
@@ -277,7 +277,7 @@ class TestReviewEstimate:
             monkeypatch.setattr(quotes, "typical_submission_chars", lambda: 0)
             empty = (await client.post(url)).json()["price_units"]
 
-        assert chars == get_estimate_settings().typical_submission.chars == 10_600
+        assert chars == get_estimate_settings().typical_submission.chars == 7_912
         assert configured > empty, "a typical work is priced, not an empty one"
 
     async def test_short_says_what_is_missing(self, world: World) -> None:

@@ -70,7 +70,7 @@ jobs:
         run: |
           set -euo pipefail
           count=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR}/comments" --paginate \
-            --jq ".[] | select(.user.login == \"claude[bot]\" and .commit_id == \"${HEAD_SHA}\") | .id" | wc -l | tr -d ' ')
+            --jq ".[] | select(.user.login == \"claude[bot]\" and .original_commit_id == \"${HEAD_SHA}\") | .id" | wc -l | tr -d ' ')
           echo "claude[bot] inline comments on ${HEAD_SHA}: ${count}"
           if [ "${count}" = "0" ]; then
             gh pr comment "${PR}" --repo "${GITHUB_REPOSITORY}" \

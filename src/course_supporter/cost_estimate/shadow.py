@@ -1,15 +1,22 @@
-"""Write a shadow estimate beside an action — and never let it touch the action.
+"""Write a shadow estimate beside an action.
 
 Purpose:
     Every hook (the new review path, the material processors, the task
     preparations) calls one function here, :func:`record_estimate`, with a
     closure that computes the estimate. This is the single place of the rule
-    of BIL-D: an estimate never changes or breaks the action it describes.
+    of BIL-D: a row that fails to be written does not stop the action it
+    describes.
+
+    The review's estimate row also gives the cap of its charge
+    (:func:`course_supporter.billing.charging.shown_price_units`). When its
+    row is not written, the charge is capped from the reserve instead
+    (:func:`course_supporter.billing.charging.price_from_reserve`, WARNING
+    ``billing_review_cap_from_reserve``).
 
 The rule, in code:
     * the computation and the write run inside one ``try``; any exception —
       a missing setting, an unknown model, a database error — is logged with
-      the action's key and swallowed, and the hook goes on as before;
+      the action's key and swallowed, and the hook goes on;
     * the write uses its own session from the factory, so its transaction
       neither commits nor rolls back the action's, nor goes with it;
     * ``INSERT ... ON CONFLICT DO NOTHING`` on ``(action_kind, action_key)``:
@@ -145,6 +152,13 @@ async def record_estimate(
     True when a row was written, False when none was: the action already had
     one, no session factory is known, or something failed — logged as
     ``cost_estimate_failed`` with the key, and swallowed.
+
+    The review's estimate row also gives the cap of its charge
+    (:func:`course_supporter.billing.charging.shown_price_units`). A row that
+    fails to be written does not stop the action, and the charge is then
+    capped from the reserve
+    (:func:`course_supporter.billing.charging.price_from_reserve`, WARNING
+    ``billing_review_cap_from_reserve``).
     """
     log = logger.bind(action_key=action_key)
     try:

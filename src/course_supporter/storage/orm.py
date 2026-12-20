@@ -3154,7 +3154,9 @@ class RemarkComment(Base):
     ``student_id`` + ``authored_document_id`` + ``task_version``, as on
     ``homework_submissions``. A student's comment the Mentor has answered names
     the attempt whose review holds the answer (``answered_in_submission_id``);
-    the unanswered ones have an index of their own.
+    the mark counts only while that attempt is live and ``completed`` or
+    ``delivered`` (``remark_comment_repository``). The comments with no mark
+    have an index of their own.
 
     Not ``student_feedback``: the touches "helped / did not help" stay there,
     unchanged.
@@ -3221,7 +3223,9 @@ class RemarkComment(Base):
             "authored_document_id",
             "task_version",
         ),
-        # The student's comments still waiting for the Mentor's answer.
+        # The student's comments with no mark yet. A comment whose mark names
+        # an attempt that failed waits for an answer too, but is not here: the
+        # readers judge the mark by its attempt (``remark_comment_repository``).
         Index(
             "ix_remark_comments_unanswered",
             "student_id",
@@ -4624,9 +4628,11 @@ NodeSummaryFinalPreviousSnapshot.__scrub_callable__ = (
 class ActionCostEstimate(Base):
     """The expected cost of one action, written beside it before it runs (BIL-D).
 
-    Shadow mode: nothing is charged from it and nobody is shown it. The
-    calibration report (``scripts/cost_estimate_report.py``) compares it with
-    the action's actual cost in ``external_service_calls``.
+    The row sets nothing of the price or the reserve; the end of a review reads
+    its ``p_units`` as the cap of the charge of a payer without credit
+    (``billing.charging.shown_price_units``, Б-5). The calibration report
+    (``scripts/cost_estimate_report.py``) compares it with the action's actual
+    cost in ``external_service_calls``.
 
     One row per action — ``(action_kind, action_key)`` is unique, so a second
     estimate of the same action writes nothing. The row is a record that must

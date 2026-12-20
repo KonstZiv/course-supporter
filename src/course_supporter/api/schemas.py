@@ -303,10 +303,11 @@ class SubmissionPolicyResponse(BaseModel):
 
 
 class NodeMoveRequest(BaseModel):
-    """Request body for moving a node within the tree.
+    """Request body for moving a node within its course tree.
 
-    Move a node to a new parent (or to root by setting ``parent_id``
-    to ``null``). Cycle detection is enforced server-side.
+    Move a node to a new parent within the same course. Moving to
+    the tree root (``parent_id: null``) and moving a course root are
+    rejected with 422. Cycle detection is enforced server-side.
 
     Example::
 
@@ -316,7 +317,8 @@ class NodeMoveRequest(BaseModel):
     parent_id: uuid.UUID | None = Field(
         ...,
         description=(
-            "Target parent node ID. Set to ``null`` to move the node to the tree root."
+            "Target parent node ID within the same course. "
+            "``null`` is rejected with 422 (moving to root is not allowed)."
         ),
     )
 

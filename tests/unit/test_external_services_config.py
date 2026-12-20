@@ -310,12 +310,14 @@ class TestCalledModelPricesAreFilledOrMarked:
 # By operator decision of 2026-10-30 the catalog carries Google's introductory
 # price for these two models; it ends 2026-12-31, and from 2027-01-01 Google
 # bills $1.50 / $7.50 per 1M. From the day the revision is due, this test is
-# red while either model still carries an introductory price.
+# red while either model still carries an introductory price. The due date is
+# 2026-12-27 (moved from 2026-12-20 by coordinator decision; the revision
+# itself is a separate change).
 
 _GEMINI_INTRO_MODELS = ("gemini-3.6-flash", "gemini-3.8-flash")
 _GEMINI_INTRO_IN_PER_1K = Decimal("0.00075")
 _GEMINI_INTRO_OUT_PER_1K = Decimal("0.00375")
-_GEMINI_REVISION_DUE = date(2026, 12, 20)
+_GEMINI_REVISION_DUE = date(2026, 12, 27)
 
 
 def _still_introductory(registry: ModelRegistryConfig) -> list[str]:

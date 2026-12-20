@@ -458,7 +458,8 @@ MOVEMENT_WORDS: dict[MovementKind, str] = {
     MovementKind.DIFFERENCE_ANNULLED: "owed no more: the difference annulled",
     MovementKind.BENEFIT_COVERED: "covered by the author's benefit",
     MovementKind.PLATFORM_COVERED: (
-        "covered by the platform: the cost over the reserve, or a re-processing"
+        "covered by the platform: the cost over the reserve or the price shown, "
+        "or a re-processing"
     ),
     MovementKind.REFUND_HOLD: "held for a refund or a dispute",
     MovementKind.REFUND_COMPLETED: "refunded: gone from the batch",

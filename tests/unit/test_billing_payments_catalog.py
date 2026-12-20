@@ -370,3 +370,27 @@ class TestFeeTariff:
         }
         with pytest.raises(ValidationError, match="not a provider's name"):
             load_catalog(_write(tmp_path, data))
+
+
+@pytest.mark.parametrize("table", ["providers", "providers_live"])
+def test_one_product_for_two_packages_is_refused(tmp_path: Path, table: str) -> None:
+    """Б-2: a purchase is matched to its package by the product paid for, so
+    one product of a provider stands for one package in each mode — in either
+    table. The error names the product."""
+    path = _write(
+        tmp_path,
+        {
+            "packages": [_package(), _package(id="other")],
+            table: {"creem": {"starter": "prod_same", "other": "prod_same"}},
+        },
+    )
+    with pytest.raises(ValueError, match="prod_same"):
+        load_catalog(path)
+
+
+def test_the_shipped_catalog_has_one_package_per_product() -> None:
+    """Б-2: the file as shipped loads, each product naming one package."""
+    catalog = load_catalog(SHIPPED)
+    for table in (catalog.providers, catalog.providers_live):
+        for items in table.values():
+            assert len(set(items.values())) == len(items)

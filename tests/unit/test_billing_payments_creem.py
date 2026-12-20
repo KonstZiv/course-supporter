@@ -38,6 +38,7 @@ from course_supporter.billing.payments.port import (
     InvalidWebhookError,
     PaymentProviderError,
     PurchaseCompleted,
+    PurchaseUnreadable,
     RefundApproved,
     RefundRequest,
     RefundUnavailableError,
@@ -320,8 +321,30 @@ class TestCheckoutCompleted:
             currency="EUR",
             transaction_id=ORDER,
             line_id=ORDER,
+            product_id="prod_d1AY2Sadk9YAvLI0pj97f",  # product.id (Б-2)
             tax_minor=210,  # order.tax_amount (Б-3); Creem names no fee
         )
+
+    def test_the_product_is_the_checkouts_or_else_its_orders(self) -> None:
+        """Б-2: ``product`` — an object with its ``id`` or the id alone —
+        else ``order.product``; neither: None."""
+        as_id = with_(CHECKOUT_COMPLETED, product="prod_as_id")
+        as_id["object"]["order"]["product"] = "prod_as_id"
+        only_order = with_(CHECKOUT_COMPLETED, product=None)
+        neither = with_(CHECKOUT_COMPLETED, product=None)
+        del neither["object"]["order"]["product"]
+        products = []
+        for payload in (as_id, only_order, neither):
+            [event] = creem().parse_webhook(*signed(payload))
+            assert isinstance(event, PurchaseCompleted)
+            products.append(event.product_id)
+        assert products == ["prod_as_id", "prod_d1AY2Sadk9YAvLI0pj97f", None]
+
+    def test_two_products_that_differ_are_unreadable(self) -> None:
+        payload = with_(CHECKOUT_COMPLETED, product={"id": "prod_other"})
+        [event] = creem().parse_webhook(*signed(payload))
+        assert isinstance(event, PurchaseUnreadable)
+        assert "differ" in event.reason
 
     def test_without_an_account_the_purchase_names_none(self) -> None:
         payload = with_(CHECKOUT_COMPLETED, metadata={"package_id": "starter"})
@@ -339,13 +362,17 @@ class TestCheckoutCompleted:
     @pytest.mark.parametrize(
         "metadata", [None, {}, {"account_id": str(ACCOUNT)}, {"package_id": 7}]
     )
-    def test_a_purchase_that_names_no_package_is_refused(
+    def test_a_purchase_that_names_no_package_is_unreadable(
         self, metadata: dict[str, Any] | None
     ) -> None:
+        """Б-2: signed, so recorded for a person — not refused."""
         payload = with_(CHECKOUT_COMPLETED)
         payload["object"]["metadata"] = metadata
-        with pytest.raises(InvalidWebhookError, match="names no package"):
-            creem().parse_webhook(*signed(payload))
+        [event] = creem().parse_webhook(*signed(payload))
+        assert isinstance(event, PurchaseUnreadable)
+        assert event.reason == "a purchase names no package"
+        assert (event.package_id, event.transaction_id) == (None, ORDER)
+        assert (event.amount_minor, event.currency) == (1210, "EUR")
 
     def test_an_order_not_paid_is_ignored(self) -> None:
         payload = with_(CHECKOUT_COMPLETED)
@@ -354,21 +381,84 @@ class TestCheckoutCompleted:
         assert isinstance(event, Unknown)
         assert event.provider_type == "checkout.completed"
 
-    def test_more_than_one_unit_is_refused(self) -> None:
-        with pytest.raises(InvalidWebhookError, match="2 units"):
-            creem().parse_webhook(*signed(with_(CHECKOUT_COMPLETED, units=2)))
+    def test_more_than_one_unit_is_unreadable(self) -> None:
+        [event] = creem().parse_webhook(*signed(with_(CHECKOUT_COMPLETED, units=2)))
+        assert isinstance(event, PurchaseUnreadable)
+        assert "2 units" in event.reason
+        assert (event.account_id, event.package_id) == (ACCOUNT, "starter")
 
-    def test_no_amount_paid_is_refused(self) -> None:
+    def test_no_amount_paid_is_unreadable(self) -> None:
         payload = with_(CHECKOUT_COMPLETED)
         del payload["object"]["order"]["amount_paid"]
-        with pytest.raises(InvalidWebhookError, match="amount paid"):
-            creem().parse_webhook(*signed(payload))
+        [event] = creem().parse_webhook(*signed(payload))
+        assert isinstance(event, PurchaseUnreadable)
+        assert "amount paid" in event.reason
+        assert (event.amount_minor, event.currency) == (None, None)
 
-    def test_a_null_amount_paid_is_refused_not_read_as_zero(self) -> None:
+    def test_a_null_amount_paid_is_unreadable_not_read_as_zero(self) -> None:
         payload = with_(CHECKOUT_COMPLETED)
         payload["object"]["order"]["amount_paid"] = None
-        with pytest.raises(InvalidWebhookError, match="amount paid"):
-            creem().parse_webhook(*signed(payload))
+        [event] = creem().parse_webhook(*signed(payload))
+        assert isinstance(event, PurchaseUnreadable)
+        assert "amount paid" in event.reason
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            {"order": {"id": ORDER, "status": "paid"}},  # no currency
+            {"metadata": ["not", "a", "mapping"]},
+            {"units": "two"},
+        ],
+        ids=["no-currency", "metadata-list", "units-text"],
+    )
+    def test_a_checkout_completed_of_another_shape_is_unreadable(
+        self, change: dict[str, Any]
+    ) -> None:
+        """Another shape with an order ``paid``: for a person to settle."""
+        payload = with_(CHECKOUT_COMPLETED)
+        for name, value in change.items():
+            if value is None:
+                del payload["object"][name]
+            else:
+                payload["object"][name] = value
+        [event] = creem().parse_webhook(*signed(payload))
+        assert isinstance(event, PurchaseUnreadable)
+        assert event.reason == "a checkout.completed of another shape"
+
+    @pytest.mark.parametrize(
+        "order",
+        [
+            {"id": ORDER, "status": "pending"},  # no currency
+            {"id": ORDER, "currency": "EUR"},  # no status
+            {"id": ORDER, "status": 7},  # a status that is no text
+            {"id": ORDER, "status": None},
+            "ord_not_an_object",
+            None,
+        ],
+        ids=[
+            "pending",
+            "no-status",
+            "status-number",
+            "status-null",
+            "text",
+            "no-order",
+        ],
+    )
+    def test_another_shape_whose_order_is_not_paid_is_ignored(self, order: Any) -> None:
+        """Not a purchase, so none for a person to settle: Unknown (the event's
+        row is not FAILED), whatever else is wrong with the body."""
+        payload = with_(CHECKOUT_COMPLETED, order=order, units="two")
+        [event] = creem().parse_webhook(*signed(payload))
+        assert isinstance(event, Unknown)
+        assert event.provider_type == "checkout.completed"
+
+    def test_a_field_out_of_its_rule_is_unreadable(self) -> None:
+        payload = with_(CHECKOUT_COMPLETED)
+        payload["object"]["order"]["currency"] = "eur"
+        [event] = creem().parse_webhook(*signed(payload))
+        assert isinstance(event, PurchaseUnreadable)
+        assert "ISO 4217" in event.reason
+        assert (event.amount_minor, event.currency) == (None, None)
 
     def test_an_order_paid_zero_is_a_purchase_of_the_package(self) -> None:
         """BIL-LIVE: a 100 % discount code — ``order.amount_paid`` 0 — buys
@@ -383,12 +473,12 @@ class TestCheckoutCompleted:
             "EUR",
         )
 
-    def test_the_payers_data_never_reaches_the_refusal(self) -> None:
+    def test_the_payers_data_never_reaches_the_reason(self) -> None:
         payload = with_(CHECKOUT_COMPLETED)
         payload["object"]["order"]["amount_paid"] = "customer@emaildomain"
-        with pytest.raises(InvalidWebhookError) as caught:
-            creem().parse_webhook(*signed(payload))
-        assert "emaildomain" not in str(caught.value)
+        [event] = creem().parse_webhook(*signed(payload))
+        assert isinstance(event, PurchaseUnreadable)
+        assert "emaildomain" not in repr(event)
 
 
 class TestRefundCreated:

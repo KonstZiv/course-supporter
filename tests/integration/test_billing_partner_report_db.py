@@ -76,7 +76,7 @@ from course_supporter.billing.payments.creem import (
     SIGNATURE_HEADER,
     CreemProvider,
 )
-from course_supporter.billing.payments.fake import PURCHASE, FakeProvider
+from course_supporter.billing.payments.fake import FAKE, PURCHASE, FakeProvider
 from course_supporter.billing.payments.port import TransactionFigures
 from course_supporter.billing.payments.webhooks import handle_events
 from course_supporter.billing.refunds import refund_at_provider
@@ -89,6 +89,7 @@ from course_supporter.storage.orm import (
     BillingAuthorSettings,
     BillingBatch,
     BillingBatchProviderFigures,
+    BillingCheckout,
     BillingProviderEvent,
     CourseNode,
     ExternalServiceCall,
@@ -119,7 +120,10 @@ CATALOG = Catalog(
     packages=(
         Package(id="starter", units=1000, prices_minor={"EUR": 1000}, active=True),
     ),
-    providers={CREEM: {"starter": "prod_starter_test"}},
+    providers={
+        CREEM: {"starter": "prod_starter_test"},
+        FAKE: {"starter": "fake_price_starter"},
+    },
 )
 SHIPPED_TARIFFS = load_catalog(Path("config/billing_packages.yaml")).provider_fees
 """The fee tariffs as shipped (``provider_fees``): Creem 3.9 % + USD 40, EUR 37."""
@@ -493,8 +497,26 @@ def _signed(payload: dict[str, Any]) -> tuple[dict[str, str], bytes]:
     return {SIGNATURE_HEADER: signature}, body
 
 
+async def _opened(factory: Factory, account: uuid.UUID, provider: str) -> uuid.UUID:
+    """A checkout of the starter package the platform opened (Б-2: a purchase
+    is credited only by its checkout)."""
+    ref = uuid.uuid4()
+    async with factory() as session:
+        session.add(
+            BillingCheckout(
+                id=ref,
+                account_id=account,
+                package_id="starter",
+                provider=provider,
+                provider_checkout_id=f"ch_{ref.hex[:12]}",
+            )
+        )
+        await session.commit()
+    return ref
+
+
 def _checkout_completed(
-    event_id: str, account: uuid.UUID, order: str
+    event_id: str, account: uuid.UUID, order: str, checkout_ref: uuid.UUID
 ) -> dict[str, Any]:
     """Creem's sample (https://docs.creem.io/code/webhooks): 1000 + 21 % VAT."""
     return {
@@ -516,10 +538,16 @@ def _checkout_completed(
                 "status": "paid",
                 "type": "onetime",
                 "transaction": f"tran_{order}",
+                "product": "prod_starter_test",
                 "mode": "test",
             },
+            "product": {"id": "prod_starter_test", "object": "product"},
             "units": 1,
-            "metadata": {"account_id": str(account), "package_id": "starter"},
+            "metadata": {
+                "account_id": str(account),
+                "package_id": "starter",
+                "checkout_ref": str(checkout_ref),
+            },
             "status": "completed",
             "mode": "test",
         },
@@ -538,8 +566,9 @@ class TestFiguresOfAPurchase:
         school = await _school(session_factory, schools, ["Python"], {"ann": False})
         order, event_id = _order(), f"evt_{uuid.uuid4().hex[:12]}"
         creem = CreemApi({}, []).provider()
+        ref = await _opened(session_factory, school.accounts["ann"], CREEM)
         events = creem.parse_webhook(
-            *_signed(_checkout_completed(event_id, school.accounts["ann"], order))
+            *_signed(_checkout_completed(event_id, school.accounts["ann"], order, ref))
         )
         try:
             for at in (SEP_1, SEP_2):
@@ -550,6 +579,7 @@ class TestFiguresOfAPurchase:
                         events=events,
                         body_sha256=SHA,
                         catalog=CATALOG,
+                        test_mode=True,
                         test_purchases=False,
                         now=at,
                     )
@@ -582,13 +612,16 @@ class TestFiguresOfAPurchase:
         school = await _school(session_factory, schools, ["Python"], {"ann": False})
         fake = FakeProvider()
         token = uuid.uuid4().hex[:12]
+        ref = await _opened(session_factory, school.accounts["ann"], FAKE)
         headers, body = fake.webhook(
             PURCHASE,
             {
                 "custom_data": {
                     "account_id": str(school.accounts["ann"]),
                     "package_id": "starter",
+                    "checkout_ref": str(ref),
                 },
+                "product_id": "fake_price_starter",
                 "transaction_id": f"fake_txn_{token}",
                 "line_id": f"fake_line_{token}",
                 "amount_minor": 1200,
@@ -606,6 +639,7 @@ class TestFiguresOfAPurchase:
                     events=fake.parse_webhook(headers, body),
                     body_sha256=SHA,
                     catalog=CATALOG,
+                    test_mode=True,
                     test_purchases=False,
                     now=SEP_1,
                 )

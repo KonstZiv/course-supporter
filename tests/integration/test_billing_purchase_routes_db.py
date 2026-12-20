@@ -609,9 +609,10 @@ def _page(world: World, who: str) -> str:
 
 
 def _creem_paid(
-    creem: CreemProvider, metadata: dict[str, Any], order: str
+    creem: CreemProvider, metadata: dict[str, Any], order: str, product: str
 ) -> tuple[dict[str, str], bytes]:
-    """Creem's checkout.completed of a checkout with this metadata, signed."""
+    """Creem's checkout.completed of a checkout with this metadata and
+    product, signed."""
     body = json.dumps(
         {
             "id": f"evt_{order}",
@@ -625,7 +626,9 @@ def _creem_paid(
                     "amount_paid": 1198,
                     "currency": "EUR",
                     "status": "paid",
+                    "product": product,
                 },
+                "product": {"id": product, "object": "product"},
                 "units": 1,
                 "metadata": metadata,
             },
@@ -689,8 +692,13 @@ class TestCheckout:
             await _mark(session_factory, world, who)
             ref = (await _buy(client, who, "large")).json()["checkout_ref"]
             before = await _state(client, who, ref)
-            metadata = json.loads(world.sent[0].content)["metadata"]
-            headers, body = _creem_paid(creem, metadata, f"ord_{uuid.uuid4().hex[:12]}")
+            opened = json.loads(world.sent[0].content)
+            headers, body = _creem_paid(
+                creem,
+                opened["metadata"],
+                f"ord_{uuid.uuid4().hex[:12]}",
+                opened["product_id"],
+            )
             paid = await client.post(
                 f"/api/v1/billing/webhooks/{CREEM}", content=body, headers=headers
             )
@@ -783,11 +791,12 @@ class TestCheckout:
                 "checkout_not_found",
             )
 
-    async def test_a_purchase_naming_anothers_checkout_is_credited_unlinked(
+    async def test_a_purchase_naming_anothers_checkout_credits_nothing(
         self, session_factory: async_sessionmaker[AsyncSession], world: World
     ) -> None:
-        """The units go where the purchase says; the other checkout stays
-        pending, and no account learns of another's checkout."""
+        """Б-2: a purchase is credited only by its own checkout — naming
+        another account's, it is FAILED for a person, answered 200; both
+        checkouts stay pending, and no account learns of another's."""
         async with _client() as client:
             await _consent(client, Who.AUTHOR)
             await _consent(client, Who.STUDENT)
@@ -805,8 +814,7 @@ class TestCheckout:
             author_state = await _state(client, Who.AUTHOR, authors["checkout_ref"])
             student_state = await _state(client, Who.STUDENT, students["checkout_ref"])
         assert paid.status_code == 200
-        [batch] = await _batches(session_factory, student_id)
-        assert batch.units == 1000
+        assert await _batches(session_factory, student_id) == []
         assert author_state.json()["state"] == "pending"
         assert student_state.json()["state"] == "pending"
 

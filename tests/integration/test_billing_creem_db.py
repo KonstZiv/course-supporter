@@ -677,17 +677,20 @@ class TestRefundAtProvider:
             "processed"
         )
 
-    async def test_a_refund_of_an_unknown_order_fails_and_is_sent_again(
+    async def test_a_refund_of_an_unknown_order_fails_for_a_person(
         self, session_factory: async_sessionmaker[AsyncSession], world: World
     ) -> None:
+        """Б-2: a refund of an order the journal never credited — answered
+        200 (sending it again would not help), FAILED for a person."""
         unknown = world.id("ord", "unknown")
         async with _client() as client:
             done = refund_created(world, "lost", world.id("ref", "f"), unknown, 100)
-            assert (await _send(client, done)).status_code == 500
+            assert (await _send(client, done)).status_code == 200
         event = await _event(session_factory, world.id("evt", "lost"))
         assert (event.state, event.error) == (
             "failed",
-            f"BillingNotFoundError: no purchase batch of creem transaction {unknown}",
+            f"a refund of creem transaction {unknown}, a purchase that credited "
+            "nothing: no units taken, for a person to settle",
         )
 
 
@@ -714,17 +717,20 @@ class TestDispute:
         balance = await _balance(session_factory, batch.account_id)
         assert balance.difference == 0
 
-    async def test_a_dispute_of_an_unknown_order_fails(
+    async def test_a_dispute_of_an_unknown_order_fails_for_a_person(
         self, session_factory: async_sessionmaker[AsyncSession], world: World
     ) -> None:
+        """Б-2 (operator 2026-12-19): a dispute of an order the journal never
+        credited — answered 200, FAILED for a person."""
         async with _client() as client:
             opened = dispute_created(
                 world, "orphan", world.id("disp", "h"), world.id("ord", "none")
             )
-            assert (await _send(client, opened)).status_code == 500
-        assert (await _event(session_factory, world.id("evt", "orphan"))).state == (
-            "failed"
-        )
+            assert (await _send(client, opened)).status_code == 200
+        event = await _event(session_factory, world.id("evt", "orphan"))
+        assert event.state == "failed"
+        assert event.error is not None
+        assert event.error.endswith("for a person to settle")
 
     async def test_new_purchases_are_not_stopped(
         self, session_factory: async_sessionmaker[AsyncSession], world: World

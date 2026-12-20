@@ -471,6 +471,24 @@ class TestAStudentsLanguage:
         )
         assert len(await _jobs(db_session, document.id)) == 2
 
+    async def test_a_submission_skips_explanations_when_author_explained_every_question(
+        self, db_session: AsyncSession, seed_root_node: CourseNode
+    ) -> None:
+        document = await _written_test(
+            db_session,
+            seed_root_node,
+            _draft(explanation="Два в кубі — вісім."),
+        )
+        service = _service(db_session, seed_root_node.tenant_id)
+        publication = await service.publish(document.id)
+        await _finish_the_work(db_session, document.id)
+
+        await service.request_explanations(publication.version.id, "eng")
+
+        [course] = await _explanations(db_session, document.id)
+        assert course.language == "ukr"
+        assert len(await _jobs(db_session, document.id)) == 1
+
     async def test_a_submission_asks_for_the_version_it_was_taken_for(
         self, db_session: AsyncSession, seed_root_node: CourseNode
     ) -> None:

@@ -542,6 +542,80 @@ class TestLockAEndToEnd:
         assert delivered.attempt_receipt == stopped.attempt_receipt
         assert len(_reviewed(webhook)) == 1
 
+    async def test_a_copy_whose_finish_raises_is_asked_again(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        task_world: dict[str, Any],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """(g) Ultrareview of #779, 2: the copy's finish raises after
+        ``completed``, before the ``reviewed`` event. The run is re-queued,
+        the re-entry delivers, and the event goes out once. The copy holds
+        no reserve: the funds port is never asked for one."""
+        from arq import Retry
+
+        from course_supporter.homework import webhook as webhook_module
+
+        await _first_review(session_factory, task_world, tmp_path)
+        payloads = webhook_module.build_reviewed_payload
+        failed: list[int] = []
+
+        def _fails_once(*args: Any, **kwargs: Any) -> Any:
+            if not failed:
+                failed.append(1)
+                raise RuntimeError("the payload could not be built")
+            return payloads(*args, **kwargs)
+
+        monkeypatch.setattr(webhook_module, "build_reviewed_payload", _fails_once)
+        submission_id, job_id = await _submit(
+            session_factory, task_world, response_language="uk"
+        )
+        router, port, webhook = _NoModelRouter(), _PortDouble(), _webhook()
+
+        async def _run(job_try: int) -> None:
+            ctx = {
+                "session_factory": session_factory,
+                "stage_router": router,
+                "s3_client": _s3(_UTF8_LF, tmp_path / f"copy-{job_try}.py"),
+                "job_try": job_try,
+            }
+            with (
+                patch(
+                    "course_supporter.homework.path_runner.get_path_config",
+                    return_value=_shipped(),
+                ),
+                patch(
+                    "course_supporter.homework.path_runner.build_funds_port",
+                    return_value=port,
+                ),
+                patch(
+                    "course_supporter.homework.criteria_evaluation"
+                    ".build_criteria_list_service",
+                    return_value=_ListSource(task_world["in_force"]),
+                ),
+                patch("course_supporter.homework.webhook.deliver_webhook", new=webhook),
+            ):
+                await arq_process_homework(ctx, str(job_id), str(submission_id))
+
+        with capture_logs() as logs, pytest.raises(Retry):
+            await _run(1)
+
+        copied = await _row(session_factory, submission_id)
+        assert copied.status == "completed"
+        assert DEDUP_RECEIPT_KEY in (copied.attempt_receipt or {})
+        assert _reviewed(webhook) == []
+        assert [e["step"] for e in logs if e["event"] == "path_settle_retrying"] == [
+            "finish"
+        ]
+
+        await _run(2)
+
+        delivered = await _row(session_factory, submission_id)
+        assert delivered.status == "delivered"
+        assert len(_reviewed(webhook)) == 1, "one reviewed event"
+        assert router.calls == [] and port.reserved == []
+
 
 # ── б. The funds port ───────────────────────────────────────────────────────
 

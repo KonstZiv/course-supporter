@@ -8,6 +8,8 @@ inflates the whole stream to find the next header. The tests here pin the
 bounds ``security.archive`` puts on that listing:
 
 - the body of one meta header, and a smaller limit for a global one;
+- the total of meta header bodies, in whole blocks, with a floor and a
+  factor of the upload -- what bounds the CPU of parsing PAX records;
 - the number of meta headers in a row;
 - the member metadata the listing holds, counted as Python holds it;
 - the offset the stream may reach, with a floor for honest archives of many
@@ -66,6 +68,9 @@ _MEMBER_BASE = 420  # held per member besides its strings and wide numbers
 _GLOBAL_BODY_CEILING = 512  # body of one g header
 _META_RUN_CEILING = 4  # meta headers in a row before one member
 _GLOBAL_KEYWORDS_CEILING = 16
+# Task 4b (2026-12-20): the meta header bodies of one listing, in whole blocks.
+_META_BODY_FLOOR = 16 * _MIB
+_META_BODY_FACTOR = 2  # ... or this x the upload, if larger
 _GLOBAL_KEYWORDS_ALLOWED = {
     "comment": "homework",
     "mtime": "1700000000.5",
@@ -480,10 +485,14 @@ class TestMetaBudget:
     ) -> None:
         # tarfile builds a member inside the hook of the first meta header of
         # its run, so every hook of the run sees it: 30 000 members behind an
-        # x and an L header hold ~17 MB, counted three times ~52 MB.
+        # x and an L header hold ~17 MB, counted three times ~52 MB. Their
+        # 30.7 MB of meta header bodies pass the 16 MiB floor of that total,
+        # so 15 MiB of incompressible filler lifts the upload to where the
+        # total's factor admits them; the metadata budget stays at its floor.
         count = 30_000
         mtime = _pax_record("mtime", "1700000000")
-        chunks: list[bytes] = []
+        filler = random.Random(5).randbytes(15 * _MIB)  # noqa: S311 -- deterministic
+        chunks: list[bytes] = [*_member(b"junk/filler.bin", filler)]
         for i in range(count):
             name = b"junk/" + b"d" * 100 + b"/f%05d.txt\0" % i
             chunks += [
@@ -495,24 +504,34 @@ class TestMetaBudget:
             ]
         archive = _gzip([*chunks, *_member(b"kept.py", _PAYLOAD), _END])
         once = count * _held("junk/" + "d" * 100 + "/f00000.txt")
-        assert once < _META_FLOOR < 2 * once  # premise
+        budget = max(_META_FLOOR, _META_FACTOR * len(archive))
+        assert once < budget < 2 * once  # premise
+        assert _META_BODY_FLOOR < count * 2 * 512 < _META_BODY_FACTOR * len(archive)
         entries = _strict(archive, skip_matcher=_junk, budget=_AUTHORED_BUDGET)
         assert [e.arcname for e in entries] == ["kept.py"]
 
     def test_numbers_past_64_bits_count_at_their_held_size(self) -> None:
-        # A PAX uid and gid of 4 299 digits are held as ints of ~1.8 KB each:
-        # 20 000 such members held 264 MB from a 600 KB upload on main.
+        # A PAX uid and gid of 4 299 digits are held as ints of ~1.9 KB each:
+        # 20 000 such members held 264 MB from a 600 KB upload on main. The
+        # total of meta header bodies stops such members after ~1 900 (16 MiB
+        # of 8.5 KiB bodies), so 1 500 of them ride among 62 500 plain
+        # members, which alone stay under the budget: only the numbers carry
+        # the listing past it.
         body = _pax_record("uid", "7" * 4299) + _pax_record("gid", "7" * 4299)
-        count = 10_000
+        wide, plain = 1_500, 62_500
         chunks: list[bytes] = []
-        for i in range(count):
+        for i in range(wide):
             chunks += [
                 _header(b"././@PaxHeader", len(body), b"x"),
                 _pad(body),
-                _header(b"junk/f%05d.txt" % i, 0, b"0"),
+                _header(b"junk/w%05d.txt" % i, 0, b"0"),
             ]
+        chunks += [_header(b"junk/f%05d.txt" % i, 0, b"0") for i in range(plain)]
         archive = _gzip([*chunks, _END])
-        assert count * _held("junk/f00000.txt") < _META_FLOOR  # premise
+        held = (wide + plain) * _held("junk/f00000.txt")
+        numbers = wide * 2 * sys.getsizeof(int("7" * 4299))
+        assert held < _META_FLOOR < held + numbers  # premise
+        assert wide * len(_pad(body)) < _META_BODY_FLOOR  # premise
         _violation(
             lambda: _strict(archive, skip_matcher=_junk, budget=_AUTHORED_BUDGET),
             match="metadata",
@@ -522,8 +541,9 @@ class TestMetaBudget:
         # The mechanism: 200 members, each named by a 1 MiB GNU long name that
         # compresses ~1000x. tarfile keeps every name until the listing ends.
         # Under the authored budget the stream ceiling (232 MiB) would let all
-        # ~200 MiB of names pile up; the metadata budget stops them at its
-        # 32 MiB floor, 35.9 MB of traced peak measured -- hence 40 MiB.
+        # ~200 MiB of names pile up; the total of meta header bodies stops
+        # them at its 16 MiB floor, before the metadata budget's 32 MiB
+        # (35.9 MB of traced peak when that budget refused them).
         name = (b"n/" + b"0123456789abcdef" * 64 * 1024)[: _META_CEILING - 9]
         chunks: list[bytes] = []
         for i in range(200):
@@ -548,8 +568,65 @@ class TestMetaBudget:
             tracemalloc.stop()
         assert outcome is not None
         assert outcome.category is ErrorCategory.ARCHIVE_VIOLATION
-        assert "metadata" in str(outcome)
+        assert "meta header bodies" in str(outcome)
         assert peak < 40 * _MIB, f"peak {peak} bytes while refusing"
+
+
+# ── Total of meta header bodies ───────────────────────────────────
+
+
+def _empty_pax_runs(sizes: Sequence[int]) -> Iterator[bytes]:
+    """``x`` headers with zero bodies of ``sizes``, four before each member.
+
+    Zeros are an empty record set: tarfile stops parsing a body at its first
+    byte, so these headers spend the total without spending parse time.
+    """
+    for start in range(0, len(sizes), _META_RUN_CEILING):
+        for size in sizes[start : start + _META_RUN_CEILING]:
+            yield _header(b"././@PaxHeader", size, b"x")
+            remaining = -(-size // 512) * 512
+            while remaining:
+                n = min(remaining, _MIB)
+                yield b"\0" * n
+                remaining -= n
+        yield from _member(b"e%05d.py" % start, _PAYLOAD)
+
+
+class TestMetaBodyTotal:
+    def test_total_at_floor_accepted(self) -> None:
+        archive = _gzip([*_empty_pax_runs([_META_CEILING] * 16), _END])
+        assert 16 * _META_CEILING == _META_BODY_FLOOR  # premise: exactly at it
+        assert _META_BODY_FACTOR * len(archive) < _META_BODY_FLOOR  # premise
+        assert len(_strict(archive)) == 4
+
+    def test_total_over_floor_refused_before_reading(self) -> None:
+        # One block past the floor, and the stream ends with that header:
+        # the refusal must come before tarfile tries to read its body.
+        chunks = [
+            *_empty_pax_runs([_META_CEILING] * 16),
+            _header(b"././@PaxHeader", 1, b"x"),
+        ]
+        _violation(lambda: _strict(_gzip(chunks)), match="meta header bodies")
+
+    def test_padding_counts_as_a_whole_block(self) -> None:
+        # tarfile reads a body in whole blocks and parses records up to the
+        # first NUL, padding included: counted by declared size, headers of 1
+        # byte would parse 512 each. Here 32 769 of them pass the floor by one
+        # block while declaring 32 KiB in all.
+        count = _META_BODY_FLOOR // 512 + 1
+        archive = _gzip([*_empty_pax_runs([1] * count), _END])
+        _violation(lambda: _strict(archive), match="meta header bodies")
+
+    def test_upload_factor_raises_the_total(self) -> None:
+        # Real projects carry a meta header per member in a quarter of their
+        # upload or less; past the floor, the total follows the upload.
+        filler = random.Random(9).randbytes(9 * _MIB)  # noqa: S311 -- deterministic
+        sizes = [_META_CEILING] * 17
+        archive = _gzip(
+            [*_member(b"junk/filler.bin", filler), *_empty_pax_runs(sizes), _END]
+        )
+        assert _META_BODY_FLOOR < sum(sizes) < _META_BODY_FACTOR * len(archive)
+        assert len(_strict(archive, skip_matcher=_junk)) == 5
 
 
 # ── Stream ceiling ────────────────────────────────────────────────
@@ -1152,3 +1229,77 @@ def test_reproduction_archive_refused_with_flat_memory(
     assert m["category"] == ErrorCategory.ARCHIVE_VIOLATION.value
     assert m["growth"] < 32 * _MIB
     assert m["cpu"] < 5.0
+
+
+# The blocking finding of the PR #790 acceptance review (issue comment
+# 7884262147): every x header inside every per-header bound -- ~1 MiB, four
+# in a row, one cheap member per run -- of 6-byte records whose keyword and
+# value are invalid UTF-8, so tarfile raises and catches two
+# UnicodeDecodeError per record. Without a total the stream ceiling alone
+# bounded it: 361 845 bytes cost 61.3 s of CPU and were accepted through the
+# project entry, 63 523 bytes 10.2 s through homework.
+_FLOOD_RECORD = b"6 \xff=\xff\n"
+
+# Runs that fill each entry's stream ceiling: max(100 x upload, budget +
+# 32 MiB) is 232 MiB for a project submission (200 MiB) and 42 MiB for
+# homework Stage 1 (10 MiB); a run is 4 MiB + 512 bytes of stream.
+_FLOOD_RUNS = {"project-submission": 57, "homework-stage1": 10}
+
+
+def _pax_record_flood(runs: int) -> bytes:
+    body = _FLOOD_RECORD * ((_MIB - 512) // len(_FLOOD_RECORD))
+    block = _header(b"././@PaxHeader", len(body), b"x") + _pad(body)
+
+    def chunks() -> Iterator[bytes]:
+        for i in range(runs):
+            yield block * _META_RUN_CEILING
+            yield _header(b"e%05d.txt" % i, 0, b"0")
+        yield _END
+
+    return _gzip(chunks())
+
+
+# The entries are imported before the clock starts: a worker has them loaded,
+# and what is measured is the CPU one upload costs it.
+_FLOOD_MEASURE = r"""
+import json, resource, sys
+from course_supporter.normalizer import _PROJECT_NORMALIZE_LIMITS, normalize_archive
+from course_supporter.security.exceptions import SecurityRejectedError
+from course_supporter.security.stage1 import run_stage1
+def cpu():
+    r = resource.getrusage(resource.RUSAGE_SELF)
+    return r.ru_utime + r.ru_stime
+data = open(sys.argv[1], "rb").read()
+cpu0 = cpu()
+try:
+    if sys.argv[2] == "project-submission":
+        # What arq_process_homework runs for a project submission
+        # (homework/project_submission.py), and the base-normalize worker.
+        normalize_archive(data, archive_kind="tar.gz", limits=_PROJECT_NORMALIZE_LIMITS)
+    else:
+        run_stage1(filename="work.tar.gz", content=data, context="homework")
+    outcome = {"accepted": True}
+except SecurityRejectedError as exc:
+    outcome = {"accepted": False, "category": exc.category.value, "msg": str(exc)}
+print(json.dumps({"size": len(data), "cpu": cpu() - cpu0, **outcome}))
+"""
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("entry", sorted(_FLOOD_RUNS))
+def test_pax_record_flood_refused_within_seconds(entry: str, tmp_path: Path) -> None:
+    path = tmp_path / "work.tar.gz"
+    path.write_bytes(_pax_record_flood(_FLOOD_RUNS[entry]))
+    proc = subprocess.run(  # noqa: S603 -- fixed argv: this interpreter + own script
+        [sys.executable, "-c", _FLOOD_MEASURE, str(path), entry],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=900,
+    )
+    m = json.loads(proc.stdout.strip().splitlines()[-1])
+    print(f"\n{entry}: {json.dumps(m)}")
+    assert m["size"] < 400_000  # premise: the small upload of the finding
+    assert m["category"] == ErrorCategory.ARCHIVE_VIOLATION.value
+    assert "meta header bodies" in m["msg"]
+    assert m["cpu"] < 5.0, f"{m['cpu']:.1f} s of CPU from {m['size']} bytes"

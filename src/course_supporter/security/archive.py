@@ -30,7 +30,8 @@ each entry syntactically and structurally before yielding.
    members, and inflates the stream to find each next header.
    :func:`_open_tar_gz_bounded` checks every header before tarfile acts on
    it -- a meta header body over 1 MiB (a global PAX header body over 512
-   bytes), more than 4 meta headers in a row, a negative size, a global PAX
+   bytes), meta header bodies past max(16 MiB, 2 x archive_bytes) in all,
+   more than 4 meta headers in a row, a negative size, a global PAX
    keyword outside a short list of archive-wide ones (or more than 16), a
    sparse member, or a header or meta body past the stream ceiling
    (max(100 x archive_bytes, unzipped budget + 32 MiB) of decompressed
@@ -47,8 +48,9 @@ each entry syntactically and structurally before yielding.
 3. **Bombs (CPU-bound decompression)** -- bounded by bytes, not by time.
    ZIP members are inflated only after their declared size and ratio pass,
    and reading stops at the byte budget; a tar.gz is inflated no further
-   than one 512-byte header block past the stream ceiling of layer 2, and
-   the body of each global PAX header is capped at 512 bytes, which bounds
+   than one 512-byte header block past the stream ceiling of layer 2, the
+   meta header bodies tarfile parses are capped in total (layer 2), and the
+   body of each global PAX header is capped at 512 bytes, which bounds
    every value tarfile parses again for each member. No wall-clock limit is
    applied here, and none can be assumed upstream: callers include ARQ
    workers (base-archive normalization), outside any HTTP request timeout.
@@ -89,13 +91,13 @@ each entry syntactically and structurally before yielding.
    ``verify_extension_matches_content`` (extension matches content).
 
 8. **PAX headers** -- bounded, not vetted: an oversized body (a global one
-   over 512 bytes), a run of meta headers, a global keyword outside the
-   archive-wide list, any ``GNU.sparse.*`` record, a negative ``size`` and
-   names that push the held member metadata past its budget are refused
-   during the listing (layer 2). The other extended records are
-   parsed by ``tarfile`` and otherwise trusted; a PAX ``path`` override
-   becomes the member name and passes the same arcname checks as any other
-   name.
+   over 512 bytes), bodies past their total, a run of meta headers, a
+   global keyword outside the archive-wide list, any ``GNU.sparse.*``
+   record, a negative ``size`` and names that push the held member
+   metadata past its budget are refused during the listing (layer 2). The
+   other extended records are parsed by ``tarfile`` and otherwise trusted;
+   a PAX ``path`` override becomes the member name and passes the same
+   arcname checks as any other name.
 
 9. **Denylist skip (№14 jurisdiction split)** -- the member loop
    separates HOSTILITY (traversal / symlink / device: whole-archive
@@ -217,12 +219,13 @@ _MAX_TAR_META_RUN = 4
 # up to max(_TAR_META_FLOOR, _TAR_META_UPLOAD_FACTOR x the upload). tarfile
 # keeps every member until the listing ends, so this is what bounds that
 # memory; the stream ceiling alone let it reach ~100x the upload. Meta header
-# bodies are not counted: each is at most _MAX_TAR_META_BYTES, at most
+# bodies are not counted here: each is at most _MAX_TAR_META_BYTES, at most
 # _MAX_TAR_META_RUN come in a row, and they are released once their member
-# is built. Honest archives stay under the upload factor, but many small
-# files in a skipped folder go far past it (12 000 files of 200 bytes from a
-# 1.4 MB upload) and empty files compress 108x: no factor of the upload tells
-# those apart from an attack, an absolute floor does. 32 MiB holds 47 000-
+# is built (their total, a CPU bound, is _TAR_META_BODY_FLOOR's). Honest
+# archives stay under the upload factor, but many small files in a skipped
+# folder go far past it (12 000 files of 200 bytes from a 1.4 MB upload) and
+# empty files compress 108x: no factor of the upload tells those apart from
+# an attack, an absolute floor does. 32 MiB holds 47 000-
 # 68 000 members of any compressibility (names of 30-140 characters). The
 # traced peak stays near the budget: 36.8 MB when 40 names of 1 MiB ending
 # in an emoji are refused, 33.0 MB for 60 000 members carrying global values
@@ -235,6 +238,27 @@ _TAR_META_UPLOAD_FACTOR = 2
 # TarInfo object (__slots__), its numbers, an emptied pax_headers dict and a
 # list slot -- 420 bytes, measured on CPython 3.13.2 and 3.13.18.
 _TAR_MEMBER_BASE = 420
+
+# Total of the meta header bodies one tar.gz listing may read: max(floor,
+# factor x the upload). tarfile parses PAX records one at a time in Python,
+# and the bounds above hold per header or per member, so a stream of them
+# costs CPU in proportion to the stream ceiling: 6-byte records of invalid
+# UTF-8, four ~1 MiB x headers before each empty member, took 61 s of CPU
+# from a 362 KB upload (0.21-0.27 s a MiB). Counted in whole 512-byte blocks,
+# as tarfile reads a body: its PAX parser walks the padding too, up to the
+# first NUL, so counting declared sizes would let headers declaring 1 byte
+# parse 512 bytes of records each. Honest PAX writers put an x before every
+# member (macOS bsdtar by default, GNU tar --format=posix, tarfile), GNU tar
+# an L before every path past 100 characters -- a block each: 15.4 MB for
+# 30 000 such paths, 14.6 MB for a real front-end project of 28 608 members.
+# The floor covers both; a MiB of the worst records costs ~0.25 s of CPU, so
+# 16 MiB refuses such a stream within ~4 s. Real projects take a quarter of
+# their upload or less (those 28 608 members came in 73 MB; with a Python
+# venv beside them, 67 237 members took 34.4 MB of a 304 MB upload), so the
+# factor -- the metadata budget's -- admits them past the floor; beyond
+# 8 MiB of upload the worst case grows ~0.5 s a further MiB.
+_TAR_META_BODY_FLOOR = 16 * 1024 * 1024
+_TAR_META_BODY_UPLOAD_FACTOR = 2
 
 _TAR_META_TYPES = frozenset(
     {
@@ -787,8 +811,10 @@ class _TarListing:
 
     stream_ceiling: int
     held_budget: int
+    meta_body_budget: int
     meta_run: int = 0
     held_bytes: int = 0
+    meta_body_bytes: int = 0
     # Hooks in progress: tarfile builds a member inside the hook of the first
     # meta header of its run, so the member is final only at depth 0.
     depth: int = 0
@@ -801,15 +827,16 @@ class _BoundedTarInfo(tarfile.TarInfo):
     source documents as the extension point for subclasses; the subclass is
     passed through the public ``tarinfo=`` argument of :func:`tarfile.open`.
     The checks therefore run inside ``tarfile.open`` and ``getmembers()``:
-    those on the 512-byte header itself -- the stream ceiling included --
-    before a meta header's body is read; the member metadata budget once
-    the member is built and its meta records applied, counted once per
-    member; the stream ceiling again before tarfile seeks -- inflates --
-    towards the next header. A negative size in the header is refused with
-    the header; one a PAX ``size`` record sets is refused in ``_block``,
-    through which tarfile rounds every size it reads or skips, or -- where
-    tarfile never rounds it (a directory's size) -- once the member is
-    built. So are the member's ``GNU.sparse.*`` records. Each raises
+    those on the 512-byte header itself -- the stream ceiling and the total
+    of meta header bodies included -- before a meta header's body is read;
+    the member metadata budget once the member is built and its meta
+    records applied, counted once per member; the stream ceiling again
+    before tarfile seeks -- inflates -- towards the next header. A negative
+    size in the header is refused with the header; one a PAX ``size``
+    record sets is refused in ``_block``, through which tarfile rounds
+    every size it reads or skips, or -- where tarfile never rounds it (a
+    directory's size) -- once the member is built. So are the member's
+    ``GNU.sparse.*`` records. Each raises
     ``ARCHIVE_VIOLATION``.
 
     ``listing`` is set per archive by :func:`_open_tar_gz_bounded`.
@@ -875,6 +902,13 @@ class _BoundedTarInfo(tarfile.TarInfo):
                 f"tar {self.type!r} header body at offset {self.offset} passes "
                 f"the stream ceiling {listing.stream_ceiling}"
             )
+        if is_meta:
+            listing.meta_body_bytes += body
+            if listing.meta_body_bytes > listing.meta_body_budget:
+                raise _tar_violation(
+                    f"tar.gz meta header bodies reach {listing.meta_body_bytes} "
+                    f"bytes > limit {listing.meta_body_budget}"
+                )
 
         listing.depth += 1
         try:
@@ -969,6 +1003,9 @@ def _open_tar_gz_bounded(
     * a meta header body (``L`` / ``K`` / ``x`` / ``X`` / ``g``) over
       :data:`_MAX_TAR_META_BYTES`, a global one (``g``) over
       :data:`_MAX_TAR_GLOBAL_PAX_BYTES`;
+    * meta header bodies past ``max(_TAR_META_BODY_FLOOR,
+      _TAR_META_BODY_UPLOAD_FACTOR * len(archive_bytes))`` in all, counted
+      in whole 512-byte blocks;
     * more than :data:`_MAX_TAR_META_RUN` meta headers in a row;
     * member metadata the listing holds -- :data:`_TAR_MEMBER_BASE` per
       member plus its name, linkname, uname and gname as Python holds them
@@ -1011,6 +1048,9 @@ def _open_tar_gz_bounded(
             max_unzipped_size + _TAR_META_FLOOR,
         ),
         held_budget=max(_TAR_META_FLOOR, _TAR_META_UPLOAD_FACTOR * len(archive_bytes)),
+        meta_body_budget=max(
+            _TAR_META_BODY_FLOOR, _TAR_META_BODY_UPLOAD_FACTOR * len(archive_bytes)
+        ),
     )
 
     class _ForThisArchive(_BoundedTarInfo):

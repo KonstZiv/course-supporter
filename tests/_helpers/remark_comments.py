@@ -142,7 +142,10 @@ class FakeRemarkComments:
         submission_id: uuid.UUID,
         answers: Sequence[MentorAnswer],
     ) -> None:
-        """K4's write, in memory: once per reply and review, the reply marked."""
+        """K4's write, in memory: once per reply and review, the reply unmarked.
+
+        As the store: the mark waits for the review's result (M-47, No 13).
+        """
         self.tenants.append(tenant_id)
         for answer in answers:
             reply = next(c for c in self.comments if c.id == answer.reply_id)
@@ -173,9 +176,6 @@ class FakeRemarkComments:
                         created_at=_EPOCH + timedelta(minutes=len(self.comments)),
                     )
                 )
-            self.comments[self.comments.index(reply)] = replace(
-                reply, answered_in_submission_id=submission_id
-            )
 
     async def answers_in_review(
         self, *, tenant_id: uuid.UUID, submission_id: uuid.UUID

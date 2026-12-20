@@ -25,7 +25,12 @@ Interface:
 
 What "the replies to answer" are:
     The student's replies that no review has answered yet
-    (``answered_in_submission_id`` empty) to the remarks of ANY of their
+    (``answered_in_submission_id`` empty, or naming no live submission in
+    ``completed`` / ``delivered``; a review marks the replies it answered
+    only with its result, so a review that failed — before its result or
+    after it — leaves a reply to answer: M-47, finding 13; ultrareview of
+    #779, 1 and 3) to the
+    remarks of ANY of their
     attempts at the task read against the version of the task in force now
     — every live submission of theirs on the task that got a review, the
     attempt ledger's own notion
@@ -120,7 +125,12 @@ class RemarkCommentRepository(Protocol):
     ) -> list[CommentRecord]:
         """Every comment of the scope's work on these remarks.
 
-        Both authors, oldest first (by ``created_at``, then by ``id``).
+        Every reply of the student, but under a reply only the Mentor's answer
+        of the submission its mark names, ``completed`` or ``delivered``;
+        oldest first (by ``created_at``, then by ``id``). A reply's
+        ``answered_in_submission_id`` is handed back only while it names a
+        live submission ``completed`` or ``delivered``; otherwise it is empty,
+        and the reply unanswered.
         """
         ...
 
@@ -129,8 +139,9 @@ class RemarkCommentRepository(Protocol):
     ) -> list[CommentRecord]:
         """The student's replies on these submissions no review has answered.
 
-        Each reply once, oldest first across the submissions, judged or not;
-        no submissions, no replies.
+        No mark, or a mark that names no live submission ``completed`` or
+        ``delivered``. Each reply once, oldest first across the submissions,
+        judged or not; no submissions, no replies.
         """
         ...
 
@@ -149,9 +160,10 @@ class RemarkCommentRepository(Protocol):
     ) -> None:
         """Keep the Mentor's answers given in the review of ``submission_id``.
 
-        Each under its reply, which is marked answered by that submission;
-        once per reply and review — an answer given again is rewritten in
-        place (task 12a, K4).
+        Each under its reply; once per reply and review — an answer given
+        again is rewritten in place (task 12a, K4). The reply is not marked
+        answered here: the body of the path marks it in the commit that
+        stores the review's result (M-47, finding 13).
         """
         ...
 

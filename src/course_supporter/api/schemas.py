@@ -20,6 +20,7 @@ from pydantic import (
 
 from course_supporter.billing.statement import StatementLineKind
 from course_supporter.criteria_kinds import CriteriaLayer
+from course_supporter.email_address import single_email_address
 from course_supporter.feedback_kinds import FeedbackKind, FeedbackValue
 from course_supporter.homework.criteria_edit_service import (
     CriteriaReasonCode,
@@ -1786,11 +1787,14 @@ class AuthorInterfaceLanguageResponse(BaseModel):
 class RecoveryEmailRequest(BaseModel):
     """Request body for POST /portal/recovery-email (set/change; protected).
 
-    The email is validated only minimally — a single ``@`` with a non-empty
-    local part and domain (RP6): deliverability is proven by the confirm flow
+    The email is validated only minimally — exactly one address: a single
+    ``@`` with a non-empty local part and domain, and none of the characters
+    that would make it a list, a display name or a header injection
+    (:func:`single_email_address`). Deliverability is proven by the confirm flow
     (the mail must arrive and its token be redeemed), not a strict RFC
-    validator, so no ``email-validator`` dependency is pulled in. ``max_length``
-    mirrors the ``String(320)`` column so an overflow is a 422, not a DB error.
+    validator, so no ``email-validator`` dependency is pulled in. The case is
+    kept as typed. ``max_length`` mirrors the ``String(320)`` column so an
+    overflow is a 422, not a DB error.
     """
 
     email: str = Field(
@@ -1802,11 +1806,7 @@ class RecoveryEmailRequest(BaseModel):
     @field_validator("email")
     @classmethod
     def _validate_email_shape(cls, v: str) -> str:
-        local, sep, domain = v.strip().partition("@")
-        if not sep or not local or not domain:
-            msg = "email must contain a local part and a domain (e.g. name@example.com)"
-            raise ValueError(msg)
-        return v.strip()
+        return single_email_address(v)
 
 
 class RecoveryEmailResponse(BaseModel):
@@ -2011,13 +2011,8 @@ class StudentEnrollmentsResponse(BaseModel):
 
 
 def _email_shape(raw: str) -> str:
-    """A single ``@`` with a local part and a domain (as the recovery email;
-    the confirm mail proves the rest); lower-cased, as stored."""
-    local, sep, domain = raw.strip().partition("@")
-    if not sep or not local or not domain:
-        msg = "email must contain a local part and a domain (e.g. name@example.com)"
-        raise ValueError(msg)
-    return raw.strip().lower()
+    """One plain address (:func:`single_email_address`), lower-cased, as stored."""
+    return single_email_address(raw).lower()
 
 
 def _must_be_adult(value: bool) -> bool:
@@ -3880,8 +3875,10 @@ class BillingCheckoutStateResponse(BaseModel):
 
     state: Literal["pending", "credited", "failed"] = Field(
         description="pending: no purchase yet (ask again; it stays pending if "
-        "the payer never paid); credited: the package's units arrived; failed: "
-        "the provider reported the payment failed (no provider reports it yet)."
+        "the payer never paid, and also when the purchase is recorded as not "
+        "credited, for a person to settle); credited: the package's units "
+        "arrived; failed: the provider reported the payment failed (no "
+        "provider reports it yet)."
     )
     package_id: str = Field(description="The package of the checkout.")
     units: int | None = Field(

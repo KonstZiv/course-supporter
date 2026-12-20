@@ -247,6 +247,9 @@ class _SessionFactory:
 async def _failed_with(exc: Exception) -> tuple[list[dict[str, Any]], AsyncMock, Any]:
     """What ``_fail_the_submission`` logs, writes and tells the webhook."""
     repo = MagicMock()
+    # The failure line reads the status first: a review already given
+    # (completed / delivered) is not failed (M-47, finding 3).
+    repo.get_by_id = AsyncMock(return_value=None)
     repo.update_status = AsyncMock()
     notify = AsyncMock()
     with (

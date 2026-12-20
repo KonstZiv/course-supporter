@@ -87,6 +87,7 @@ CATALOG = Catalog(
         Package(id="starter", units=1000, prices_minor={"EUR": 990}, active=True),
     ),
     providers={CREEM: {"starter": "prod_starter"}},
+    providers_live={CREEM: {"starter": "prod_starter_live"}},
 )
 
 
@@ -212,9 +213,27 @@ def routes(
 
 
 async def _paid(
-    creem: CreemProvider, account_id: uuid.UUID, order: str, amount_paid: int = 990
+    factory: async_sessionmaker[AsyncSession],
+    creem: CreemProvider,
+    account_id: uuid.UUID,
+    order: str,
+    amount_paid: int = 990,
 ) -> Response:
-    """Creem's signed ``checkout.completed`` of the starter package."""
+    """Creem's signed ``checkout.completed`` of the starter package, of a
+    checkout the platform opened, its product of the provider's mode (Б-2)."""
+    ref = uuid.uuid4()
+    async with factory() as session:
+        session.add(
+            BillingCheckout(
+                id=ref,
+                account_id=account_id,
+                package_id="starter",
+                provider=CREEM,
+                provider_checkout_id=f"ch_{order}",
+            )
+        )
+        await session.commit()
+    product = CATALOG.provider_item(CREEM, "starter", test_mode=creem.test_mode)
     body = json.dumps(
         {
             "id": f"evt_{order}",
@@ -228,9 +247,15 @@ async def _paid(
                     "amount_paid": amount_paid,
                     "currency": "EUR",
                     "status": "paid",
+                    "product": product,
                 },
+                "product": {"id": product, "object": "product"},
                 "units": 1,
-                "metadata": {"account_id": str(account_id), "package_id": "starter"},
+                "metadata": {
+                    "account_id": str(account_id),
+                    "package_id": "starter",
+                    "checkout_ref": str(ref),
+                },
             },
         }
     ).encode()
@@ -255,7 +280,7 @@ class TestMarkOnCredit:
         assert creem.test_mode
         world.providers.append(creem)
 
-        response = await _paid(creem, world.student_account, _order())
+        response = await _paid(session_factory, creem, world.student_account, _order())
 
         assert response.status_code == 200, response.text
         [(batch, mark)] = await _marks(session_factory, world.student_account)
@@ -271,7 +296,7 @@ class TestMarkOnCredit:
         assert not creem.test_mode
         world.providers.append(creem)
 
-        response = await _paid(creem, world.student_account, _order())
+        response = await _paid(session_factory, creem, world.student_account, _order())
 
         assert response.status_code == 200, response.text
         [(batch, mark)] = await _marks(session_factory, world.student_account)
@@ -285,7 +310,7 @@ class TestMarkOnCredit:
         world.providers.append(creem)
         world.marked_only = True
 
-        response = await _paid(creem, world.student_account, _order())
+        response = await _paid(session_factory, creem, world.student_account, _order())
 
         assert response.status_code == 200, response.text
         [(batch, mark)] = await _marks(session_factory, world.student_account)
@@ -307,7 +332,9 @@ class TestMarkOnCredit:
         world.providers.append(creem)
         world.marked_only = True
 
-        response = await _paid(creem, world.author_account, _order(), amount_paid=0)
+        response = await _paid(
+            session_factory, creem, world.author_account, _order(), amount_paid=0
+        )
 
         assert response.status_code == 200, response.text
         [(batch, mark)] = await _marks(session_factory, world.author_account)
@@ -332,7 +359,7 @@ class TestMarkOnCredit:
             "course_supporter.billing.payments.webhooks.link_purchase",
             AsyncMock(side_effect=RuntimeError("after the credit and the mark")),
         ):
-            response = await _paid(creem, world.student_account, order)
+            response = await _paid(session_factory, creem, world.student_account, order)
 
         assert response.status_code == 500
         assert await _marks(session_factory, world.student_account) == []
@@ -354,8 +381,8 @@ class TestMarkOnCredit:
         world.providers.append(creem)
         order = _order()
 
-        first = await _paid(creem, world.student_account, order)
-        again = await _paid(creem, world.student_account, order)
+        first = await _paid(session_factory, creem, world.student_account, order)
+        again = await _paid(session_factory, creem, world.student_account, order)
 
         assert (first.status_code, again.status_code) == (200, 200)
         [(_, mark)] = await _marks(session_factory, world.student_account)

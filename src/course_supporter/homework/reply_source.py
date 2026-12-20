@@ -41,7 +41,9 @@ Keeping the answers:
     answers are committed with the explanation and the checkpoint that marks
     the stage done, or rolled back with them — never half of them. The store
     writes one answer per reply and review: a stage run again rewrites its
-    answer in place.
+    answer in place. The replies are marked answered later, in the commit
+    that stores the review's result (the body of the path, M-47, finding 13):
+    a run that fails before its result leaves them to the next review.
 """
 
 from __future__ import annotations

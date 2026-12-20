@@ -205,7 +205,8 @@ class MovementKind(StrEnum):
     PLATFORM_COVERED = "platform_covered"
     """Units of an action the platform bore; no batch: a platform-initiated
     re-processing, or the cost over the reserve of a payer without credit
-    (BIL-E: a student, an author without credit)."""
+    (BIL-E: a student, an author without credit) — for a review, also the cost
+    over the price shown before it."""
 
     REFUND_HOLD = "refund_hold"
     """Free units of a purchase batch blocked while the provider reviews a

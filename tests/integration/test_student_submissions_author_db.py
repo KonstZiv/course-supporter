@@ -618,8 +618,11 @@ async def world(
         )
         await s.flush()
         # The talk under the review: two replies of the student on the first
-        # attempt, and the Mentor's answer to the first in the second review.
-        question = await a_stored_comment(s, a1, item_id="c1", minute=0)
+        # attempt, and the Mentor's answer to the first in the second review —
+        # which marks it, as the commit of that review's result does.
+        question = await a_stored_comment(
+            s, a1, item_id="c1", minute=0, answered_in=a2.id
+        )
         await a_stored_comment(
             s,
             a1,

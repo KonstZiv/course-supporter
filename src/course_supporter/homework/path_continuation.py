@@ -256,7 +256,8 @@ async def sweep_frozen_revisions(
 
     What it looks for: the jobs of homework submissions that recorded a
     checkpoint, newest first per revision, held by one of
-    :data:`CONFIGURATION_FREEZES`. Revisions held for funds are left alone, and
+    :data:`CONFIGURATION_FREEZES` while the submission is still ``received``,
+    the status such a hold leaves. Revisions held for funds are left alone, and
     so is every job of today's Mentor — those write no checkpoint at all, which
     is what makes them invisible here without a single special case.
 
@@ -273,7 +274,8 @@ async def sweep_frozen_revisions(
     dispatched = 0
     async with session_factory() as session:
         rows = await session.execute(
-            select(Job)
+            select(Job, HomeworkSubmission.status)
+            .join(HomeworkSubmission, HomeworkSubmission.id == Job.subject_id)
             .where(
                 Job.subject_type == _SUBJECT_TYPE,
                 Job.stage_progress.isnot(None),
@@ -283,10 +285,17 @@ async def sweep_frozen_revisions(
         )
         seen: set[uuid.UUID] = set()
         held: list[Job] = []
-        for job in rows.scalars():
+        for job, status in rows.tuples():
             if job.subject_id is None or job.subject_id in seen:
                 continue
             seen.add(job.subject_id)  # newest first, so this is the latest one
+            if status != HomeworkStatus.RECEIVED.value:
+                # A ceiling holds a revision in ``received``. In any other
+                # status its road went on or ended — failed, refused, reviewed
+                # — whatever the last checkpoint still says: a continuation
+                # that failed keeps the hold it was continued from (M-47,
+                # finding 7).
+                continue
             checkpoint = _checkpoint_of(job)
             if checkpoint is not None and checkpoint.frozen_reason in (
                 CONFIGURATION_FREEZES

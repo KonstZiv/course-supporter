@@ -396,17 +396,49 @@ async def move_node(
     tenant: PrepDep,
     session: SessionDep,
 ) -> NodeResponse:
-    """Move a node to a new parent (or to root).
+    """Move a node to a new parent within the same course.
 
-    Cycle detection is enforced. Set ``parent_id`` to ``null``
-    to make the node a root. Returns 422 if the move would create a cycle.
+    A node can only be moved under another node in the same course.
+    Course root nodes cannot be moved, and ``parent_id: null`` is
+    rejected with 422. Cycle detection is enforced; returns 422 if
+    the move would create a cycle.
     """
-    await _require_node_for_tenant(session, tenant.tenant_id, node_id)
+    node = await _require_node_for_tenant(session, tenant.tenant_id, node_id)
     repo = CourseNodeRepository(session)
 
     # Validate target parent belongs to the same tenant
     if body.parent_id is not None:
         await _require_node_for_tenant(session, tenant.tenant_id, body.parent_id)
+
+    if body.parent_id is None:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "A node can be moved only within its course; "
+                "moving it to the root is not allowed. "
+                "Choose a parent node in the same course."
+            ),
+        )
+
+    if getattr(node, "parent_id", None) is None:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "A course root cannot be moved. "
+                "Move its sections within the course instead."
+            ),
+        )
+
+    node_root = await repo.get_root_for(node_id, tenant_id=tenant.tenant_id)
+    target_root = await repo.get_root_for(body.parent_id, tenant_id=tenant.tenant_id)
+    if node_root is None or target_root is None or node_root.id != target_root.id:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "A node can be moved only within its course. "
+                "Choose a parent node in the same course."
+            ),
+        )
 
     try:
         node = await repo.move(node_id, body.parent_id)

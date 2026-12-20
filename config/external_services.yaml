@@ -53,8 +53,9 @@
 #   2026-10-30: gemini-3.6-flash / gemini-3.8-flash pinned at Google's
 #   introductory price (0.0015/0.0075 -> 0.00075/0.00375 per 1k, cached
 #   0.000075), which ends 2026-12-31. The Gemini price revision is due by
-#   2026-12-20; a dated test turns red from that day while either model still
-#   carries the introductory price (TestGeminiIntroductoryPriceGuard).
+#   2026-12-27 (moved 2026-12-20 by coordinator decision; the revision itself
+#   is a separate change); a dated test turns red from that day while either
+#   model still carries the introductory price (TestGeminiIntroductoryPriceGuard).
 # 2026-11-05 BIL-A (catalog 2026-11-05.1): claude-sonnet-5-5 added (prices
 #   read 2026-11-05 on platform.claude.com/docs/en/about-claude/pricing) as
 #   the new anthropic_default_model; Sonnet 4.5 retires 2026-11-30. No other
@@ -285,8 +286,10 @@ providers:
         # $0.075 / $0.15 per 1M). The catalog carries the introductory price,
         # in force through 2026-12-31; register rows are priced exact at it
         # until the next revision. From 2027-01-01 Google bills $1.50 / $7.50
-        # (cached $0.15), so the Gemini price revision is due by 2026-12-20 —
-        # TestGeminiIntroductoryPriceGuard turns red from that day. Neither the
+        # (cached $0.15), so the Gemini price revision is due by 2026-12-27
+        # (moved 2026-12-20 by coordinator decision; the revision itself is a
+        # separate change) — TestGeminiIntroductoryPriceGuard turns red from
+        # that day. Neither the
         # pricing page nor the model page names the day the introductory price
         # started, so price_effective_from stays empty.
         capabilities: [vision, json_mode, long_context]
@@ -308,8 +311,10 @@ providers:
         # $0.075 / $0.15 per 1M). The catalog carries the introductory price,
         # in force through 2026-12-31; register rows are priced exact at it
         # until the next revision. From 2027-01-01 Google bills $1.50 / $7.50
-        # (cached $0.15), so the Gemini price revision is due by 2026-12-20 —
-        # TestGeminiIntroductoryPriceGuard turns red from that day. Neither the
+        # (cached $0.15), so the Gemini price revision is due by 2026-12-27
+        # (moved 2026-12-20 by coordinator decision; the revision itself is a
+        # separate change) — TestGeminiIntroductoryPriceGuard turns red from
+        # that day. Neither the
         # pricing page nor the model page names the day the introductory price
         # started, so price_effective_from stays empty.
         capabilities: [vision, json_mode, schema_strict, long_context]

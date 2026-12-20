@@ -611,3 +611,50 @@ class TestInterfaceLanguageEmails:
         assert len(reset_mails) == 1
         assert reset_mails[0]["language"] is None
         assert reset_mails[0]["context"]["ttl"] == "30 хвилин"
+
+
+class TestRecoveryEmailOneAddress:
+    """A list of addresses is a 422 and nothing is mailed."""
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            "me@evil.com, victim@x.com, v2@y.com",
+            "a@b.com;c@d.com",
+            "A <a@b.com>",
+            "a@b.com\r\nBcc: x@y.com",
+        ],
+    )
+    async def test_a_list_of_addresses_is_422_and_not_mailed(
+        self,
+        client: AsyncClient,
+        seed: dict[str, uuid.UUID],
+        fake_arq: _FakeArq,
+        raw: str,
+    ) -> None:
+        await _provision(client, "listy")
+        token = await _token(client, seed["tenant_id"], "listy")
+        fake_arq.clear()
+
+        resp = await client.post(
+            "/api/v1/portal/recovery-email",
+            json={"email": raw},
+            headers=_auth(token),
+        )
+
+        assert resp.status_code == 422, resp.text
+        assert fake_arq.calls == []
+
+    async def test_a_plain_address_is_still_accepted(
+        self, client: AsyncClient, seed: dict[str, uuid.UUID], fake_arq: _FakeArq
+    ) -> None:
+        await _provision(client, "plain")
+        token = await _token(client, seed["tenant_id"], "plain")
+        resp = await client.post(
+            "/api/v1/portal/recovery-email",
+            json={"email": "Plain.Name@example.com"},
+            headers=_auth(token),
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["recovery_email"] == "Plain.Name@example.com"
+        assert len(fake_arq.emails("email_confirm")) == 1

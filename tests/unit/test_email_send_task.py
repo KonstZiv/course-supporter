@@ -12,10 +12,23 @@ from unittest.mock import AsyncMock, patch
 
 import aiosmtplib
 import pytest
+import structlog
+from structlog.testing import capture_logs
 
+from course_supporter.workers import email_send
 from course_supporter.workers.email_send import arq_send_email
 
 _SEND = "course_supporter.workers.email_send.send_email"
+
+
+@pytest.fixture(autouse=True)
+def _fresh_logger(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The module's logger swapped for a fresh one.
+
+    A logger bound by an earlier test is cached (``cache_logger_on_first_use``)
+    with the processors of that test and would slip past ``capture_logs``.
+    """
+    monkeypatch.setattr(email_send, "logger", structlog.get_logger())
 
 
 def _ctx() -> dict[str, Any]:
@@ -130,3 +143,36 @@ class TestTransientPropagates:
                 to="s@example.com",
                 context=_reset_context(),
             )
+
+
+class TestBadRecipient:
+    """Second line of defence: a list of addresses is never sent to."""
+
+    @patch(_SEND, new_callable=AsyncMock)
+    async def test_a_list_of_addresses_is_not_sent(self, mock_send: AsyncMock) -> None:
+        result = await arq_send_email(
+            _ctx(),
+            message_id="password_reset",
+            to="a@b.com, c@d.com",
+            context=_reset_context(),
+        )
+        assert result == {"sent": False, "error": "bad_recipient"}
+        mock_send.assert_not_awaited()
+
+    @patch(_SEND, new_callable=AsyncMock)
+    async def test_the_warning_has_no_address_and_no_domain(
+        self, mock_send: AsyncMock
+    ) -> None:
+        with capture_logs() as logs:
+            await arq_send_email(
+                _ctx(),
+                message_id="password_reset",
+                to="me@evil-domain.test, victim@x.com",
+                context=_reset_context(),
+            )
+        warnings = [e for e in logs if e["log_level"] == "warning"]
+        assert len(warnings) == 1
+        assert warnings[0]["message_id"] == "password_reset"
+        assert "evil-domain" not in str(warnings[0])
+        assert "victim" not in str(warnings[0])
+        mock_send.assert_not_awaited()

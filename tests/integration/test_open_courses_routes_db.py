@@ -236,6 +236,50 @@ class TestSignupRefusals:
         missing = await client.post(url, json=body)
         assert (false.status_code, missing.status_code) == (422, 422)
 
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            "me@evil.com, victim@x.com, v2@y.com",
+            "a@b.com;c@d.com",
+            "A <a@b.com>",
+            "a@b.com\r\nBcc: x@y.com",
+        ],
+    )
+    async def test_a_list_of_addresses_422_nothing_stored_or_mailed(
+        self,
+        client: AsyncClient,
+        world: World,
+        arq: FakeArq,
+        session_factory: async_sessionmaker[AsyncSession],
+        raw: str,
+    ) -> None:
+        key = await open_link(client, world.course)
+        before = await _count(session_factory, PortalSignup.tenant_id, world.tenant_a)
+
+        resp = await signup(client, world.tenant_a, key, "listy", raw)
+
+        assert resp.status_code == 422, resp.text
+        after = await _count(session_factory, PortalSignup.tenant_id, world.tenant_a)
+        assert after == before
+        assert arq.emails() == []
+
+    async def test_login_by_email_with_a_list_of_addresses_422(
+        self, client: AsyncClient
+    ) -> None:
+        resp = await client.post(
+            "/api/v1/portal/login-by-email",
+            json={"email": "me@evil.com, victim@x.com", "password": "whatever pass"},
+        )
+        assert resp.status_code == 422, resp.text
+
+    async def test_a_plain_address_signup_is_still_202(
+        self, client: AsyncClient, world: World, arq: FakeArq
+    ) -> None:
+        key = await open_link(client, world.course)
+        resp = await signup(client, world.tenant_a, key, "plain", "Plain@Example.com")
+        assert resp.status_code == 202, resp.text
+        assert [m["to"] for m in arq.emails()] == ["plain@example.com"]
+
     async def test_another_terms_revision_409(
         self, client: AsyncClient, world: World
     ) -> None:

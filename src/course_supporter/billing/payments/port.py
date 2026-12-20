@@ -55,17 +55,20 @@ from the port: only an adapter whose provider has the API answers it):
       the provider knows no such transaction.
 
 Normalized events:
-    :class:`PurchaseCompleted`, :class:`RefundApproved`,
-    :class:`RefundRejected`, :class:`Chargeback`, :class:`Unknown` — the
-    union :data:`ProviderEvent`. ``event_id`` is unique per provider and per
-    normalized event: when one event of a provider becomes several (a
-    transaction of several lines), the adapter gives each its own id (say,
-    the event's id and the line's). Amounts are minor units (cents) of an
-    ISO 4217 currency; ``amount_paid_minor`` of a purchase is what the payer
-    paid, tax included, ``tax_minor`` and ``fee_minor`` the tax inside it and
-    the provider's fee when the event carries them (None otherwise, Б-3).
+    :class:`PurchaseCompleted`, :class:`PurchaseUnreadable`,
+    :class:`RefundApproved`, :class:`RefundRejected`, :class:`Chargeback`,
+    :class:`Unknown` — the union :data:`ProviderEvent`. ``event_id`` is
+    unique per provider and per normalized event: when one event of a
+    provider becomes several (a transaction of several lines), the adapter
+    gives each its own id (say, the event's id and the line's). Amounts are
+    minor units (cents) of an ISO 4217 currency; ``amount_paid_minor`` of a
+    purchase is what the payer paid, tax included, ``tax_minor`` and
+    ``fee_minor`` the tax inside it and the provider's fee when the event
+    carries them (None otherwise, Б-3).
     Ids are 1 to 64 characters; an event that breaks a rule of its shape is
-    :class:`InvalidWebhookError`.
+    :class:`InvalidWebhookError` — except a signed purchase, which an adapter
+    that cannot read it as one gives as :class:`PurchaseUnreadable` (Б-2):
+    recorded FAILED for a person to settle, never refused.
 
 Personal data:
     None crosses the port. A provider knows the payer's e-mail, name and
@@ -235,13 +238,22 @@ class PurchaseCompleted:
     (the event then fails and waits for a person)."""
     checkout_ref: uuid.UUID | None = None
     """From the custom data of the checkout: the platform's own number of it;
-    None when the event names none (a checkout opened before the numbers)."""
+    None when the event names none; such a purchase is not credited (it fails
+    for a person)."""
     package_id: str
+    """From the custom data of the checkout: the package the payer asked for.
+    The payer can write it (a provider's public link takes custom data), so
+    it alone credits nothing: the checkout and the product must agree (Б-2,
+    ``webhooks.py``)."""
     amount_paid_minor: int
     """What the payer paid, tax included."""
     currency: str
     transaction_id: str
     line_id: str
+    product_id: str | None = None
+    """The provider's id of the product paid for (Creem: the checkout's
+    ``product``), as the catalog names it (``Catalog.provider_item``); None
+    when the event names none (the purchase then fails, Б-2)."""
     tax_minor: int | None = None
     """The tax inside ``amount_paid_minor``, in ``currency``, when the event
     carries it (Б-3)."""
@@ -253,9 +265,69 @@ class PurchaseCompleted:
         _check_id(self.package_id, "a package id")
         _check_id(self.transaction_id, "a transaction id")
         _check_id(self.line_id, "a line id")
+        _check_id(self.product_id, "a product id")
         _check_money(self.amount_paid_minor, self.currency)
         _check_money(self.tax_minor, None)
         _check_money(self.fee_minor, None)
+
+
+@dataclass(frozen=True, kw_only=True)
+class PurchaseUnreadable:
+    """A signed purchase the adapter cannot read as one (Б-2).
+
+    No package, no amount, more than one unit, a field out of shape: nothing
+    is credited, and the event is recorded FAILED for a person to settle
+    (answered 2xx: the provider repeating it would not help). It is the
+    provider's purchase all the same, so its row is a ``purchase_completed``.
+    The fields are what could be read — each None when it could not, or when
+    it breaks its rule.
+    """
+
+    kind: ClassVar[EventKind] = EventKind.PURCHASE_COMPLETED
+    event_id: str
+    provider_type: str
+    occurred_at: datetime | None
+    reason: str
+    """Why it is not a purchase, in plain words, without personal data."""
+    account_id: uuid.UUID | None = None
+    package_id: str | None = None
+    amount_minor: int | None = None
+    currency: str | None = None
+    """Of ``amount_minor``; both or neither."""
+    transaction_id: str | None = None
+
+    def __post_init__(self) -> None:
+        _check_common(self.event_id, self.provider_type, self.occurred_at)
+        if not self.reason:
+            raise InvalidWebhookError("an unreadable purchase says why")
+        _check_id(self.package_id, "a package id")
+        _check_id(self.transaction_id, "a transaction id")
+        if (self.amount_minor is None) != (self.currency is None):
+            raise InvalidWebhookError("an amount goes with its currency")
+        _check_money(self.amount_minor, self.currency)
+
+    @staticmethod
+    def readable_id(value: object) -> str | None:
+        """``value`` when it is an id the journal keeps, else None."""
+        if isinstance(value, str) and 0 < len(value) <= MAX_ID_LENGTH:
+            return value
+        return None
+
+    @staticmethod
+    def readable_money(
+        amount: object, currency: object
+    ) -> tuple[int | None, str | None]:
+        """The amount and its currency when both keep their rules, else
+        (None, None)."""
+        if (
+            isinstance(amount, int)
+            and not isinstance(amount, bool)
+            and amount >= 0
+            and isinstance(currency, str)
+            and _CURRENCY.fullmatch(currency) is not None
+        ):
+            return amount, currency
+        return None, None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -343,7 +415,12 @@ class Unknown:
 
 
 ProviderEvent = (
-    PurchaseCompleted | RefundApproved | RefundRejected | Chargeback | Unknown
+    PurchaseCompleted
+    | PurchaseUnreadable
+    | RefundApproved
+    | RefundRejected
+    | Chargeback
+    | Unknown
 )
 """A normalized event, as :meth:`PaymentProvider.parse_webhook` returns it."""
 

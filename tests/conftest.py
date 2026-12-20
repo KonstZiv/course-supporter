@@ -1,5 +1,6 @@
 """Shared pytest fixtures."""
 
+import os
 import shutil
 from collections.abc import Iterator
 
@@ -21,6 +22,13 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     )
 
 
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line(
+        "markers",
+        "slow: a measurement that takes seconds (skipped unless RUN_SLOW=1)",
+    )
+
+
 def pytest_collection_modifyitems(
     config: pytest.Config, items: list[pytest.Item]
 ) -> None:
@@ -38,6 +46,9 @@ def pytest_collection_modifyitems(
     # presence (auto-skip if absent), not a CLI flag, so the skip reason
     # names its own dependency cleanly.
     ffmpeg_missing = shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None
+    # Long measurements are opt-in, as the real-API smoke tests are with
+    # RUN_SMOKE: a plain run stays fast, ``RUN_SLOW=1`` runs them too.
+    slow_skipped = not os.getenv("RUN_SLOW")
 
     for item in items:
         for marker_name, (should_skip, reason_msg) in skip_conditions.items():
@@ -45,6 +56,8 @@ def pytest_collection_modifyitems(
                 item.add_marker(pytest.mark.skip(reason=reason_msg))
         if ffmpeg_missing and "requires_ffmpeg" in item.keywords:
             item.add_marker(pytest.mark.skip(reason="needs ffmpeg/ffprobe on PATH"))
+        if slow_skipped and "slow" in item.keywords:
+            item.add_marker(pytest.mark.skip(reason="slow: set RUN_SLOW=1 to run"))
 
 
 @pytest.fixture(autouse=True)

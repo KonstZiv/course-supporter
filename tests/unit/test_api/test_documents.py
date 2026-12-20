@@ -14,17 +14,29 @@ KD14 detail schema). Magic-byte mismatch coverage lives at the
 library tier (``tests/unit/security/test_stage1.py``).
 """
 
+import asyncio
 import io
+import random
+import threading
+import time
 import uuid
+from collections.abc import Coroutine
 from datetime import UTC, datetime
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import ASGITransport, AsyncClient, Response
 
 from course_supporter.api.app import app
 from course_supporter.api.deps import get_arq_redis, get_current_tenant, get_s3_client
 from course_supporter.auth.context import TenantContext
+from course_supporter.homework.test_object_service import TestObjectService
+from course_supporter.homework.test_yaml import (
+    DraftRefusalCode,
+    DraftRefusedError,
+    RefusalPlace,
+)
 from course_supporter.storage.authored_document_repository import (
     AuthoredDocumentRepository,
 )
@@ -142,6 +154,7 @@ async def client(
 
 
 RUN_STAGE1_AT_DOCUMENTS = "course_supporter.api.routes.documents.run_stage1"
+LOAD_TEST_YAML_AT_DOCUMENTS = "course_supporter.api.routes.documents.load_test_yaml"
 
 
 class TestDocumentUploadValidation:
@@ -557,3 +570,259 @@ class TestConfirmUpload:
             )
         assert resp.status_code == 404
         assert "not found in S3" in resp.json()["detail"]
+
+
+# -- Zone 2 No. 25: the authored file is checked off the event loop --
+
+_HEAVY_SECONDS = 0.4
+"""How long the stand-in for a heavy check holds its thread."""
+
+_TICK = 0.01
+
+_VOCABULARY = (
+    "і в на що як не та це до для з за про від але або коли якщо також "
+    "студент урок тема курс матеріал завдання програма функція змінна "
+    "значення Python код рядок список словник цикл умова приклад результат"
+)
+_WORDS = _VOCABULARY.split()
+
+
+def _cp1251_markdown(nbytes: int) -> bytes:
+    """Ukrainian Markdown in cp1251: a file Stage 1 must recover, not just read."""
+    rnd = random.Random(1)  # noqa: S311 -- reproducible filler, not a secret
+    lines: list[str] = []
+    total = 0
+    while total < nbytes:
+        line = " ".join(rnd.choice(_WORDS) for _ in range(12)) + ".\n"
+        lines.append(line)
+        total += len(line)
+    return "".join(lines).encode("cp1251")
+
+
+async def _longest_stall_while(
+    request: Coroutine[Any, Any, Response],
+) -> tuple[Response, float]:
+    """Run ``request`` beside a 10 ms ticker; the response and the longest gap.
+
+    The gap is how long every other coroutine on the loop waited while the
+    request was handled: a few ticks when the route awaits its heavy work, the
+    whole of that work when the route runs it on the loop.
+    """
+    gaps: list[float] = []
+    done = asyncio.Event()
+
+    async def ticker() -> None:
+        last = time.perf_counter()
+        while not done.is_set():
+            await asyncio.sleep(_TICK)
+            now = time.perf_counter()
+            gaps.append(now - last)
+            last = now
+
+    async def call() -> Response:
+        try:
+            return await request
+        finally:
+            done.set()
+
+    response, _ = await asyncio.gather(call(), ticker())
+    # Found more than zero: the ticker really ran while the request did.
+    assert gaps
+    return response, max(gaps)
+
+
+class _HeavyCheck:
+    """A stand-in for a CPU-bound check: holds its thread, records which one."""
+
+    def __init__(self, *, raises: Exception | None = None) -> None:
+        self.threads: list[int] = []
+        self._raises = raises
+
+    def __call__(self, *_args: Any, **_kwargs: Any) -> MagicMock:
+        self.threads.append(threading.get_ident())
+        time.sleep(_HEAVY_SECONDS)  # blocks whatever thread runs it
+        if self._raises is not None:
+            raise self._raises
+        return MagicMock()
+
+
+class TestTheFileIsCheckedOffTheEventLoop:
+    """Zone 2 No. 25: the routes await the file's check in a worker thread.
+
+    ``create_document``, ``confirm_upload`` and a test's YAML on the document
+    route run a synchronous, CPU-bound check of the uploaded file (Stage 1, and
+    for a test the YAML parse). Run inline in the ``async def`` route, it stops every
+    other request for as long as it takes -- 3.6 s for a 5 MiB cp1251 file.
+    Each test replaces the check with one that holds its thread for 0.4 s and
+    asserts the loop kept ticking meanwhile, and that the check ran on another
+    thread than the loop's.
+    """
+
+    async def test_multipart_upload(
+        self, client: AsyncClient, node_id: uuid.UUID
+    ) -> None:
+        heavy = _HeavyCheck()
+        with (
+            patch.object(
+                CourseNodeRepository,
+                "get_by_id",
+                return_value=_mock_node(node_id=node_id),
+            ),
+            patch.object(
+                AuthoredDocumentRepository, "create", return_value=_mock_entry()
+            ),
+            patch(ENQUEUE_FUNC, new_callable=AsyncMock, return_value=_mock_job()),
+            patch(RUN_STAGE1_AT_DOCUMENTS, side_effect=heavy),
+        ):
+            response, stall = await _longest_stall_while(
+                client.post(
+                    f"/api/v1/nodes/{node_id}/documents",
+                    data={"source_type": "text"},
+                    files={
+                        "file": ("lesson.md", io.BytesIO(b"# x\n"), "text/markdown")
+                    },
+                )
+            )
+        assert response.status_code == 201
+        assert len(heavy.threads) == 1
+        assert heavy.threads[0] != threading.get_ident()
+        assert stall < _HEAVY_SECONDS / 2
+
+    async def test_confirmed_upload(
+        self, client: AsyncClient, node_id: uuid.UUID, mock_s3: AsyncMock
+    ) -> None:
+        mock_s3.head_object = AsyncMock(return_value={"ContentLength": 4})
+        mock_s3.get_object = AsyncMock(return_value=b"# x\n")
+        heavy = _HeavyCheck()
+        key = f"tenants/{STUB_TENANT.tenant_id}/nodes/{node_id}/abc/lesson.md"
+        with (
+            patch.object(
+                CourseNodeRepository,
+                "get_by_id",
+                return_value=_mock_node(node_id=node_id),
+            ),
+            patch.object(
+                AuthoredDocumentRepository, "create", return_value=_mock_entry()
+            ),
+            patch(ENQUEUE_FUNC, new_callable=AsyncMock, return_value=_mock_job()),
+            patch(RUN_STAGE1_AT_DOCUMENTS, side_effect=heavy),
+        ):
+            response, stall = await _longest_stall_while(
+                client.post(
+                    f"/api/v1/nodes/{node_id}/documents/confirm-upload",
+                    json={"key": key, "source_type": "text"},
+                )
+            )
+        assert response.status_code == 201
+        assert len(heavy.threads) == 1
+        assert heavy.threads[0] != threading.get_ident()
+        assert stall < _HEAVY_SECONDS / 2
+
+    async def test_a_tests_yaml(self, client: AsyncClient, node_id: uuid.UUID) -> None:
+        """The YAML is read (Stage 1 inside) off the loop; a refusal stays one."""
+        heavy = _HeavyCheck(
+            raises=DraftRefusedError(
+                DraftRefusalCode.TEST_YAML_UNREADABLE,
+                "the file is not YAML: stand-in",
+                RefusalPlace(),
+            )
+        )
+        root = MagicMock()
+        root.id = uuid.uuid4()
+        with (
+            patch.object(
+                CourseNodeRepository,
+                "get_by_id",
+                return_value=_mock_node(node_id=node_id),
+            ),
+            patch.object(CourseNodeRepository, "get_root_for", return_value=root),
+            patch.object(
+                TestObjectService,
+                "course_language",
+                new_callable=AsyncMock,
+                return_value="ukr",
+            ),
+            patch(LOAD_TEST_YAML_AT_DOCUMENTS, side_effect=heavy),
+        ):
+            response, stall = await _longest_stall_while(
+                client.post(
+                    f"/api/v1/nodes/{node_id}/documents",
+                    data={"source_type": "text", "task_type": "test"},
+                    files={"file": ("quiz.yaml", io.BytesIO(b"x: 1\n"), "text/yaml")},
+                )
+            )
+        assert response.status_code == 422
+        assert response.json()["detail"]["code"] == "TEST_YAML_UNREADABLE"
+        assert len(heavy.threads) == 1
+        assert heavy.threads[0] != threading.get_ident()
+        assert stall < _HEAVY_SECONDS / 2
+
+
+@pytest.mark.slow
+class TestALargeRecoveredFileLeavesTheLoopFree:
+    """Zone 2 No. 25, measured: a real 5 MiB cp1251 file through real Stage 1.
+
+    Stage 1 on this file takes seconds (3.6 s on the reference machine); it
+    runs in a worker thread, so a 10 ms ticker beside the request keeps
+    ticking. The thread shares the GIL with the loop, so a tick can be late by
+    one long regex scan (tenths of a second), never by the whole check.
+    """
+
+    async def test_multipart_upload(
+        self, client: AsyncClient, node_id: uuid.UUID
+    ) -> None:
+        raw = _cp1251_markdown(5 * 1024 * 1024)
+        with (
+            patch.object(
+                CourseNodeRepository,
+                "get_by_id",
+                return_value=_mock_node(node_id=node_id),
+            ),
+            patch.object(
+                AuthoredDocumentRepository, "create", return_value=_mock_entry()
+            ),
+            patch(ENQUEUE_FUNC, new_callable=AsyncMock, return_value=_mock_job()),
+        ):
+            started = time.perf_counter()
+            response, stall = await _longest_stall_while(
+                client.post(
+                    f"/api/v1/nodes/{node_id}/documents",
+                    data={"source_type": "text", "language": "ukr"},
+                    files={"file": ("lesson.md", io.BytesIO(raw), "text/markdown")},
+                )
+            )
+            took = time.perf_counter() - started
+        assert response.status_code == 201, response.text
+        # Found more than zero: the request really did seconds of work.
+        assert took > 1.0
+        assert stall < 0.5, f"request {took:.2f}s, longest stall {stall:.2f}s"
+
+    async def test_confirmed_upload(
+        self, client: AsyncClient, node_id: uuid.UUID, mock_s3: AsyncMock
+    ) -> None:
+        raw = _cp1251_markdown(5 * 1024 * 1024)
+        mock_s3.head_object = AsyncMock(return_value={"ContentLength": len(raw)})
+        mock_s3.get_object = AsyncMock(return_value=raw)
+        key = f"tenants/{STUB_TENANT.tenant_id}/nodes/{node_id}/abc/lesson.md"
+        with (
+            patch.object(
+                CourseNodeRepository,
+                "get_by_id",
+                return_value=_mock_node(node_id=node_id),
+            ),
+            patch.object(
+                AuthoredDocumentRepository, "create", return_value=_mock_entry()
+            ),
+            patch(ENQUEUE_FUNC, new_callable=AsyncMock, return_value=_mock_job()),
+        ):
+            started = time.perf_counter()
+            response, stall = await _longest_stall_while(
+                client.post(
+                    f"/api/v1/nodes/{node_id}/documents/confirm-upload",
+                    json={"key": key, "source_type": "text", "language": "ukr"},
+                )
+            )
+            took = time.perf_counter() - started
+        assert response.status_code == 201, response.text
+        assert took > 1.0
+        assert stall < 0.5, f"request {took:.2f}s, longest stall {stall:.2f}s"

@@ -18,7 +18,8 @@ Purpose:
     * :func:`preparation_started` / :func:`preparation_ended` — the criteria
       decomposition a submission runs; never waits for the author's units.
     * :func:`billing_note` — what a student is told about a review that cost
-      more than its reserve (notification 6.3).
+      more than was charged: more than its reserve, or than the price shown
+      before the submission (notification 6.3).
 
     Every function here is a no-op while charging is off, and for a payer it
     does not apply to (:func:`.charging.charging_applies`): nothing is written
@@ -801,7 +802,12 @@ async def billing_note(
     session: AsyncSession, submission_id: uuid.UUID
 ) -> dict[str, Any] | None:
     """``{kind, cost_units: F, charged_units: B}`` when the student's review
-    cost more than its reserve and the platform took the rest; else ``None``.
+    cost more than was charged to them and the platform took the rest; else
+    ``None``.
+
+    B is ``min(F, P, R)`` (:func:`.charging.finish`): the review cost more than
+    the price P shown before the submission, or than the reserve R. The kind
+    keeps its name, ``cost_over_reserve``, for the clients that read it.
 
     Only for a review the student paid for: what an author pays under a rule
     is not the student's to read.

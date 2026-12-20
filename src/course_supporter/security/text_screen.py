@@ -40,6 +40,7 @@ Pipeline order (cheap-fail-fast, the order Stage 1 has always used):
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Final, Literal
@@ -190,12 +191,18 @@ def _screen(
             )
     hits = find_all(searchable)
 
-    for index in zero_width_at:
-        flags.append(_flag(name, where, security_view, index, ZERO_WIDTH))
+    # Each view's line breaks are found once, so placing every flag on its
+    # line costs a binary search, not a count from the start of the text.
+    if zero_width_at:
+        view_breaks = _line_breaks(security_view)
+        for index in zero_width_at:
+            flags.append(_flag(name, where, view_breaks, index, ZERO_WIDTH))
     # Cutting characters out changes no line break, so a match's line in the
     # searchable view is its line in the text.
-    for pattern, start in hits:
-        flags.append(_flag(name, where, searchable, start, pattern.category))
+    if hits:
+        searchable_breaks = _line_breaks(searchable)
+        for pattern, start in hits:
+            flags.append(_flag(name, where, searchable_breaks, start, pattern.category))
 
     ordered = order_flags(flags)
     for flag in ordered:
@@ -281,12 +288,44 @@ def _cut(text: str, indices: list[int]) -> str:
     return "".join(ch for i, ch in enumerate(text) if i not in drop)
 
 
+def _line_breaks(text: str) -> list[int]:
+    """Where each line feed of ``text`` stands, found in one pass.
+
+    Input: a text. Output: the offsets of its ``"\\n"`` characters, in
+    ascending order -- what :func:`_line_at` searches. Only ``"\\n"`` breaks
+    a line: ``"\\r\\n"`` is one break, at its ``"\\n"``, and a lone
+    ``"\\r"`` is none.
+    """
+    breaks: list[int] = []
+    at = text.find("\n")
+    while at != -1:
+        breaks.append(at)
+        at = text.find("\n", at + 1)
+    return breaks
+
+
+def _line_at(breaks: Sequence[int], index: int) -> int:
+    """The line, counted from 1, that holds ``text[index]``.
+
+    Input: ``_line_breaks(text)`` and an index into the same ``text``.
+    Output: one more than the number of line feeds before ``index`` -- the
+    same number ``text.count("\\n", 0, index) + 1`` gives, by a binary search
+    instead of a count from the start of the text.
+    """
+    return bisect_left(breaks, index) + 1
+
+
 def _flag(
     source: str,
     where: Literal["content", "name"],
-    text: str,
+    breaks: Sequence[int],
     index: int,
     category: str,
 ) -> ScreenFlag:
-    line = None if where == "name" else text.count("\n", 0, index) + 1
+    """A flag for what was noticed at ``index`` of a text.
+
+    ``breaks`` is :func:`_line_breaks` of the text ``index`` points into; the
+    flag's line comes from it. A name's flag carries no line.
+    """
+    line = None if where == "name" else _line_at(breaks, index)
     return ScreenFlag(source=source, where=where, line=line, category=category)

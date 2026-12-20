@@ -22,6 +22,7 @@ Routes
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import hashlib
 import uuid
@@ -610,6 +611,42 @@ def _title_from_file(name: str) -> str:
     return base[:MAX_TITLE_CHARS]
 
 
+def _read_test_file(
+    content: bytes, *, language: str | None, filename: str, name_source: str
+) -> LoadedDraft:
+    """A test's YAML file read as a draft, and named.
+
+    The synchronous, CPU-bound part of :func:`_create_written_test_from_file`
+    -- Stage 1 over the file and the YAML parse (``load_test_yaml``), the
+    screens of a name taken from the file (``screen_texts``) -- in one
+    function, so the route awaits it in a worker thread
+    (``await asyncio.to_thread(_read_test_file, ...)``) instead of running it
+    on the event loop.
+
+    Args:
+        content: The file's bytes.
+        language: The course's language, for Stage 1 and the screens.
+        filename: The file's name, as Stage 1 reads its extension.
+        name_source: The name the test takes when the file gives no
+            ``title`` -- the request's ``filename`` or the file's name, its
+            YAML extension dropped (:func:`_title_from_file`).
+
+    Returns:
+        The draft, with the file's ``title`` or else ``name_source``'s.
+
+    Raises:
+        DraftRefusedError: The file breaks a rule of the format.
+        SecurityRejectedError: A Stage 1 screen refused the file or a text.
+    """
+    loaded = load_test_yaml(content, language=language, filename=filename)
+    if loaded.title is None:
+        loaded = screen_texts(
+            LoadedDraft(title=_title_from_file(name_source), body=loaded.body),
+            language=language,
+        )
+    return loaded
+
+
 async def _create_written_test_from_file(
     *,
     session: AsyncSession,
@@ -647,14 +684,14 @@ async def _create_written_test_from_file(
     service = TestObjectService(session, ReadOnlyQueue())
     language = await service.course_language(root.id)
     try:
-        loaded = load_test_yaml(
-            content, language=language, filename=file.filename or "test.yaml"
+        # Off the event loop: Stage 1 and the YAML parse are CPU-bound.
+        loaded = await asyncio.to_thread(
+            _read_test_file,
+            content,
+            language=language,
+            filename=file.filename or "test.yaml",
+            name_source=filename or file.filename or "",
         )
-        if loaded.title is None:
-            named = _title_from_file(filename or file.filename or "")
-            loaded = screen_texts(
-                LoadedDraft(title=named, body=loaded.body), language=language
-            )
     except DraftRefusedError as exc:
         raise draft_refused(exc) from exc
     except SecurityRejectedError as exc:
@@ -833,17 +870,25 @@ async def create_document(
             pass
         else:
             try:
-                run_stage1(
+                languages = await _verification_languages(
+                    session,
+                    node_id=node_id,
+                    tenant_id=tenant.tenant_id,
+                    explicit=language,
+                )
+                # Off the event loop: seconds of CPU on a large file. The
+                # thread still shares the GIL, so one long regex scan of a
+                # very large text can hold the loop for part of a second.
+                await asyncio.to_thread(
+                    run_stage1,
                     filename=upload_filename,
                     content=upload_content,
                     context="authored",
-                    languages=await _verification_languages(
-                        session,
-                        node_id=node_id,
-                        tenant_id=tenant.tenant_id,
-                        explicit=language,
-                    ),
+                    languages=languages,
                 )
+                # On the loop: PyMuPDF must not run in two threads at once,
+                # and the API's other PyMuPDF reads (a homework document's
+                # text, for a quote) run on the loop thread.
                 _enforce_presentation_slide_cap(source_type, upload_ext, upload_content)
             except SecurityRejectedError as exc:
                 raise HTTPException(
@@ -866,7 +911,7 @@ async def create_document(
     uploaded_s3_key: str | None = None
     if file is not None:
         # KD-2.1-E — Strategy A: SHA-256 from the bytes already loaded
-        # for Stage 1 (line ~217 above). No streaming wrapper needed --
+        # for Stage 1 (``run_stage1`` above). No streaming wrapper needed --
         # Stage 1 forces full-bytes-in-memory anyway, hash compute is
         # zero marginal cost on those same bytes. Closes DD-1.1-1
         # (AuthoredDocument.raw_hash never populated production-wide).
@@ -1070,7 +1115,8 @@ async def confirm_upload(
         actual_filename = body.filename or body.key.rsplit("/", 1)[-1]
 
         # KD-2.1-D — full Stage 1 on the confirm_upload path. Mirrors the
-        # multipart create_document Stage 1 block (lines ~192-233). Size
+        # multipart create_document Stage 1 block (``run_stage1`` in a worker
+        # thread, then the slide cap). Size
         # pre-check via head_response.ContentLength fast-fails before the
         # bytes fetch; full Stage 1 (libmagic MIME + extension match +
         # archive structure + unicode + regex) gates AuthoredDocument
@@ -1101,17 +1147,25 @@ async def confirm_upload(
             pass
         else:
             try:
-                run_stage1(
+                languages = await _verification_languages(
+                    session,
+                    node_id=node_id,
+                    tenant_id=tenant.tenant_id,
+                    explicit=body.language,
+                )
+                # Off the event loop: seconds of CPU on a large file. The
+                # thread still shares the GIL, so one long regex scan of a
+                # very large text can hold the loop for part of a second.
+                await asyncio.to_thread(
+                    run_stage1,
                     filename=actual_filename,
                     content=body_bytes,
                     context="authored",
-                    languages=await _verification_languages(
-                        session,
-                        node_id=node_id,
-                        tenant_id=tenant.tenant_id,
-                        explicit=body.language,
-                    ),
+                    languages=languages,
                 )
+                # On the loop: PyMuPDF must not run in two threads at once,
+                # and the API's other PyMuPDF reads (a homework document's
+                # text, for a quote) run on the loop thread.
                 _enforce_presentation_slide_cap(
                     body.source_type, upload_ext, body_bytes
                 )

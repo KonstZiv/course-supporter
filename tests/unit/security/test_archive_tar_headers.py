@@ -12,7 +12,10 @@ recursion), in total metadata (tarfile keeps every member until the listing
 ends) and in negative sizes on Python 3.13.18, while the stream ceiling got a
 floor for honest archives of many tiny files. The second review round added
 a list of the only keywords a global PAX header may carry, a refusal of any
-``GNU.sparse.*`` record, and negative sizes that ``_block`` never sees.
+``GNU.sparse.*`` record, and negative sizes that ``_block`` never sees. The
+fourth round caps a global PAX header body at 512 bytes and makes the budget
+count the member metadata the listing holds (strings at their Python size)
+instead of raw header blocks.
 
 The ratified numbers are written out below rather than imported, so a change
 to any of them has to change this file as well.
@@ -61,6 +64,8 @@ _META_CEILING = _MIB  # body of one L / K / x / X / g header
 _RATIO = 100  # next header at most this many times the upload size ...
 _META_FLOOR = 32 * _MIB  # ... or the unzip budget plus this, if larger
 _META_FACTOR = 2  # metadata budget: max(_META_FLOOR, this x the upload)
+_MEMBER_BASE = 420  # held per member besides its strings and wide numbers
+_GLOBAL_BODY_CEILING = 512  # body of one g header
 _META_RUN_CEILING = 4  # meta headers in a row before one member
 _GLOBAL_KEYWORDS_CEILING = 16
 _GLOBAL_KEYWORDS_ALLOWED = {
@@ -128,6 +133,11 @@ def _letters(n: int, seed: int) -> bytes:
     trip the stream ceiling before the bound under test is reached.
     """
     return random.Random(seed).randbytes(n).translate(_LETTERS)  # noqa: S311
+
+
+def _held(*strings: str) -> int:
+    """What the budget counts for one member with these strings."""
+    return _MEMBER_BASE + sum(sys.getsizeof(s) for s in strings if s)
 
 
 def _gzip(chunks: Iterable[bytes]) -> bytes:
@@ -425,17 +435,90 @@ class TestMetaRun:
 
 class TestMetaBudget:
     def test_many_headers_over_budget_rejected(self) -> None:
-        # 70 000 empty members under a skipped folder: 36 MB of headers, past
-        # the 32 MiB floor yet inside the stream ceiling; tarfile would keep
-        # every one of them (~460 bytes each).
-        count = 70_000
+        # 80 000 empty members under a skipped folder: 38 MB of held member
+        # metadata, past the 32 MiB floor, in 41 MB of stream, inside the
+        # ceiling; tarfile would keep every one of them.
+        count = 80_000
         archive = _gzip(
             [*(_header(b"junk/f%05d.txt" % i, 0, b"0") for i in range(count)), _END]
         )
         ceiling = max(_RATIO * len(archive), _BUDGET + _META_FLOOR)
         budget = max(_META_FLOOR, _META_FACTOR * len(archive))
-        assert budget < count * 512 < ceiling  # premise: only the budget is crossed
+        assert budget < count * _held("junk/f00000.txt")  # premise
+        assert count * 512 < ceiling  # premise: only the budget is crossed
         _violation(lambda: _strict(archive, skip_matcher=_junk), match="metadata")
+
+    def test_wide_names_count_at_their_held_size(self) -> None:
+        # Fourth review round: one character outside the BMP makes tarfile
+        # hold a name at four bytes a character. 40 names of 1 MiB ending in
+        # an emoji: counted by encoded bytes ~32 piled up (133 MB traced);
+        # counted as held, the 9th is refused at 36.8 MB traced -- hence 48 MiB.
+        emoji = chr(0x1F600).encode()
+        chunks: list[bytes] = []
+        for i in range(40):
+            body = b"%03d" % i + b"a" * (_META_CEILING - 64) + emoji + b".txt\0"
+            chunks += [
+                _header(b"././@LongLink", len(body), b"L"),
+                _pad(body),
+                *_member(b"x.txt", b"n\n"),
+            ]
+        archive = _gzip([*chunks, _END])
+        outcome: SecurityRejectedError | None = None
+        tracemalloc.start()
+        try:
+            try:
+                _strict(archive, budget=_AUTHORED_BUDGET)
+            except SecurityRejectedError as exc:
+                outcome = exc
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert outcome is not None
+        assert "metadata" in str(outcome)
+        assert peak < 48 * _MIB, f"peak {peak} bytes while refusing"
+
+    def test_member_counted_once_however_many_meta_headers_precede_it(
+        self,
+    ) -> None:
+        # tarfile builds a member inside the hook of the first meta header of
+        # its run, so every hook of the run sees it: 30 000 members behind an
+        # x and an L header hold ~17 MB, counted three times ~52 MB.
+        count = 30_000
+        mtime = _pax_record("mtime", "1700000000")
+        chunks: list[bytes] = []
+        for i in range(count):
+            name = b"junk/" + b"d" * 100 + b"/f%05d.txt\0" % i
+            chunks += [
+                _header(b"././@PaxHeader", len(mtime), b"x"),
+                _pad(mtime),
+                _header(b"././@LongLink", len(name), b"L"),
+                _pad(name),
+                _header(b"junk/short", 0, b"0"),
+            ]
+        archive = _gzip([*chunks, *_member(b"kept.py", _PAYLOAD), _END])
+        once = count * _held("junk/" + "d" * 100 + "/f00000.txt")
+        assert once < _META_FLOOR < 2 * once  # premise
+        entries = _strict(archive, skip_matcher=_junk, budget=_AUTHORED_BUDGET)
+        assert [e.arcname for e in entries] == ["kept.py"]
+
+    def test_numbers_past_64_bits_count_at_their_held_size(self) -> None:
+        # A PAX uid and gid of 4 299 digits are held as ints of ~1.8 KB each:
+        # 20 000 such members held 264 MB from a 600 KB upload on main.
+        body = _pax_record("uid", "7" * 4299) + _pax_record("gid", "7" * 4299)
+        count = 10_000
+        chunks: list[bytes] = []
+        for i in range(count):
+            chunks += [
+                _header(b"././@PaxHeader", len(body), b"x"),
+                _pad(body),
+                _header(b"junk/f%05d.txt" % i, 0, b"0"),
+            ]
+        archive = _gzip([*chunks, _END])
+        assert count * _held("junk/f00000.txt") < _META_FLOOR  # premise
+        _violation(
+            lambda: _strict(archive, skip_matcher=_junk, budget=_AUTHORED_BUDGET),
+            match="metadata",
+        )
 
     def test_long_names_refused_before_they_pile_up(self) -> None:
         # The mechanism: 200 members, each named by a 1 MiB GNU long name that
@@ -544,9 +627,22 @@ class TestStreamCeiling:
         assert len(_classified(archive)) == 900
 
     @staticmethod
-    def _node_modules(count: int, size: int) -> bytes:
+    def _node_modules(
+        count: int,
+        size: int,
+        *,
+        long_paths: bool = False,
+        fmt: int = tarfile.GNU_FORMAT,
+    ) -> bytes:
         # Small JS-like files of dictionary words: as compressible as source
         # text, so their headers outweigh the upload (third review round of #790).
+        # Long paths pass 100 characters (106-112), as deep node_modules paths do.
+        folder = (
+            "proj/node_modules/@babel/plugin-transform-async-generator-functions/"
+            "lib/helpers/internal/"
+            if long_paths
+            else "proj/node_modules/"
+        )
         rng = random.Random(31)  # noqa: S311
         vocabulary = [
             "".join(rng.choices("abcdefghijklmnopqrstuvwxyz", k=rng.randint(3, 9)))
@@ -554,10 +650,10 @@ class TestStreamCeiling:
         ]
         corpus = " ".join(rng.choices(vocabulary, k=count * size // 5)).encode()
         buf = io.BytesIO()
-        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        with tarfile.open(fileobj=buf, mode="w:gz", format=fmt) as tf:
             for name, data in [("proj/main.py", _PAYLOAD)] + [
                 (
-                    f"proj/node_modules/pkg{i // 50}/f{i}.js",
+                    f"{folder}pkg{i // 50}/module_{i}.js",
                     corpus[i * size : (i + 1) * size],
                 )
                 for i in range(count)
@@ -586,6 +682,26 @@ class TestStreamCeiling:
         )
         assert len(entries) == count + 1
         assert "proj/main.py" in {e.arcname for e in entries}
+
+    @pytest.mark.parametrize(
+        "fmt", [tarfile.GNU_FORMAT, tarfile.PAX_FORMAT], ids=["gnu", "pax"]
+    )
+    def test_long_paths_in_skip_zone_accepted(self, fmt: int) -> None:
+        # Fourth review round: a path past 100 characters gives each member an
+        # L or x header -- 1 536 bytes a member while raw header blocks were
+        # counted, so main accepted this and the branch refused it.
+        count = 30_000
+        archive = self._node_modules(count, 300, long_paths=True, fmt=fmt)
+        budget = max(_META_FLOOR, _META_FACTOR * len(archive))
+        assert budget < count * 3 * 512  # premise: raw blocks refused it
+        entries = _classified(
+            archive,
+            skip_matcher=lambda a: (
+                "proj/node_modules/" if a.startswith("proj/node_modules/") else None
+            ),
+            budget=_AUTHORED_BUDGET,
+        )
+        assert len(entries) == count + 1
 
     def test_ordinary_skip_zone_still_skipped(self) -> None:
         # Skip-zone content of an ordinary ratio is untouched by the ceiling:
@@ -725,6 +841,20 @@ class TestGlobalPaxKeywords:
     def test_over_ceiling_rejected(self) -> None:
         archive = _global_keywords(_GLOBAL_KEYWORDS_CEILING + 1)
         _violation(lambda: _strict(archive), match="global pax keywords")
+
+    def test_global_body_over_limit_refused_before_reading(self) -> None:
+        # Fourth review round: tarfile parses the global mtime, uid and gid
+        # again for every member (three ~1 MiB values over 10 000 members:
+        # ~50 s of CPU from 75 KB). The body is refused by its declared size:
+        # the stream ends right after the header, so reading it would fail.
+        archive = _gzip([_header(b"././@PaxHeader", _GLOBAL_BODY_CEILING + 1, b"g")])
+        _violation(lambda: _strict(archive), match="global pax header body")
+
+    def test_global_body_at_limit_accepted(self) -> None:
+        value = "c" * (_GLOBAL_BODY_CEILING - len("512 comment=\n"))
+        assert len(_pax_record("comment", value)) == _GLOBAL_BODY_CEILING
+        archive = _pax_then_member([("comment", value)], _PAYLOAD, typeflag=b"g")
+        assert [e.arcname for e in _strict(archive)] == ["a.py"]
 
     def test_listed_keywords_accepted(self) -> None:
         records = list(_GLOBAL_KEYWORDS_ALLOWED.items())

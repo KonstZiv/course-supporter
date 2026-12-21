@@ -16,6 +16,9 @@ in-library docx/pdf guard exists here.
 
 from __future__ import annotations
 
+import io
+import zipfile
+from dataclasses import replace
 from typing import Final, Literal, assert_never
 
 from course_supporter.normalizer.canonical_zip import write_canonical_zip
@@ -215,11 +218,67 @@ def normalize_archive(
             f"{limits.kept_total_max_bytes} bytes"
         )
 
+    return _snapshot(included_pairs, [*excluded_denylist, *excluded_other])
+
+
+def align_to_base(snapshot: NormalizedSnapshot, base: Manifest) -> NormalizedSnapshot:
+    """Take off the one folder a project was packed in, so it lines up with its base.
+
+    A student who packs the project's folder rather than its contents hands
+    in ``proj/main.py`` against the base's ``main.py``: compared by path,
+    every file reads as new and every file of the base as deleted (review of
+    17.12, C). The folder is taken off when, and only when, every included
+    path of ``snapshot`` lies under one first segment, no included path of
+    ``base`` starts with that segment, and with it taken off at least one
+    path is a path of ``base``. Exactly one level; excluded rows under the
+    folder (``proj/node_modules/``) lose it too, the others
+    (``__MACOSX/``) stay as they are. The snapshot is rebuilt -- paths,
+    aggregate hash and canonical zip -- so everything after sees the paths
+    the base has. Otherwise, and against an empty base, ``snapshot`` is
+    returned as is.
+    """
+    prefix = _wrapping_folder(snapshot.manifest, base)
+    if prefix is None:
+        return snapshot
+    cut = len(prefix)
+    with zipfile.ZipFile(io.BytesIO(snapshot.canonical_zip)) as zf:
+        included_pairs = [
+            (replace(entry, path=entry.path[cut:]), zf.read(entry.path))
+            for entry in snapshot.manifest.included
+        ]
+    excluded = [
+        replace(entry, path=entry.path[cut:])
+        if entry.path.startswith(prefix) and len(entry.path) > cut
+        else entry
+        for entry in snapshot.manifest.excluded
+    ]
+    return _snapshot(included_pairs, excluded)
+
+
+def _wrapping_folder(sub: Manifest, base: Manifest) -> str | None:
+    """The ``top/`` every included path of ``sub`` lies under, if it wraps ``base``."""
+    if not sub.included or not base.included:
+        return None
+    tops = {entry.path.partition("/")[0] for entry in sub.included}
+    if len(tops) != 1 or any("/" not in entry.path for entry in sub.included):
+        return None
+    prefix = f"{tops.pop()}/"
+    base_paths = {entry.path for entry in base.included}
+    if any(path.startswith(prefix) for path in base_paths):
+        return None
+    if not any(entry.path[len(prefix) :] in base_paths for entry in sub.included):
+        return None
+    return prefix
+
+
+def _snapshot(
+    included_pairs: list[tuple[ManifestEntry, bytes]],
+    excluded_rows: list[ExcludedEntry],
+) -> NormalizedSnapshot:
+    """Manifest, aggregate hash and canonical zip of the kept entries."""
     included_pairs.sort(key=lambda pair: pair[0].path)
     included = tuple(entry for entry, _ in included_pairs)
-    excluded = tuple(
-        sorted([*excluded_denylist, *excluded_other], key=lambda e: e.path)
-    )
+    excluded = tuple(sorted(excluded_rows, key=lambda e: e.path))
     aggregate = compute_aggregate_hash(included)
     canonical_zip = write_canonical_zip(
         [(entry.path, content) for entry, content in included_pairs]

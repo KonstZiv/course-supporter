@@ -30,18 +30,20 @@ from structlog.testing import capture_logs
 from course_supporter.homework import project_submission as mod
 from course_supporter.homework.doors import DoorReading
 from course_supporter.homework.project_submission import (
+    _EMPTY_MANIFEST,
     process_project_submission,
     read_project_work,
 )
-from course_supporter.normalizer import extract as extract_mod
 from course_supporter.normalizer import (
+    align_to_base,
     manifest_from_jsonb,
     manifest_to_jsonb,
     normalize_archive,
 )
+from course_supporter.normalizer import extract as extract_mod
 from course_supporter.security.exceptions import ErrorCategory
 from course_supporter.security.schemas import NotOpenedEntry
-from tests._helpers.honest_projects import docx
+from tests._helpers.honest_projects import docx, wrapped
 from tests.unit.test_project_submission import (
     _FakeBase,
     _FakeHwRepo,
@@ -193,9 +195,6 @@ _TERMINAL_LOG = b"\x1b[32mPASSED\x1b[0m test_solve\n\x1b[31mFAILED\x1b[0m test_x
 
 
 class TestADocxBomb:
-    @pytest.mark.xfail(
-        strict=True, reason="A: main hands a project's docx to python-docx"
-    )
     async def test_a_bomb_of_the_student_is_refused_before_python_docx(
         self, monkeypatch: pytest.MonkeyPatch, docx_reached: list[int]
     ) -> None:
@@ -212,7 +211,6 @@ class TestADocxBomb:
         # The category a docx submitted on its own is refused with.
         assert hw_repo.safety["category"] == ErrorCategory.ARCHIVE_VIOLATION.value
 
-    @pytest.mark.xfail(strict=True, reason="A: main hands a base's docx to python-docx")
     async def test_a_bomb_of_the_base_is_left_out_and_the_work_goes_on(
         self, monkeypatch: pytest.MonkeyPatch, docx_reached: list[int]
     ) -> None:
@@ -235,9 +233,6 @@ class TestADocxBomb:
             if log["event"] == "project_submission.base_document_unread"
         } == {"spec.docx"}
 
-    @pytest.mark.xfail(
-        strict=True, reason="A: main hands an author's docx to python-docx"
-    )
     async def test_an_unchanged_bomb_of_the_base_is_not_opened(
         self, monkeypatch: pytest.MonkeyPatch, docx_reached: list[int]
     ) -> None:
@@ -302,7 +297,6 @@ class TestADocxBomb:
 
 
 class TestBAuthorsFile:
-    @pytest.mark.xfail(strict=True, reason="B: main refuses the author's ESC")
     async def test_the_authors_file_handed_back_does_not_refuse_the_work(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -358,7 +352,6 @@ _BASE_C = {"main.py": _MAIN_V1, "util.py": _UTIL}
 
 
 class TestCProjectFolder:
-    @pytest.mark.xfail(strict=True, reason="C: main reads proj/ as all new")
     async def test_the_base_in_its_folder_has_no_changes(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -373,7 +366,6 @@ class TestCProjectFolder:
         assert reading.files == ()
         assert reading.unread_changes == ()
 
-    @pytest.mark.xfail(strict=True, reason="C: main reads proj/ as all new")
     async def test_a_change_in_its_folder_is_exactly_that_change(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -395,7 +387,6 @@ class TestCProjectFolder:
         assert [e.path for e in stored.included] == ["main.py", "util.py"]
         assert "node_modules/" in {e.path for e in stored.excluded}
 
-    @pytest.mark.xfail(strict=True, reason="C: main reads proj/ as all new")
     async def test_an_earlier_reading_sees_the_same_paths(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -458,7 +449,6 @@ class TestCProjectFolder:
         assert reading is not None
         assert "proj/main.py" in _names(reading)
 
-    @pytest.mark.xfail(strict=True, reason="C: main reads proj/ as all new")
     async def test_exactly_one_level_is_taken_off(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -472,3 +462,25 @@ class TestCProjectFolder:
 
         assert reading is not None
         assert _names(reading) == ["proj/main.py"]
+
+
+class TestAlignToBase:
+    def test_the_folder_taken_off_is_the_flat_snapshot(self) -> None:
+        """Paths, hash and canonical zip: byte for byte the unwrapped project."""
+        flat = {"main.py": _MAIN_V2, "util.py": _UTIL, "lib/x.py": b"y = 2\n"}
+        base = normalize_archive(_zip(_BASE_C), archive_kind="zip").manifest
+
+        aligned = align_to_base(
+            normalize_archive(_zip(wrapped(flat, "proj")), archive_kind="zip"), base
+        )
+        expected = normalize_archive(_zip(flat), archive_kind="zip")
+
+        assert aligned.manifest.included == expected.manifest.included
+        assert aligned.snapshot_hash == expected.snapshot_hash
+        assert aligned.canonical_zip == expected.canonical_zip
+
+    def test_an_empty_base_takes_nothing_off(self) -> None:
+        snapshot = normalize_archive(
+            _zip({"proj/main.py": _MAIN_V1}), archive_kind="zip"
+        )
+        assert align_to_base(snapshot, _EMPTY_MANIFEST) is snapshot

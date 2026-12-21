@@ -8,14 +8,20 @@ worker hit, 1A). Deterministic, zero LLM. It:
 
 1. normalizes the raw submission archive via the shared ``normalize_archive``
    (classify) with ``_PROJECT_NORMALIZE_LIMITS`` — a content/structural rejection
-   fails the submission CLOSED (persisted like the stage-1 rejection);
+   fails the submission CLOSED (persisted like the stage-1 rejection) — and,
+   against its base, takes off the one folder it was packed in
+   (:func:`~course_supporter.normalizer.align_to_base`), so every step after
+   sees the base's paths;
 2. reads every text file of the snapshot -- docx and pdf included -- through
    the same text screen a single file meets (task 11, decision 4): the
-   encoding recovered, the signal screen run, the result in NFC. A file that
-   cannot be read is named in ``not_opened`` instead of reaching the model
-   as replacement characters; a file whose name says it may hold a secret
-   never reached the snapshot at all (the normalizer excluded it) and is
-   named here too; a direction override refuses the submission;
+   encoding recovered, the signal screen run, the result in NFC; a docx
+   first through the structural guard a docx submitted on its own meets. A
+   file that cannot be read is named in ``not_opened`` instead of reaching
+   the model as replacement characters; a file whose name says it may hold
+   a secret never reached the snapshot at all (the normalizer excluded it)
+   and is named here too; a direction override or a docx the guard refuses
+   refuses the submission -- unless the file is the author's, handed back
+   unchanged, which is named in ``not_opened`` instead;
 3. stores the canonical snapshot in S3 (a sibling of the raw key) + the three
    snapshot columns;
 4. computes the base-vs-submission delta (derived on read from the two
@@ -47,6 +53,7 @@ import io
 import uuid
 import zipfile
 from contextlib import ExitStack
+from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, Final
 
@@ -70,6 +77,7 @@ from course_supporter.normalizer import (
     Manifest,
     ManifestEntry,
     NormalizerError,
+    align_to_base,
     compute_delta,
     manifest_from_jsonb,
     manifest_to_jsonb,
@@ -82,7 +90,10 @@ from course_supporter.security.exceptions import (
 )
 from course_supporter.security.policies import HOMEWORK_POLICY
 from course_supporter.security.schemas import NotOpenedEntry, ScreenFlag
-from course_supporter.security.stage1 import archive_kind_for_filename
+from course_supporter.security.stage1 import (
+    archive_kind_for_filename,
+    screen_document_structure,
+)
 from course_supporter.security.text_screen import read_as_screened, screen_text
 from course_supporter.storage.project_base_repository import ProjectBaseRepository
 
@@ -187,10 +198,23 @@ async def process_project_submission(
         log.warning("project_submission.rejected", reason=reason)
         return None
 
+    # The base before the screen: the screen tells the author's files from the
+    # student's, and the snapshot is lined up with the base's paths before it
+    # is screened, stored or compared. Its manifest drives the delta (derived
+    # on read, never persisted) and its version the staleness line. base_id
+    # is set (preflight) only for a matched READY base, so its snapshot_key /
+    # manifest / version are all populated; base absent → empty manifest →
+    # "all new", and nothing taken off.
+    resolved = await _resolve_base(session, submission, latest=True)
+    base, base_manifest = resolved.row, resolved.manifest
+    snapshot = align_to_base(snapshot, base_manifest)
+
     # Screen before anything is stored: a refused project leaves no snapshot.
     extractor = DefaultTextExtractor()
     try:
-        screen = _screen_snapshot(snapshot.canonical_zip, snapshot.manifest, languages)
+        screen = _screen_snapshot(
+            snapshot.canonical_zip, snapshot.manifest, languages, base_manifest
+        )
     except SecurityRejectedError as exc:
         await persist_door_refusal(session, hw_repo, sid, exc)
         log.warning("project_submission.screen_refused", category=exc.category.value)
@@ -206,24 +230,6 @@ async def process_project_submission(
         snapshot_manifest=manifest_to_jsonb(snapshot.manifest),
     )
     await session.commit()
-
-    # Resolve the base once: its manifest drives the delta (derived on read,
-    # never persisted) and its version drives the staleness line. base_id is set
-    # (preflight) only for a matched READY base, so its snapshot_key / manifest /
-    # version are all populated; base absent → empty manifest → "all new".
-    base_manifest = _EMPTY_MANIFEST
-    base: ProjectBase | None = None
-    base_version: int | None = None
-    latest_version: int | None = None
-    if submission.base_id is not None:
-        repo = ProjectBaseRepository(session)
-        base = await repo.get_by_id(submission.base_id)
-        if base is not None:
-            base_version = base.version
-            if base.manifest is not None:
-                base_manifest = manifest_from_jsonb(base.manifest)
-        latest = await repo.get_latest_ready(submission.authored_document_id)
-        latest_version = latest.version if latest is not None else None
 
     delta = compute_delta(base_manifest, snapshot.manifest)
     log.info(
@@ -255,15 +261,18 @@ async def process_project_submission(
                 return screen.texts.get(entry.path)
             if base_zf is None:
                 return None
-            return extractor.extract(entry.cls, base_zf.read(entry.path))
+            raw = base_zf.read(entry.path)
+            if entry.cls is EntryClass.DOCUMENT:
+                return _base_document_text(raw)
+            return extractor.extract(entry.cls, raw)
 
         context = build_mentor_context(
             base_manifest=base_manifest,
             sub_manifest=snapshot.manifest,
             delta=delta,
             read_text=read_text,
-            base_version=base_version,
-            latest_version=latest_version,
+            base_version=base.version if base is not None else None,
+            latest_version=resolved.latest_version,
         )
         # After the context, and by the same reader: the text above is the one
         # it always was.
@@ -333,14 +342,14 @@ async def read_project_work(
     step 2), whose blocks must be cut from the very files the door handed the
     evaluation then. The door's own steps of :func:`process_project_submission`,
     by the same functions and in the same order: the archive normalized with
-    the same limits, every text through the same screen
-    (:func:`_screen_snapshot`), the delta against the submission's own base
-    -- its manifest, read from the base's row -- and the student's files new
-    and changed against it (:func:`_student_work`). Nothing that door writes:
-    no snapshot, no column, no refusal. The delta context is not built: it
-    reads the base's snapshot from S3, and no reader of an earlier project
-    needs it -- ``text`` is empty; ``files``, ``not_opened``, ``flags`` and
-    ``unread_changes`` are the door's.
+    the same limits and lined up with the submission's own base -- its
+    manifest, read from the base's row -- every text through the same screen
+    (:func:`_screen_snapshot`), the delta against that base and the
+    student's files new and changed against it (:func:`_student_work`).
+    Nothing that door writes: no snapshot, no column, no refusal. The delta
+    context is not built: it reads the base's snapshot from S3, and no
+    reader of an earlier project needs it -- ``text`` is empty; ``files``,
+    ``not_opened``, ``flags`` and ``unread_changes`` are the door's.
 
     Raises:
         ValueError: The file's name names no archive.
@@ -354,12 +363,11 @@ async def read_project_work(
     snapshot = normalize_archive(
         file_bytes, archive_kind=archive_kind, limits=_PROJECT_NORMALIZE_LIMITS
     )
-    screen = _screen_snapshot(snapshot.canonical_zip, snapshot.manifest, languages)
-    base_manifest = _EMPTY_MANIFEST
-    if submission.base_id is not None:
-        base = await ProjectBaseRepository(session).get_by_id(submission.base_id)
-        if base is not None and base.manifest is not None:
-            base_manifest = manifest_from_jsonb(base.manifest)
+    base_manifest = (await _resolve_base(session, submission, latest=False)).manifest
+    snapshot = align_to_base(snapshot, base_manifest)
+    screen = _screen_snapshot(
+        snapshot.canonical_zip, snapshot.manifest, languages, base_manifest
+    )
     delta = compute_delta(base_manifest, snapshot.manifest)
 
     def read_text(side: Side, entry: ManifestEntry) -> str | None:
@@ -372,6 +380,38 @@ async def read_project_work(
         files=_student_work(delta, snapshot.manifest, read_text),
         unread_changes=_unread_changes(delta, snapshot.manifest, screen.not_opened),
     )
+
+
+@dataclass(frozen=True, slots=True)
+class _ResolvedBase:
+    """The submission's base: its row, its manifest, the latest READY version."""
+
+    row: ProjectBase | None
+    manifest: Manifest
+    latest_version: int | None
+
+
+async def _resolve_base(
+    session: AsyncSession, submission: HomeworkSubmission, *, latest: bool
+) -> _ResolvedBase:
+    """The base the submission was matched to, read once; only reads.
+
+    No base, or a row without a manifest: the empty manifest ("all new").
+    ``latest`` also reads the task's latest READY version, for the
+    staleness line of the delta context.
+    """
+    if submission.base_id is None:
+        return _ResolvedBase(row=None, manifest=_EMPTY_MANIFEST, latest_version=None)
+    repo = ProjectBaseRepository(session)
+    row = await repo.get_by_id(submission.base_id)
+    manifest = _EMPTY_MANIFEST
+    if row is not None and row.manifest is not None:
+        manifest = manifest_from_jsonb(row.manifest)
+    latest_version = None
+    if latest:
+        newest = await repo.get_latest_ready(submission.authored_document_id)
+        latest_version = newest.version if newest is not None else None
+    return _ResolvedBase(row=row, manifest=manifest, latest_version=latest_version)
 
 
 def _student_work(
@@ -455,12 +495,13 @@ def _read_base_corpus(
 
     A binary file has no text, and a text whose encoding cannot be
     established is left out, as the student's would be. A base document the
-    extractor cannot open is no reason to fail the student's submission: it
-    is logged and left out. A document has no lines, as in the work.
+    extractor cannot open, or a docx the structural guard refuses (never
+    handed to python-docx, review of 17.12, A), is no reason to fail the
+    student's submission: it is logged and left out. A document has no
+    lines, as in the work.
     """
     from course_supporter.homework.criteria_verdicts import WorkFile
 
-    extractor = DefaultTextExtractor()
     corpus: list[WorkFile] = []
     with zipfile.ZipFile(io.BytesIO(base_zip)) as zf:
         for entry in manifest.included:
@@ -469,13 +510,13 @@ def _read_base_corpus(
             raw = zf.read(entry.path)
             content: bytes | str = raw
             if entry.cls is EntryClass.DOCUMENT:
-                try:
-                    content = extractor.extract(entry.cls, raw) or ""
-                except Exception:
+                document = _base_document_text(raw)
+                if document is None:
                     log.warning(
                         "project_submission.base_document_unread", path=entry.path
                     )
                     continue
+                content = document
             try:
                 text = read_as_screened(content, name=entry.path, languages=languages)
             except SecurityRejectedError:
@@ -496,7 +537,10 @@ class _SnapshotScreen:
 
 
 def _screen_snapshot(
-    canonical_zip: bytes, manifest: Manifest, languages: Sequence[str]
+    canonical_zip: bytes,
+    manifest: Manifest,
+    languages: Sequence[str],
+    base: Manifest,
 ) -> _SnapshotScreen:
     """Every text file of the snapshot through the one text screen (task 11).
 
@@ -504,25 +548,34 @@ def _screen_snapshot(
     ones the delta will show, so a direction override in any file refuses the
     submission and the flags describe the whole project. Every name is
     screened too -- the names reach the model in the tree and the file frames.
+    A docx meets the structural guard first (:func:`_document_text`).
+
+    A file of the author's -- the same bytes at the same path in ``base`` --
+    is not the student's to answer for (review of 17.12, B): what would
+    refuse the work sets it aside instead, named in ``not_opened`` with the
+    category the screen raised, its text read by no model. ``base`` is the
+    empty manifest when there is no base: every file is the student's.
 
     Raises:
-        SecurityRejectedError: ``SUSPICIOUS_UNICODE`` from any text or name.
+        SecurityRejectedError: ``SUSPICIOUS_UNICODE`` from a name or from a
+            text of the student's; the guard's category from a docx of the
+            student's.
     """
     result = _SnapshotScreen()
     not_opened: list[NotOpenedEntry] = []
     flags: list[ScreenFlag] = []
-    extractor = DefaultTextExtractor()
+    authors = {entry.path: entry.hash for entry in base.included}
     with zipfile.ZipFile(io.BytesIO(canonical_zip)) as zf:
         for entry in manifest.included:
             flags.extend(_name_flags(entry.path))
             if entry.cls is EntryClass.BINARY:
                 continue
             raw = zf.read(entry.path)
-            content: bytes | str
-            if entry.cls is EntryClass.DOCUMENT:
-                try:
-                    content = extractor.extract(entry.cls, raw) or ""
-                except Exception:
+            try:
+                content = (
+                    _document_text(raw) if entry.cls is EntryClass.DOCUMENT else raw
+                )
+                if content is None:
                     # A docx that is not one, a pdf PyMuPDF cannot open: named
                     # with the reason a single broken document is refused for,
                     # instead of failing the whole project.
@@ -534,20 +587,22 @@ def _screen_snapshot(
                         )
                     )
                     continue
-            else:
-                content = raw
-            try:
                 screened = screen_text(
                     content, name=entry.path, mode=_MODE, languages=languages
                 )
             except SecurityRejectedError as exc:
+                authors_file = authors.get(entry.path) == entry.hash
                 if exc.category is not ErrorCategory.CHARSET_VIOLATION:
-                    raise
+                    if not authors_file:
+                        raise
+                    logger.warning(
+                        "project_submission.authors_file_not_opened",
+                        path=entry.path,
+                        category=exc.category.value,
+                    )
                 not_opened.append(
                     NotOpenedEntry(
-                        arcname=entry.path,
-                        reason=ErrorCategory.CHARSET_VIOLATION,
-                        size=entry.size,
+                        arcname=entry.path, reason=exc.category, size=entry.size
                     )
                 )
                 continue
@@ -568,6 +623,45 @@ def _screen_snapshot(
     result.not_opened = tuple(sorted(not_opened, key=lambda e: e.arcname))
     result.flags = tuple(flags)
     return result
+
+
+def _document_text(raw: bytes) -> str | None:
+    """A project's document as text, a docx guarded before python-docx opens it.
+
+    The extractor hands everything that is not a PDF to python-docx, so
+    everything that is not a PDF meets the structural guard a docx submitted
+    on its own meets, under the same homework policy (Stage 1,
+    :func:`~course_supporter.security.stage1.screen_document_structure`):
+    the archive's own bounds see only a docx's compressed size, and a
+    docx whose parts unfold past the policy never reaches the library (review
+    of 17.12, A). ``None`` for a document that does not open -- no zip at
+    all, no OOXML package, a PDF PyMuPDF cannot read -- as before.
+
+    Raises:
+        SecurityRejectedError: The guard's refusal -- a bomb, a traversal.
+    """
+    if not raw.startswith(b"%PDF"):
+        try:
+            zipfile.ZipFile(io.BytesIO(raw)).close()
+        except Exception:
+            return None
+        screen_document_structure(raw, policy=HOMEWORK_POLICY)
+    try:
+        return DefaultTextExtractor().extract(EntryClass.DOCUMENT, raw) or ""
+    except Exception:
+        return None
+
+
+def _base_document_text(raw: bytes) -> str | None:
+    """A document of the author's base as text; ``None`` when it is not read.
+
+    The base never refuses the student's work: a docx the guard refuses is
+    left unread, as one that does not open is (:func:`_document_text`).
+    """
+    try:
+        return _document_text(raw)
+    except SecurityRejectedError:
+        return None
 
 
 def _name_flags(path: str) -> tuple[ScreenFlag, ...]:

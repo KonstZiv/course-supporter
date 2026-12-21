@@ -92,8 +92,11 @@ jobs:
             # env.py gives the migration session a lock_timeout (default 5s,
             # MIGRATION_LOCK_TIMEOUT in .env.prod overrides it): a migration
             # that cannot get its table lock fails fast instead of queueing
-            # every query on that table behind it. The failed transaction
-            # rolls back whole, so the same upgrade is simply tried again.
+            # every query on that table behind it. env.py runs the whole chain
+            # in one transaction, so a failure rolls back whole and the same
+            # upgrade is simply tried again. A revision with an autocommit
+            # block (e.g. CREATE INDEX CONCURRENTLY) breaks that assumption:
+            # revisit this retry and the message below before adding one.
             MIGRATED=0
             for attempt in 1 2 3; do
               echo "Migration attempt $attempt of 3"

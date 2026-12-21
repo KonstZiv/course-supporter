@@ -172,3 +172,25 @@ def test_failing_alembic_fails(tmp_path: Path) -> None:
 
     assert result.returncode == 1
     assert "alembic current failed" in result.stderr
+
+
+def test_a_directory_that_cannot_be_chmod_ed_still_gets_the_dump(
+    tmp_path: Path,
+) -> None:
+    """A backups dir owned by someone else: chmod 700 fails, the backup does not."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    real_chmod = shutil.which("chmod")
+    assert real_chmod is not None
+    fake = bin_dir / "chmod"
+    fake.write_text(
+        f'#!/usr/bin/env bash\n[ "$1" = 700 ] && exit 1\nexec {real_chmod} "$@"\n'
+    )
+    fake.chmod(0o755)
+
+    result = _run(tmp_path, extra={"PATH": f"{bin_dir}:{os.environ['PATH']}"})
+
+    assert result.returncode == 0, result.stderr
+    assert "warning: cannot chmod 700" in result.stderr
+    [dump] = _dumps(tmp_path)
+    assert stat.S_IMODE(dump.stat().st_mode) == 0o600

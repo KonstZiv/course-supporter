@@ -96,7 +96,9 @@ fi
 echo "pending migrations: yes (current: $(one_line "${current:-<none>}"); heads: $(one_line "$heads"))"
 
 mkdir -p "$BACKUP_DIR" || die "cannot create $BACKUP_DIR"
-chmod 700 "$BACKUP_DIR" || die "cannot chmod $BACKUP_DIR"
+# Best effort: a directory owned by someone else cannot be chmod-ed, yet the
+# dump itself is still written 0600 below.
+chmod 700 "$BACKUP_DIR" 2>/dev/null || echo "warning: cannot chmod 700 $BACKUP_DIR; the dump itself is still 600" >&2
 
 previous=$(existing_dumps | sed -n 1p)
 if [ -n "$previous" ]; then

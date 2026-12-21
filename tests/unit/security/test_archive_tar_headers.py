@@ -617,6 +617,20 @@ class TestMetaBodyTotal:
         archive = _gzip([*_empty_pax_runs([1] * count), _END])
         _violation(lambda: _strict(archive), match="meta header bodies")
 
+    def test_empty_meta_header_counts_one_block(self) -> None:
+        # Acceptance of #794, debt 2: tarfile reads and parses a header
+        # declaring 0 bytes all the same, so a stream of them costs CPU while
+        # adding nothing to a total of declared blocks. 32 769 empty x headers
+        # pass the floor by one block.
+        count = _META_BODY_FLOOR // 512 + 1
+        archive = _gzip([*_empty_pax_runs([0] * count), _END])
+        assert _META_BODY_FACTOR * len(archive) < _META_BODY_FLOOR  # premise
+        _violation(
+            lambda: _strict(archive),
+            match=f"meta header bodies reach {_META_BODY_FLOOR + 512} bytes "
+            f"> limit {_META_BODY_FLOOR}",
+        )
+
     def test_upload_factor_raises_the_total(self) -> None:
         # Real projects carry a meta header per member in a quarter of their
         # upload or less; past the floor, the total follows the upload.
@@ -1300,6 +1314,55 @@ def test_pax_record_flood_refused_within_seconds(entry: str, tmp_path: Path) -> 
     m = json.loads(proc.stdout.strip().splitlines()[-1])
     print(f"\n{entry}: {json.dumps(m)}")
     assert m["size"] < 400_000  # premise: the small upload of the finding
+    assert m["category"] == ErrorCategory.ARCHIVE_VIOLATION.value
+    assert "meta header bodies" in m["msg"]
+    assert m["cpu"] < 5.0, f"{m['cpu']:.1f} s of CPU from {m['size']} bytes"
+
+
+def _padding_flood_with_empty_headers(members: int, empty_members: int) -> bytes:
+    """Acceptance of #794, debt 2: costly bodies under the floor, then empties.
+
+    ``members`` members each behind four ``x`` headers declaring 6 bytes, whose
+    block holds 85 invalid records in its padding (one block each, 16 775 168
+    bytes for 8 191 members: under the floor); then ``empty_members`` members
+    each behind four ``x`` headers declaring 0 bytes, parsed all the same.
+    """
+    costly = _header(b"././@PaxHeader", len(_FLOOD_RECORD), b"x") + (
+        _FLOOD_RECORD * 85 + b"\0\0"
+    )
+    empty = _header(b"././@PaxHeader", 0, b"x")
+
+    def chunks() -> Iterator[bytes]:
+        for i in range(members):
+            yield costly * _META_RUN_CEILING
+            yield _header(b"c%05d.txt" % i, 0, b"0")
+        for i in range(empty_members):
+            yield empty * _META_RUN_CEILING
+            yield _header(b"z%05d.txt" % i, 0, b"0")
+        yield _END
+
+    return _gzip(chunks())
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("entry", sorted(_FLOOD_RUNS))
+def test_empty_meta_headers_after_a_flood_refused_within_seconds(
+    entry: str, tmp_path: Path
+) -> None:
+    # The acceptance's "combo": 1.19 MB cost ~19.5 s of CPU on the project
+    # entry while an empty header added nothing to the total.
+    path = tmp_path / "work.tar.gz"
+    path.write_bytes(_padding_flood_with_empty_headers(8_191, 61_000))
+    proc = subprocess.run(  # noqa: S603 -- fixed argv: this interpreter + own script
+        [sys.executable, "-c", _FLOOD_MEASURE, str(path), entry],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=900,
+    )
+    m = json.loads(proc.stdout.strip().splitlines()[-1])
+    print(f"\n{entry}: {json.dumps(m)}")
+    assert m["size"] < 1_300_000  # premise: the small upload of the finding
     assert m["category"] == ErrorCategory.ARCHIVE_VIOLATION.value
     assert "meta header bodies" in m["msg"]
     assert m["cpu"] < 5.0, f"{m['cpu']:.1f} s of CPU from {m['size']} bytes"

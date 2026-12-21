@@ -247,8 +247,10 @@ _TAR_MEMBER_BASE = 420
 # from a 362 KB upload (0.21-0.27 s a MiB). Counted in whole 512-byte blocks,
 # as tarfile reads a body: its PAX parser walks the padding too, up to the
 # first NUL, so counting declared sizes would let headers declaring 1 byte
-# parse 512 bytes of records each. Honest PAX writers put an x before every
-# member (macOS bsdtar by default, GNU tar --format=posix, tarfile), GNU tar
+# parse 512 bytes of records each; a header declaring 0 bytes counts one
+# block too, as tarfile still reads and processes it. Honest PAX writers
+# put an x before every member (macOS bsdtar by default, GNU tar
+# --format=posix, tarfile), GNU tar
 # an L before every path past 100 characters -- a block each: 15.4 MB for
 # 30 000 such paths, 14.6 MB for a real front-end project of 28 608 members.
 # The floor covers both; a MiB of the worst records costs ~0.25 s of CPU, so
@@ -895,8 +897,9 @@ class _BoundedTarInfo(tarfile.TarInfo):
                 )
         else:
             listing.meta_run = 0
-        # The body tarfile is about to read.
-        body = self._block(self.size) if is_meta else 0
+        # The body tarfile is about to read, counted as at least one block:
+        # tarfile reads and processes an empty meta header all the same.
+        body = max(self._block(self.size), tarfile.BLOCKSIZE) if is_meta else 0
         if is_meta and self.offset + tarfile.BLOCKSIZE + body > listing.stream_ceiling:
             raise _tar_violation(
                 f"tar {self.type!r} header body at offset {self.offset} passes "

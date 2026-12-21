@@ -333,6 +333,13 @@ async def review_price(
     and has the usual price. ``response_language`` — the language the form
     names, ``None`` if none (the student's stored one, the task's and the
     course root's then decide, as for the dedup).
+
+    The path is chosen for a new submission of this student (a fresh id and
+    ``tenant_id``), as the body chooses it for the stored one: a repeat with
+    the student's replies waiting is priced on ``repeat_with_replies``, the
+    path its review takes. Priced on the path without replies, the price
+    shown would be below the review's own P, which caps the charge (№788).
+    The file's price and the typical one go the same path.
     """
     from course_supporter.homework.path_selection import choose_path
 
@@ -346,6 +353,8 @@ async def review_price(
                 student_id=student_id,
                 authored_document_id=task.id,
                 config=config,
+                submission_id=uuid.uuid4(),
+                tenant_id=tenant_id,
             )
     except Exception as exc:
         return _at_ceiling(

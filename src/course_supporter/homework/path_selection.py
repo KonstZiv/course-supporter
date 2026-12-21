@@ -86,11 +86,12 @@ async def resolve_submission_state(
     12a, K3), and
     ``REPEAT_WITHOUT_REPLIES`` otherwise.
 
-    The replies are asked about only for a submission that exists —
+    The replies are asked about only for a named submission —
     ``submission_id``, its ``tenant_id`` and ``task_type`` given, as the body
-    gives them; a
-    caller that names no submission (the price quote, ``billing/quotes.py``)
-    is answered without them. A type that takes no replies — every type in
+    gives them. The price quote (``billing/quotes.py``) names itself a new
+    submission — a fresh id and the student's ``tenant_id`` — so the price
+    goes the path the review will take. A caller that names no submission
+    is answered without the replies. A type that takes no replies — every type in
     production until they are switched on with their answers (K4) and the
     portal (K5) — never reaches the third state, and its submissions ask
     nothing more of the database than before. A student's free-text note is
@@ -137,7 +138,9 @@ async def choose_path(
     (:func:`~course_supporter.homework.path_config.get_path_config`); tests pass
     their own. ``submission_id`` and its ``tenant_id`` name the submission the
     path is for: only then can its state be the one with replies
-    (:func:`resolve_submission_state`).
+    (:func:`resolve_submission_state`). The body names the stored submission;
+    the price quote names a new one (a fresh id), so the price goes the path
+    the review will take.
 
     The switch is read first: a type served by today's Mentor asks the database
     nothing, so a submission on that type costs exactly what it cost before this

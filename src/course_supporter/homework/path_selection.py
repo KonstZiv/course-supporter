@@ -91,11 +91,10 @@ async def resolve_submission_state(
     gives them. The price quote (``billing/quotes.py``) names itself a new
     submission — a fresh id and the student's ``tenant_id`` — so the price
     goes the path the review will take. A caller that names no submission
-    is answered without the replies. A type that takes no replies — every type in
-    production until they are switched on with their answers (K4) and the
-    portal (K5) — never reaches the third state, and its submissions ask
-    nothing more of the database than before. A student's free-text note is
-    not a reply.
+    is answered without the replies. A type that takes no replies
+    (``replies_enabled`` off: ``project`` and ``test`` in the shipped file)
+    never reaches the third state, and its submissions ask nothing more of
+    the database than before. A student's free-text note is not a reply.
     """
     repo = HomeworkRepository(session)
     repeat = await repo.has_reviewed_revision(

@@ -318,6 +318,21 @@ class TestBAuthorsFile:
         assert _names(reading) == ["main.py"]
         assert "PASSED" not in reading.text
 
+    async def test_the_authors_file_set_aside_is_no_neighbour_either(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Named by the student's change, it still reaches no model (code review)."""
+        base = {"main.py": _MAIN_V1, "run.txt": _TERMINAL_LOG}
+        main = b"# see run.txt for the last run\n" + _MAIN_V2
+
+        reading, hw_repo = await _door(
+            monkeypatch, {"main.py": main, "run.txt": _TERMINAL_LOG}, base
+        )
+
+        assert reading is not None, hw_repo.safety
+        assert "\x1b" not in reading.text
+        assert "PASSED" not in reading.text
+
     async def test_control_the_same_esc_in_a_file_the_student_changed_refuses(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

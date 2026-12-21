@@ -248,6 +248,7 @@ async def process_project_submission(
     # has read every body it needs (it reads lazily during assembly, entirely
     # within this ``with``).
     base_bytes: bytes | None = None
+    set_aside = {entry.arcname for entry in screen.not_opened}
     with ExitStack() as stack:
         base_zf: zipfile.ZipFile | None = None
         if base is not None and base.snapshot_key is not None:
@@ -259,7 +260,10 @@ async def process_project_submission(
                 # Only what the screen read: a file it set aside is None here,
                 # exactly as a binary one is.
                 return screen.texts.get(entry.path)
-            if base_zf is None:
+            # A file the screen set aside is not read from the base either: an
+            # author's file handed back unchanged would otherwise reach the
+            # model as a neighbour, unscreened (code review of this change).
+            if base_zf is None or entry.path in set_aside:
                 return None
             raw = base_zf.read(entry.path)
             if entry.cls is EntryClass.DOCUMENT:

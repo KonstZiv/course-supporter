@@ -5,7 +5,8 @@ Routes
 - ``POST /billing/webhooks/{provider}`` — a payment provider tells what
   happened. No API key: the adapter checks the provider's signature, and a
   request without a valid one is 400 with nothing recorded. A provider that
-  is not switched on is 404 — as is any other name. The body is read up to
+  is not switched on is 404 — as is any other name; sales closed
+  (``BILLING_SALES_OPEN``) do not touch it. The body is read up to
   :data:`MAX_WEBHOOK_BYTES` (413 beyond). Each event is handled in a
   transaction of its own (``billing.payments.webhooks``): 200 when every
   event was handled or was a repeat — a purchase not credited (no matching
@@ -28,9 +29,10 @@ Routes
   opens a checkout of a package for the tenant's author account, which pays
   for processing and, under a payment rule, for the reviews of the tenant's
   students. The same service as the portal's checkout; 503 when payment is
-  unavailable, 409 while the author has not agreed to the terms in force, 403
-  while the provider is in test mode and the account is not marked for test
-  purchases, 404 for a package not on sale or a provider not switched on.
+  unavailable or sales are closed, 409 while the author has not agreed to
+  the terms in force, 403 while the provider is in test mode and the account
+  is not marked for test purchases, 404 for a package not on sale or a
+  provider not switched on.
   The answer carries the checkout's own number (``checkout_ref``), which is
   also the last segment of the address the author comes back to:
   ``{AUTHOR_APP_BASE_URL}/billing/checkouts/{checkout_ref}``.
@@ -133,7 +135,6 @@ from course_supporter.billing.costs import UnitsSummary, default_month_bounds
 from course_supporter.billing.errors import BillingConflictError
 from course_supporter.billing.kinds import AccountKind, ActionKind
 from course_supporter.billing.payments.catalog import Catalog
-from course_supporter.billing.payments.checkout import is_test_purchase
 from course_supporter.billing.payments.port import InvalidWebhookError
 from course_supporter.billing.payments.registry import ProviderRegistry
 from course_supporter.billing.payments.webhooks import (
@@ -212,9 +213,6 @@ async def receive_webhook(
             body_sha256=hashlib.sha256(body).hexdigest(),
             catalog=catalog,
             test_mode=adapter.test_mode,
-            test_purchases=is_test_purchase(
-                adapter, marked_only=registry.purchase_marked_only
-            ),
         )
     except EventHandlingError:
         return JSONResponse(

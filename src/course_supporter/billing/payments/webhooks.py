@@ -50,13 +50,18 @@ One event, one transaction:
          is linked to the checkout (:func:`.checkout.link_purchase`), so the
          screen asking the checkout's state finds it credited. A condition
          that does not hold: FAILED for a person (below). No test-mode guard
-         here: what was paid is credited. But a test purchase
-         (``test_purchases``: the provider that signed the event is in its
-         test mode, or ``BILLING_PURCHASE_MARKED_ONLY`` is on —
-         :func:`.checkout.is_test_purchase`) is MARKED as such in the same
+         here: what was paid is credited. But a test purchase — its checkout
+         opened as one (``billing_checkouts.test_purchase``: the provider in
+         its test mode or ``BILLING_PURCHASE_MARKED_ONLY`` on THEN,
+         :func:`.checkout.is_test_purchase`), or the provider that signed the
+         event is in its test mode now — is MARKED as such in the same
          transaction as its credit (:func:`..testmark.mark`, BIL-TESTMARK):
          its units are taken out by one administrator's command before
-         charging is switched on. In live mode with the setting off, no mark.
+         charging is switched on. The setting as it is now is not read: one
+         switched on while a payer was on the provider's page must not mark a
+         real purchase, nor one switched off leave a test purchase unmarked.
+         Nor is ``BILLING_SALES_OPEN``: sales closed still credit what was
+         paid.
        * :class:`~.port.PurchaseUnreadable` — a signed purchase the adapter
          cannot read as one (no package, no amount, more than one unit):
          FAILED for a person.
@@ -136,6 +141,7 @@ from course_supporter.billing.payments.port import (
 from course_supporter.storage.orm import (
     BillingAccount,
     BillingBatch,
+    BillingCheckout,
     BillingProviderEvent,
 )
 
@@ -173,17 +179,15 @@ async def handle_events(
     body_sha256: str,
     catalog: Catalog,
     test_mode: bool,
-    test_purchases: bool,
     now: datetime | None = None,
 ) -> list[Handled]:
     """Handle each event in a transaction of its own (module docstring).
 
     ``test_mode``: the provider that checked the events' signature is in its
     test mode (:attr:`~.port.PaymentProvider.test_mode`) — a purchase's
-    product is matched against the catalog of that mode.
-    ``test_purchases``: a purchase credited now is a test purchase
-    (:func:`.checkout.is_test_purchase` of that provider) — its batch is
-    marked.
+    product is matched against the catalog of that mode, and a purchase
+    credited is a test purchase whatever its checkout says (its batch is
+    marked).
 
     Commits and rolls back ``session`` itself: give it a session with nothing
     to keep.
@@ -202,7 +206,6 @@ async def handle_events(
                 body_sha256=body_sha256,
                 catalog=catalog,
                 test_mode=test_mode,
-                test_purchases=test_purchases,
                 now=at,
             )
             await session.commit()
@@ -250,7 +253,6 @@ async def _handle(
     body_sha256: str,
     catalog: Catalog,
     test_mode: bool,
-    test_purchases: bool,
     now: datetime,
 ) -> Handled:
     await _lock(session, provider, event.event_id)
@@ -263,7 +265,6 @@ async def _handle(
         event=event,
         catalog=catalog,
         test_mode=test_mode,
-        test_purchases=test_purchases,
         now=now,
     )
     await _write(
@@ -286,7 +287,6 @@ async def _act(
     event: ProviderEvent,
     catalog: Catalog,
     test_mode: bool,
-    test_purchases: bool,
     now: datetime,
 ) -> tuple[EventState, str | None]:
     """The journal's action; the event's state and, when it failed, why."""
@@ -298,7 +298,6 @@ async def _act(
                 event,
                 catalog,
                 test_mode=test_mode,
-                test_purchases=test_purchases,
                 now=now,
             )
         case PurchaseUnreadable():
@@ -535,13 +534,14 @@ async def _credit(
     catalog: Catalog,
     *,
     test_mode: bool,
-    test_purchases: bool,
     now: datetime,
 ) -> tuple[EventState, str | None]:
     """Credit the purchase when ALL its conditions hold (module docstring):
     an active account; (c) the package in the catalog; (b) the product paid
     for its package's in the provider's mode; (a) the platform's checkout.
-    Else nothing is credited and the event fails for a person."""
+    Else nothing is credited and the event fails for a person. The batch is
+    marked a test purchase when its checkout opened as one or the provider
+    is in its test mode (module docstring)."""
     account = (
         await session.get(BillingAccount, event.account_id)
         if event.account_id is not None
@@ -571,6 +571,9 @@ async def _credit(
         return _for_a_person(provider, event, refusal)
     package = catalog.package(event.package_id)
     assert package is not None  # _product_refusal found it
+    checkout = await session.get(BillingCheckout, event.checkout_ref)
+    assert checkout is not None  # checkout_refusal found it, under its lock
+    test_purchase = test_mode or checkout.test_purchase
     credit = await ledger.credit_purchase(
         session,
         account_id=account.id,
@@ -589,7 +592,7 @@ async def _credit(
         fee_minor=event.fee_minor,
         now=now,
     )
-    if test_purchases and credit.created:
+    if test_purchase and credit.created:
         await testmark.mark(
             session, batch_id=credit.batch.id, origin=MarkOrigin.CREDIT, now=now
         )
@@ -600,6 +603,8 @@ async def _credit(
             account_id=str(account.id),
             batch_id=str(credit.batch.id),
             units=credit.batch.units,
+            checkout_ref=str(checkout.id),
+            by_checkout=checkout.test_purchase,
         )
     if not await link_purchase(
         session, provider=provider, event=event, batch=credit.batch

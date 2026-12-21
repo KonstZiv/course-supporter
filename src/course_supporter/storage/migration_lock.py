@@ -30,6 +30,9 @@ def migration_lock_timeout(environ: Mapping[str, str] | None = None) -> str:
     ``'500ms'``, ``'0'`` to wait forever); an invalid one makes Postgres
     refuse it, so the migration fails before it touches anything. An empty
     or blank value reads as unset.
+
+    Write the value with a unit, e.g. ``5s``: Postgres reads a bare number as
+    milliseconds, so ``5`` is 5 ms, not 5 s. (``0`` needs no unit.)
     """
     env = os.environ if environ is None else environ
     value = env.get(MIGRATION_LOCK_TIMEOUT_ENV, "").strip()

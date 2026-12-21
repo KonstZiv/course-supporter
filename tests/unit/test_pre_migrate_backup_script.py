@@ -88,8 +88,19 @@ def test_pending_revisions_write_a_checked_private_dump(tmp_path: Path) -> None:
     assert stat.S_IMODE(dump.stat().st_mode) == 0o600
     assert f"backup: {dump}" in result.stdout
     assert "size: 4096 B" in result.stdout
-    assert "pg_restore --exit-on-error" in result.stdout
     assert not list((tmp_path / "backups").glob("*.partial"))
+
+
+def test_restore_hint_restores_into_a_new_database_first(tmp_path: Path) -> None:
+    result = _run(tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    hint = result.stdout
+    assert "dropdb" not in hint
+    assert hint.index("createdb") < hint.index("pg_restore --exit-on-error")
+    assert hint.index("pg_restore --exit-on-error") < hint.index("ALTER DATABASE")
+    assert "_restore" in hint
+    assert "Writes made between this dump and the restore are lost" in hint
 
 
 def test_an_empty_database_counts_as_pending(tmp_path: Path) -> None:

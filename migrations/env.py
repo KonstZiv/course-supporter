@@ -54,7 +54,8 @@ def run_migrations_online() -> None:
 
     Creates a sync engine via psycopg v3 and runs migrations
     within a transaction. Before it begins, the session gets a
-    ``lock_timeout`` (``MIGRATION_LOCK_TIMEOUT``, default ``5s``), so a
+    ``lock_timeout`` (``MIGRATION_LOCK_TIMEOUT``, default ``5s``; write it
+    with a unit, since a bare number is read as milliseconds), so a
     migration that cannot take its lock fails fast instead of queueing
     every query on the table behind it.
     """

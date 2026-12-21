@@ -145,11 +145,22 @@ done
 
 echo "backup: $target"
 echo "size: $size B"
-echo "# To restore (do NOT run as part of the deploy): stop the writers, recreate the"
-echo "# database from the dump, put the previous images back."
+echo "# To restore (do NOT run as part of the deploy). Restore into a NEW database and"
+echo "# swap it in only once it checks out; never drop the live one before that."
 echo "#   cd /opt/course-supporter"
+echo "# 1. restore the dump into a new database with another name:"
+# shellcheck disable=SC2016
+echo '#   docker compose --env-file .env.prod -f docker-compose.prod.yaml exec -T postgres-cs sh -c '\''createdb -U "$POSTGRES_USER" "${POSTGRES_DB}_restore"'\'
+# shellcheck disable=SC2016
+echo '#   docker compose --env-file .env.prod -f docker-compose.prod.yaml exec -T postgres-cs sh -c '\''pg_restore --exit-on-error --single-transaction -U "$POSTGRES_USER" -d "${POSTGRES_DB}_restore"'\'' < '"$target"
+echo "# 2. check it: the table count (or key row counts) must match the live database:"
+# shellcheck disable=SC2016
+echo '#   docker compose --env-file .env.prod -f docker-compose.prod.yaml exec -T postgres-cs sh -c '\''for db in "$POSTGRES_DB" "${POSTGRES_DB}_restore"; do psql -U "$POSTGRES_USER" -d "$db" -Atc "SELECT count(*) FROM pg_tables WHERE schemaname = current_schema()"; done'\'
+echo "# 3. only then stop the writers and swap the databases (rename, or point the app's"
+echo "#    database setting at the restored one), and put the previous images back:"
 echo "#   docker compose --env-file .env.prod -f docker-compose.prod.yaml stop app worker homework-worker"
 # shellcheck disable=SC2016
-echo '#   docker compose --env-file .env.prod -f docker-compose.prod.yaml exec -T postgres-cs sh -c '\''dropdb --force -U "$POSTGRES_USER" "$POSTGRES_DB" && createdb -U "$POSTGRES_USER" "$POSTGRES_DB" && pg_restore --exit-on-error --single-transaction -U "$POSTGRES_USER" -d "$POSTGRES_DB"'\'' < '"$target"
+echo '#   docker compose --env-file .env.prod -f docker-compose.prod.yaml exec -T postgres-cs sh -c '\''psql -U "$POSTGRES_USER" -d postgres -c "ALTER DATABASE \"$POSTGRES_DB\" RENAME TO \"${POSTGRES_DB}_old\"" -c "ALTER DATABASE \"${POSTGRES_DB}_restore\" RENAME TO \"$POSTGRES_DB\""'\'
 echo "#   for svc in app worker homework-worker; do docker tag course-supporter-\$svc:previous course-supporter-\$svc:latest; done"
 echo "#   docker compose --env-file .env.prod -f docker-compose.prod.yaml up -d"
+echo "# Writes made between this dump and the restore are lost when restoring from it."

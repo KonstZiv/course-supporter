@@ -634,8 +634,9 @@ def _document_text(raw: bytes) -> str | ErrorCategory:
     the archive's own bounds see only a docx's compressed size, and a docx
     whose parts unfold past the policy never reaches the library (review of
     17.12, A). One the guard refuses is not opened, under the guard's
-    category; one that does not open -- no zip at all, no OOXML package, a
-    PDF PyMuPDF cannot read -- under ``MAGIC_MISMATCH``, as before.
+    category; one that does not open -- no zip at all, a damaged member, no
+    OOXML package, a PDF PyMuPDF cannot read -- under ``MAGIC_MISMATCH``, as
+    before. It never raises.
     """
     if not raw.startswith(b"%PDF"):
         try:
@@ -646,6 +647,12 @@ def _document_text(raw: bytes) -> str | ErrorCategory:
             screen_document_structure(raw, policy=HOMEWORK_POLICY)
         except SecurityRejectedError as exc:
             return exc.category
+        except Exception:
+            # The guard unpacks the members: a damaged one raises what the
+            # extractor raised on main (zlib.error, RuntimeError for an
+            # encrypted member, BadZipFile) -- a document that does not open,
+            # set aside as main set it aside, never a failed job (M-56).
+            return ErrorCategory.MAGIC_MISMATCH
     try:
         return DefaultTextExtractor().extract(EntryClass.DOCUMENT, raw) or ""
     except Exception:

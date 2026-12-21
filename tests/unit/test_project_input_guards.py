@@ -465,6 +465,25 @@ class TestCProjectFolder:
         assert reading is not None
         assert _names(reading) == ["src/main.py"]
 
+    async def test_a_first_segment_the_base_has_is_never_taken_off(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The base has ``proj/`` and a ``main.py`` of its own: no wrapper here.
+
+        Taken off, ``proj/main.py`` would match the base's ``main.py`` -- the
+        match rule alone would let it through; the first-segment rule must not
+        (acceptance M-56, surviving mutation M3).
+        """
+        base = {"main.py": _MAIN_V2, "proj/main.py": _MAIN_V1}
+
+        reading, hw_repo = await _door(monkeypatch, {"proj/main.py": _MAIN_V1}, base)
+
+        assert reading is not None
+        assert hw_repo.manifest is not None
+        stored = manifest_from_jsonb(hw_repo.manifest)
+        assert [e.path for e in stored.included] == ["proj/main.py"]
+        assert reading.files == ()
+
     async def test_control_no_path_matches_after_taking_it_off(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

@@ -1008,22 +1008,23 @@ class TestStudentOutlook:
         self, session_factory: async_sessionmaker[AsyncSession], world: World
     ) -> None:
         now = datetime.now(UTC)
+        # Bought so that it expires in about 10 days (a batch lasts 6 months).
+        # The expected date is computed with the product's own arithmetic, not
+        # as ``now + 10 days``: ``add_months`` clamps to the last day of a
+        # shorter month, so the round trip (-6, then +6) does not always land
+        # on the same day at a month end (31 Dec -> 30 Jun -> 30 Dec).
+        bought = add_months(now + timedelta(days=10), -6)
+        expected = add_months(bought, 6).date().isoformat()
         async with _client() as client:
             await buy(session_factory, world.student, 30)  # expires in 6 months
             later = (await client.get("/api/v1/portal/billing/outlook")).json()
-            # Bought so that it expires in 10 days (a batch lasts 6 months).
-            await buy(
-                session_factory,
-                world.student,
-                40,
-                at=add_months(now + timedelta(days=10), -6),
-            )
+            await buy(session_factory, world.student, 40, at=bought)
             soon = (await client.get("/api/v1/portal/billing/outlook")).json()
 
         assert later["expiring_soon"] is None
         assert soon["expiring_soon"] == {
             "units": 40,
-            "expires_on": (now + timedelta(days=10)).date().isoformat(),
+            "expires_on": expected,
         }
 
 

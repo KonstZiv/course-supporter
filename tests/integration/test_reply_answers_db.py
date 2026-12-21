@@ -31,7 +31,7 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from course_supporter.criteria_kinds import (
@@ -71,6 +71,7 @@ from course_supporter.storage.orm import (
 )
 from course_supporter.storage.remark_comment_repository import (
     SqlRemarkCommentRepository,
+    ThreadScope,
 )
 from course_supporter.storage.student_repository import StudentRepository
 from course_supporter.storage.submission_verdict_repository import (
@@ -370,6 +371,120 @@ class TestTheStoreKeepsTheAnswers:
             ("Друге.", "На друге."),
         ]
         assert other == []
+
+
+class TestTheAnswerIsTimedWhenItIsWritten:
+    """DD-SP-EB: the Mentor's answer carries the moment it is written.
+
+    ``created_at`` was the column's ``DEFAULT now()``: the start of the
+    transaction, which in a review is 42-70 s before the answer is written, so
+    in the portal an answer could stand before the review it belongs to. The
+    store sets the time in the statement that writes the answer
+    (``clock_timestamp()``), in the column's own type (``timestamptz``).
+    """
+
+    @staticmethod
+    async def _clock(session: AsyncSession) -> datetime:
+        stamp: datetime | None = await session.scalar(select(func.clock_timestamp()))
+        assert stamp is not None
+        return stamp
+
+    @staticmethod
+    async def _answers(
+        session: AsyncSession, submission: HomeworkSubmission
+    ) -> list[Any]:
+        return [
+            r
+            for r in await _rows(session, submission)
+            if r.author == CommentAuthor.MENTOR.value
+        ]
+
+    async def test_the_answer_carries_the_moment_of_its_write(
+        self,
+        db_session: AsyncSession,
+        reviewed: HomeworkSubmission,
+        current: HomeworkSubmission,
+    ) -> None:
+        reply = await _comment(db_session, reviewed, minute=0, body="Чому c2?")
+        started = await db_session.scalar(select(func.now()))
+        assert started is not None
+        await db_session.execute(text("SELECT pg_sleep(0.3)"))
+        before = await self._clock(db_session)
+
+        await build_remark_comment_repository(db_session).answer_replies(
+            tenant_id=current.tenant_id,
+            submission_id=current.id,
+            answers=[MentorAnswer(reply_id=reply.id, body="Бо рекурсії немає.")],
+        )
+
+        after = await self._clock(db_session)
+        (answer,) = await self._answers(db_session, current)
+        assert before <= answer.created_at <= after
+        assert answer.created_at > started + timedelta(milliseconds=200)
+        assert answer.created_at.tzinfo is not None
+
+    async def test_an_answer_written_again_carries_the_moment_of_that_write(
+        self,
+        db_session: AsyncSession,
+        reviewed: HomeworkSubmission,
+        current: HomeworkSubmission,
+    ) -> None:
+        """Rewritten in place, the answer is a new write: its time is that of
+        the last one, so it never stands before the text it holds."""
+        reply = await _comment(db_session, reviewed, minute=0, body="Чому c2?")
+        store = build_remark_comment_repository(db_session)
+        await store.answer_replies(
+            tenant_id=current.tenant_id,
+            submission_id=current.id,
+            answers=[MentorAnswer(reply_id=reply.id, body="Перша відповідь.")],
+        )
+        await db_session.execute(text("SELECT pg_sleep(0.3)"))
+        before = await self._clock(db_session)
+
+        await store.answer_replies(
+            tenant_id=current.tenant_id,
+            submission_id=current.id,
+            answers=[MentorAnswer(reply_id=reply.id, body="Друга відповідь.")],
+        )
+
+        after = await self._clock(db_session)
+        (answer,) = await self._answers(db_session, current)
+        assert answer.body == "Друга відповідь."
+        assert before <= answer.created_at <= after
+
+    async def test_the_answer_stands_after_its_reply_and_the_thread_keeps_the_order(
+        self,
+        db_session: AsyncSession,
+        reviewed: HomeworkSubmission,
+        current: HomeworkSubmission,
+    ) -> None:
+        reply = await _comment(db_session, reviewed, minute=0, body="Чому c2?")
+        store = build_remark_comment_repository(db_session)
+        await store.answer_replies(
+            tenant_id=current.tenant_id,
+            submission_id=current.id,
+            answers=[MentorAnswer(reply_id=reply.id, body="Бо рекурсії немає.")],
+        )
+        await SqlRemarkCommentRepository(db_session).mark_answered_by(
+            tenant_id=current.tenant_id, submission_id=current.id
+        )
+        current.status = "completed"
+        await db_session.flush()
+
+        thread = await store.thread(
+            ThreadScope(
+                tenant_id=current.tenant_id,
+                student_id=current.student_id,
+                authored_document_id=current.authored_document_id,
+                task_version=_VERSION,
+            ),
+            ["c2"],
+        )
+
+        assert [c.author for c in thread] == [
+            CommentAuthor.STUDENT,
+            CommentAuthor.MENTOR,
+        ]
 
 
 class TestTheSourceReadsTheReplies:

@@ -332,7 +332,20 @@ each are the same file, whatever its name (``work_blocks.paired``, addendum
 operator's decision of 2026-12-09, task 13b, step 3): a mark the author set
 (``scope_by_author``) is read as set, a ``place`` on a text with a sign of
 the whole work included, and only a model's mark goes through the net
-(:func:`item_scopes`). It enters the evaluator's
+(:func:`item_scopes`).
+
+Not raised by Z-5 (the decision of 2026-12-19), on purpose: the remarks'
+states are compared on the same list only, an optional item gets no state, the
+reply stage is shown the remark the student answered whatever its state, and
+the earlier explanation that cannot be read gives no hints instead of failing
+the job — all of it changes what a review says, and the number stays 14. What
+carries the change is the reply stage's new prompt (``v7_with_replies.md``):
+its hash moves the version of ``task`` and ``short_task``, and the version of
+``project``, which has no reply stage of its own, stays (the precedent of
+12b: the version moves by the prompts alone). A review written before Z-5 on
+an unchanged project work is still given again as a copy.
+
+The number enters the evaluator's
 version (:func:`~course_supporter.homework.evaluator_version.evaluator_version`):
 prompts and models the version sees itself, the code only through this number,
 so a review written by other code is never given again as a copy of unchanged
@@ -1733,9 +1746,15 @@ def credited_items(rows: Iterable[ScoredItem]) -> dict[str, bool]:
     """By item id, whether each row is credited (:func:`is_credited`).
 
     What :func:`remark_states` reads of the earlier attempt's rows: criteria
-    and points alike.
+    and points alike. A "may" the work did not have is not here
+    (:func:`is_optional_unmet`): it got no remark, so the earlier attempt said
+    nothing about it that a later one could fix (Z-5, 2026-12-19).
     """
-    return {row.item_id: is_credited(row) for row in rows}
+    return {
+        row.item_id: is_credited(row)
+        for row in rows
+        if not is_optional_unmet(row.weight, row.verdict)
+    }
 
 
 def remark_states(
@@ -1743,8 +1762,17 @@ def remark_states(
 ) -> dict[str, RemarkState | None]:
     """The state of each item of ``rows`` since the earlier attempt (task 12a).
 
-    Items are matched by their id alone: an author's edit keeps the ids of
-    the criteria it keeps (task 08), whatever the address of the list.
+    Items are matched by their id — within ONE list. An item id names an item
+    in the list it was judged against and nowhere else (task 08, decision 21:
+    identifiers are stable within one list, not across lists), so ``earlier``
+    holds the rows of the earlier attempt that were judged against THIS list
+    (:func:`with_remark_states` picks them by the list's address); an item
+    the list did not have then is new (Z-5, 2026-12-19).
+
+    A "may" the work does not have is outside the score and gets no remark
+    (:func:`is_optional_unmet`), so it has no state: not "new", "open" or
+    "broken" now — and, with :func:`credited_items` leaving it out of
+    ``earlier``, not "fixed" when a later attempt does have it.
 
     Args:
         earlier: By item id, whether the earlier attempt credited it
@@ -1770,15 +1798,40 @@ def remark_states(
      'c3': <RemarkState.FIXED: 'fixed'>, 'c4': <RemarkState.NEW: 'new'>}
     """
     return {
-        row.item_id: _STATES[
-            (None if earlier is None else earlier.get(row.item_id), is_credited(row))
-        ]
+        row.item_id: (
+            None
+            if is_optional_unmet(row.weight, row.verdict)
+            else _STATES[
+                (
+                    None if earlier is None else earlier.get(row.item_id),
+                    is_credited(row),
+                )
+            ]
+        )
         for row in rows
     }
 
 
+class EarlierRow(ScoredItem, Protocol):
+    """What :func:`with_remark_states` reads of a row of the earlier attempt.
+
+    A stored row (``storage.orm.SubmissionCriterionVerdict``) has both: the
+    address of the list it was judged against.
+    """
+
+    @property
+    def criteria_layer(self) -> str: ...
+
+    @property
+    def criteria_source_id(self) -> uuid.UUID: ...
+
+
 def with_remark_states(
-    records: Sequence[VerdictRecord], earlier: Iterable[ScoredItem] | None
+    records: Sequence[VerdictRecord],
+    earlier: Iterable[EarlierRow] | None,
+    *,
+    criteria_layer: CriteriaLayer,
+    criteria_source_id: uuid.UUID,
 ) -> tuple[VerdictRecord, ...]:
     """The records to store, each with its remark's state (task 12a).
 
@@ -1789,13 +1842,32 @@ def with_remark_states(
     same settled records against the same earlier rows give the same states,
     so a stage run again writes them again as they were.
 
+    Only the earlier rows judged against the SAME list count: the same layer
+    and the same row, the address a verdict names its criterion by. A list
+    composed anew for the model under the same version of the task, or the
+    author's edit, is another list whose ``c1`` need not be the earlier ``c1``;
+    against it every item the earlier attempt had is as good as absent, and
+    what it does not credit is new (Z-5, 2026-12-19).
+
     Args:
         records: The settled records (:func:`settle_verdicts`).
         earlier: The earlier attempt's rows; ``None`` when there is nothing
             to compare with.
+        criteria_layer: The list the records were judged against — its layer…
+        criteria_source_id: …and its row: the list's address.
     """
+    on_this_list = (
+        None
+        if earlier is None
+        else [
+            row
+            for row in earlier
+            if row.criteria_layer == criteria_layer
+            and row.criteria_source_id == criteria_source_id
+        ]
+    )
     states = remark_states(
-        None if earlier is None else credited_items(earlier), records
+        None if on_this_list is None else credited_items(on_this_list), records
     )
     return tuple(
         replace(record, remark_state=states[record.item_id]) for record in records

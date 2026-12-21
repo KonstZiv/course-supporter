@@ -57,6 +57,16 @@ The limits of examples and the remark made before (task 13, explanation side):
     the same attempt the evaluation stage counted the states against. The
     check of the answer is the same.
 
+    On the stage with replies the remark is also shown beside every criterion
+    under whose remark a reply stands that the review answers — whatever the
+    criterion's state is now, a fixed one included (Z-5, the acceptance of
+    2026-12-16: a student objected "the remark was wrong" and fixed all seven
+    points in the next attempt, and the answer spoke of the new file, not of
+    whether the remark had been right, because the remark was shown for the
+    points still open alone). ``prompts/review_explanation/v7_with_replies.md``
+    asks the model to judge the remark on the work it was given to first, and
+    to say how things stand now only then.
+
 The hint's rung (task 12b):
     On the same two stages alone, each criterion that is not met is shown
     the rung the evaluation stage wrote on its row (``hint_rung``, 1 to 3;
@@ -298,6 +308,12 @@ async def _explain_with_replies(
     submission = context.submission
     log = logger.bind(submission_id=str(submission.id), stage=context.stage_name)
 
+    read = await source.replies(
+        context.session,
+        submission,
+        task_type=context.path_key.task_type,
+        config=context.config,
+    )
     shown, language = await explanation_input(
         context.session,
         submission,
@@ -306,12 +322,7 @@ async def _explain_with_replies(
         text_type=context.stage_name in _TEXT_TYPE_STAGES,
         current_work=context.work,
         earlier_work=context.earlier_work,
-    )
-    read = await source.replies(
-        context.session,
-        submission,
-        task_type=context.path_key.task_type,
-        config=context.config,
+        replied=[entry.item_id for entry in read.entries if entry.pending],
     )
     for comment_id in read.unjudged:
         # The id alone: a reply the screen could not judge is shown to no
@@ -412,6 +423,7 @@ async def explanation_input(
     text_type: bool,
     current_work: Sequence[WorkFile] = (),
     earlier_work: EarlierWorkSource | None = None,
+    replied: Iterable[str] = (),
 ) -> tuple[ExplanationInput, str]:
     """What the model is shown about the submission, and its language code.
 
@@ -435,6 +447,11 @@ async def explanation_input(
             a text type's stage alone reads them.
         earlier_work: Where the previous attempt's work is read from
             (``context.earlier_work``); ``None`` — no changes are shown.
+        replied: The items under whose remark a reply stands that this review
+            answers (the stage with replies; Z-5): their earlier remark is
+            shown whatever the criterion's state is now
+            (:func:`~course_supporter.homework.earlier_review.previous_remarks`).
+            ``()`` — no replies, the remark of the open criteria alone.
 
     Returns:
         The input of :class:`ReviewExplainerAgent`, and the language of the
@@ -484,7 +501,10 @@ async def explanation_input(
             shown,
             example_limits=example_limits(len(criteria)),
             previous_remarks=previous_remarks(
-                rows, await read_earlier_review(session, submission), language=code
+                rows,
+                await read_earlier_review(session, submission),
+                language=code,
+                replied=replied,
             ),
             hint_rungs={
                 row.item_id: row.hint_rung

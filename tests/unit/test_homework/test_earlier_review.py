@@ -3,10 +3,12 @@
 Task 13, explanation side (the product owner's decisions A and B of
 2026-11-23). Without a database:
 
-* ``previous_remark`` is shown only beside a criterion whose remark is
-  ``open`` — and only when the earlier attempt exists, has an explanation,
-  written in the language of this request, with a remark of that criterion's
-  id: one test for each condition that takes it away;
+* ``previous_remark`` is shown beside a criterion whose remark is ``open`` —
+  and, since Z-5 (2026-12-19), beside a criterion a reply of the student
+  stands under, whatever its state is now — and only when the earlier attempt
+  exists, has an explanation, written in the language of this request, with a
+  remark of that criterion's id, on the same list: one test for each condition
+  that takes it away;
 * never on a point, and never on a first attempt;
 * the limits are ``N // 2`` for the review and ``N * 3 // 10`` for one answer
   to a reply, from the number of criteria of the list;
@@ -51,15 +53,21 @@ from course_supporter.homework.verdict_explanation import (
 from course_supporter.models import stored_read
 
 _LANGUAGE = "ukr"
+_LIST_A = uuid.UUID("00000000-0000-7000-8000-00000000000a")
+_LIST_B = uuid.UUID("00000000-0000-7000-8000-00000000000b")
 
 
 @dataclass(frozen=True)
 class _Stated:
-    """A verdict row of this attempt, as far as the rule reads it."""
+    """A verdict row of this attempt, as far as the rule reads it — on the
+    list ``_LIST_A`` of the model unless it says another (Z-5: the earlier
+    remark is shown on the same list only)."""
 
     item_id: str
     item_kind: str
     remark_state: str | None
+    criteria_layer: str = "model"
+    criteria_source_id: uuid.UUID = _LIST_A
 
 
 def _remark(cid: str) -> CriterionRemark:
@@ -77,7 +85,12 @@ def _earlier(
 ) -> EarlierReview:
     return EarlierReview(
         submission_id=uuid.uuid4(),
-        rows=(),
+        rows=tuple(
+            SimpleNamespace(
+                item_id=cid, criteria_layer="model", criteria_source_id=_LIST_A
+            )
+            for cid in ids
+        ),
         language=language if explained else None,
         remarks=MappingProxyType(
             {cid: _remark(cid) for cid in ids} if explained else {}
@@ -142,6 +155,142 @@ class TestTheRemarkMadeBefore:
         earlier = _earlier("c1", "c2", "c3", "c4", "c5")
 
         assert set(previous_remarks(rows, earlier, language=_LANGUAGE)) == {"c1", "c4"}
+
+
+class TestTheRemarkTheStudentAnswered:
+    """Z-5, the main finding: under an item the student replied to, the
+    earlier remark is shown whatever the item's state is now — the reply is
+    about that remark, and a fixed item is the commonest case of an
+    objection ("the remark was wrong", and the student fixed it anyway)."""
+
+    @pytest.mark.parametrize("state", ["open", "new", "fixed", "broken", None])
+    def test_it_is_shown_in_every_state(self, state: str | None) -> None:
+        row = _Stated("c1", "criterion", state)
+
+        shown = previous_remarks(
+            [row], _earlier("c1"), language=_LANGUAGE, replied=["c1"]
+        )
+
+        assert set(shown) == {"c1"}
+
+    def test_a_reply_under_a_point_is_a_reply_about_its_criterion(self) -> None:
+        rows = [
+            _Stated("c1", "criterion", "fixed"),
+            _Stated("c1.p1", "point", "fixed"),
+        ]
+
+        shown = previous_remarks(
+            rows, _earlier("c1"), language=_LANGUAGE, replied=["c1.p1"]
+        )
+
+        assert set(shown) == {"c1"}
+
+    def test_only_the_items_replied_under_are_shown_a_fixed_remark(self) -> None:
+        rows = [_Stated(f"c{n}", "criterion", "fixed") for n in range(1, 8)]
+        earlier = _earlier(*(f"c{n}" for n in range(1, 8)))
+
+        shown = previous_remarks(rows, earlier, language=_LANGUAGE, replied=["c4"])
+
+        assert set(shown) == {"c4"}
+
+    def test_the_open_ones_are_still_shown_beside_it(self) -> None:
+        rows = [_Stated("c1", "criterion", "open"), _Stated("c2", "criterion", "fixed")]
+
+        shown = previous_remarks(
+            rows, _earlier("c1", "c2"), language=_LANGUAGE, replied=["c2"]
+        )
+
+        assert set(shown) == {"c1", "c2"}
+
+    def test_a_reply_changes_nothing_when_the_earlier_review_had_no_remark(
+        self,
+    ) -> None:
+        row = _Stated("c1", "criterion", "fixed")
+
+        assert (
+            previous_remarks([row], _earlier("c2"), language=_LANGUAGE, replied=["c1"])
+            == {}
+        )
+
+    def test_another_list_shows_none_even_under_a_reply(self) -> None:
+        """The remark of another list's ``c1`` is no remark of this ``c1``."""
+        row = _Stated("c1", "criterion", "fixed", "model", _LIST_B)
+
+        assert (
+            previous_remarks([row], _earlier("c1"), language=_LANGUAGE, replied=["c1"])
+            == {}
+        )
+
+    def test_another_language_shows_none_even_under_a_reply(self) -> None:
+        row = _Stated("c1", "criterion", "fixed")
+
+        assert (
+            previous_remarks(
+                [row],
+                _earlier("c1", language="eng"),
+                language=_LANGUAGE,
+                replied=["c1"],
+            )
+            == {}
+        )
+
+
+@dataclass(frozen=True)
+class _OnList:
+    """A verdict row of this attempt, with the address of the list it is on."""
+
+    item_id: str
+    item_kind: str
+    remark_state: str | None
+    criteria_layer: str
+    criteria_source_id: uuid.UUID
+
+
+def _earlier_on(layer: str, source_id: uuid.UUID, *ids: str) -> EarlierReview:
+    """The earlier attempt, judged against one list, with a remark on each id."""
+    return EarlierReview(
+        submission_id=uuid.uuid4(),
+        rows=tuple(
+            SimpleNamespace(
+                item_id=cid, criteria_layer=layer, criteria_source_id=source_id
+            )
+            for cid in ids
+        ),
+        language=_LANGUAGE,
+        remarks=MappingProxyType({cid: _remark(cid) for cid in ids}),
+    )
+
+
+class TestAnotherListIsNotThisList:
+    """Z-5, finding 2 of the second pass: an item id names an item in ONE
+    list. A list composed anew for the model under the same version of the task
+    starts again at ``c1`` — the new ``c1`` is not the old one, and the old
+    remark must not stand beside it as "still open"."""
+
+    def test_the_same_list_shows_the_remark(self) -> None:
+        row = _OnList("c1", "criterion", "open", "model", _LIST_A)
+        earlier = _earlier_on("model", _LIST_A, "c1")
+
+        assert set(previous_remarks([row], earlier, language=_LANGUAGE)) == {"c1"}
+
+    def test_a_list_composed_anew_under_the_same_version_shows_none(self) -> None:
+        row = _OnList("c1", "criterion", "open", "model", _LIST_B)
+        earlier = _earlier_on("model", _LIST_A, "c1")
+
+        assert previous_remarks([row], earlier, language=_LANGUAGE) == {}
+
+    def test_the_authors_edit_is_another_list_too(self) -> None:
+        """An edit of the author is a row of its own, in the author's layer."""
+        row = _OnList("c1", "criterion", "open", "author", _LIST_B)
+        earlier = _earlier_on("model", _LIST_A, "c1")
+
+        assert previous_remarks([row], earlier, language=_LANGUAGE) == {}
+
+    def test_the_same_row_of_another_layer_is_another_list(self) -> None:
+        row = _OnList("c1", "criterion", "open", "author", _LIST_A)
+        earlier = _earlier_on("model", _LIST_A, "c1")
+
+        assert previous_remarks([row], earlier, language=_LANGUAGE) == {}
 
 
 class TestTheLimitsOfExamples:
@@ -346,3 +495,34 @@ class TestTheEarlierExplanationIsReadLeniently:
             await _read(monkeypatch, newer=False)
 
         assert [e for e in logs if e["event"] == "stored_unknown_fields_ignored"] == []
+
+
+_UNREADABLE = "THE-MENTORS-WORDS-IN-A-ROW-THAT-DOES-NOT-READ-7c1f"
+
+
+class TestAnEarlierExplanationThatDoesNotRead:
+    """Z-5, finding 12 of the second pass: the earlier remarks are a hint. A
+    stored explanation that does not read — our own bad data, say a row written
+    before a change of its schema — gives no hint and logs it; it never fails
+    the attempt that came after."""
+
+    async def test_it_gives_no_remarks_and_the_job_goes_on(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(stored_read, "logger", structlog.get_logger())
+        monkeypatch.setattr(earlier_review, "logger", structlog.get_logger())
+        monkeypatch.setattr(earlier_review, "SubmissionVerdictRepository", _Repository)
+        _Repository.body = {"passed": _UNREADABLE, "remarks": [{"id": 5}]}
+        submission = SimpleNamespace(id=uuid.uuid4(), tenant_id=uuid.uuid4())
+
+        with capture_logs() as logs:
+            read = await read_earlier_review(None, submission)  # type: ignore[arg-type]
+
+        assert read is not None
+        assert dict(read.remarks) == {}
+        assert read.submission_id == _EARLIER_ID
+        assert previous_remarks([_OPEN], read, language=_LANGUAGE) == {}
+        [line] = [e for e in logs if e["event"] == "earlier_explanation_unreadable"]
+        assert line["submission_id"] == str(submission.id)
+        assert line["earlier_submission_id"] == str(_EARLIER_ID)
+        assert _UNREADABLE not in repr(logs)

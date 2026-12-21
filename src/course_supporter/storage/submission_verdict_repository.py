@@ -359,7 +359,15 @@ class SubmissionVerdictRepository:
         itself whether the task changed since.
 
         The criteria list is not part of the key, as it is for the safeguard:
-        the items are matched by id, which an author's edit keeps (task 08).
+        any attempt of the version is returned, whatever list it was judged
+        against, and every row carries the address of its list
+        (``criteria_layer``, ``criteria_source_id``). An item id names an item
+        of ONE list — a list composed anew for the model, or the author's
+        edit, starts at ``c1`` again — so a caller matches the rows by the
+        address AND the id (``criteria_verdicts.with_remark_states``,
+        ``earlier_review.previous_remarks``), as :meth:`previous_verdicts`
+        does; the first attempt after a change of the list starts its states
+        from zero (Z-5, 2026-12-19).
 
         Returns:
             The attempt and its rows; ``None`` when there is nothing to

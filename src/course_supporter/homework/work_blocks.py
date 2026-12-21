@@ -20,7 +20,8 @@ Interface:
     place where two works are matched, for the safeguard and the explanation.
     :func:`compare`, :class:`BlockChanges` — the blocks removed, added and
     changed between two works; :func:`change_lines` — the same as the lines
-    the explanation is shown.
+    the explanation is shown; :func:`is_cut` — whether those lines were cut
+    short (Z-5: the explanation is then told its list is incomplete).
 
 The blocks (each file of a work on its own — a project file by file):
 
@@ -343,7 +344,8 @@ def change_lines(
     :attr:`BlockKey.label`; at most ``limit`` lines and ``max_chars``
     characters of their JSON (:data:`MAX_CHANGE_CHARS`), the last line
     counting the rest when there are more. A line is never cut in the middle:
-    one that does not fit is counted with the rest.
+    one that does not fit is counted with the rest. :func:`is_cut` tells such a
+    list from a whole one.
 
     >>> change_lines(
     ...     BlockChanges(
@@ -367,8 +369,27 @@ def change_lines(
     return (*kept, _more(len(lines) - len(kept)))
 
 
+_MORE_PREFIX: Final = "… and "
+"""How the last line of a cut list begins. A line of a whole list begins with
+``removed: ``, ``changed: `` or ``added: ``, never with this."""
+
+
 def _more(count: int) -> str:
-    return f"… and {count} more"
+    return f"{_MORE_PREFIX}{count} more"
+
+
+def is_cut(lines: Sequence[str]) -> bool:
+    """Whether ``lines`` — :func:`change_lines`' result — were cut short.
+
+    The place a remark stood on can be among the blocks not shown: a list
+    that is cut proves nothing about a place missing from it (Z-5, M-53).
+
+    >>> is_cut(("removed: w.md :: Task 3", "… and 4 more"))
+    True
+    >>> is_cut(("removed: w.md :: Task 3",)), is_cut(())
+    (False, False)
+    """
+    return bool(lines) and lines[-1].startswith(_MORE_PREFIX)
 
 
 def _slot_chars(lines: Sequence[str]) -> int:

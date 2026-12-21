@@ -2272,10 +2272,13 @@ def _bounded_answers(value: dict[str, list[str]]) -> dict[str, list[str]]:
 
 _ANSWERS_DESCRIPTION = (
     "The answers: question number → the labels of the options chosen, as the "
-    'test prints them (``{"1": ["B"], "2": ["A", "C"]}``). Labels '
-    "are compared in canonical form — case, spaces, a trailing ``)`` or ``.``, and "
-    "Latin letters drawn like Cyrillic ones do not matter. A question left out "
-    "is not refused: it counts as answered wrong."
+    'test\'s structure prints them (``{"1": ["b"], "2": ["a", "c"]}``). Each '
+    "label is matched to an option of its question: case, spaces and a trailing "
+    "``)`` or ``.`` do not matter; a letter of another alphabet that only looks "
+    "the same (a Latin ``B`` in a test with Cyrillic labels) is no option of it, "
+    "and the answers are refused with ``ANSWERS_DO_NOT_MATCH_TEST``, which names "
+    "the test's labels. A question left out is not refused: it counts as "
+    "answered wrong."
 )
 _TEST_VERSION_DESCRIPTION = (
     "The ``version`` of the test these answers were given to, as the structure "

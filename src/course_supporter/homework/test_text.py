@@ -13,6 +13,8 @@ Purpose:
 
 Interface:
     :func:`parse_test` — the questions and options of a test text.
+    :func:`bare_label` — one label without the spaces and the ``)`` or ``.``
+        after it, nothing else changed.
     :func:`canonical_label` — one option label in its canonical form.
     :func:`canonical_answers` — answers with canonical labels, no repeats,
         questions and labels sorted.
@@ -58,6 +60,11 @@ Canonical labels (ratified 2026-09-23, decision 11):
     ``b`` stays ``b``: a lower-case Latin ``b`` resembles no Cyrillic label, and
     a guess would turn a wrong answer into a right one.
 
+    A student's answer at the door is first matched to the labels of its own
+    question (:func:`bare_label` of both sides, case ignored): a letter of
+    another alphabet that only looks like a label is not that option, and the
+    answers are refused. :func:`canonical_label` then names the option found.
+
 Extending:
     A new kind of question (a number to type in, a match of two lists) is a new
     line pattern in :func:`parse_test` and a new field on :class:`Question`; the
@@ -77,6 +84,7 @@ __all__ = [
     "Option",
     "ParsedTest",
     "Question",
+    "bare_label",
     "canonical_answers",
     "canonical_answers_json",
     "canonical_label",
@@ -213,6 +221,17 @@ def parse_test(text: str) -> ParsedTest:
     return ParsedTest(questions=tuple(questions))
 
 
+def bare_label(label: str) -> str:
+    """One label without the spaces and the ``)`` or ``.`` an answer may carry.
+
+    Nothing else changes: neither the case nor the alphabet.
+
+    >>> bare_label(" B) ")
+    'B'
+    """
+    return label.strip().rstrip(_LABEL_TAIL)
+
+
 def canonical_label(label: str) -> str:
     """One option label, reduced to the form every comparison uses.
 
@@ -228,7 +247,7 @@ def canonical_label(label: str) -> str:
     >>> canonical_label(" E) ")
     'е'
     """
-    stripped = label.strip().rstrip(_LABEL_TAIL)
+    stripped = bare_label(label)
     upper_mapped = "".join(_UPPER_TWINS.get(char, char) for char in stripped)
     lowered = upper_mapped.lower()
     return "".join(_LOWER_TWINS.get(char, char) for char in lowered)

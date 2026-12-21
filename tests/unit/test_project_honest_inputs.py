@@ -9,7 +9,9 @@ change is what the evaluation receives.
 
 from __future__ import annotations
 
+import io
 import uuid
+import zipfile
 from collections.abc import Callable
 
 import pytest
@@ -18,12 +20,16 @@ from course_supporter.homework import project_submission as mod
 from course_supporter.homework.doors import DoorReading
 from course_supporter.homework.project_submission import process_project_submission
 from course_supporter.normalizer import manifest_to_jsonb, normalize_archive
+from course_supporter.security.exceptions import ErrorCategory
+from course_supporter.security.policies import HOMEWORK_POLICY
+from course_supporter.security.schemas import NotOpenedEntry
 from tests._helpers.honest_projects import (
     DEEP_FILE,
     NOTES_MD,
     REPORT_DOCX,
     as_finder_names,
     base_files,
+    docx_with_screenshots,
     junk,
     student_files,
     tar_gz_bytes,
@@ -143,3 +149,55 @@ class TestHonestProjectsPass:
         assert any(len(p) > 100 and p.count("/") >= 8 for p in files)
         assert any(" " in p and "Звіт" in p for p in files)
         assert REPORT_DOCX.endswith(".docx")
+
+
+_SCREENSHOTS_DOCX = "docs/Звіт зі скріншотами.docx"
+
+
+class TestAReportWithScreenshots:
+    """A real report past the docx guard's bound: set aside, the work goes on.
+
+    The docx guard (homework policy, 10 MB unfolded) refuses a report whose
+    screenshots compress poorly as surely as it refuses a bomb. On main such a
+    project passed; it still does -- the report is named as not opened and
+    never handed to python-docx, and every other file is read.
+    """
+
+    @pytest.mark.parametrize("with_base", [True, False], ids=["base", "no_base"])
+    async def test_the_work_passes_and_the_report_is_not_opened(
+        self, monkeypatch: pytest.MonkeyPatch, with_base: bool
+    ) -> None:
+        report = docx_with_screenshots("Скріншоти роботи програми нижче.")
+        files = {**student_files(), **junk(), _SCREENSHOTS_DOCX: report}
+        packed = zip_bytes(files)
+
+        reading, hw_repo = await _door(
+            monkeypatch,
+            packed,
+            filename="lab3.zip",
+            base=base_files() if with_base else None,
+        )
+
+        assert hw_repo.status is None, hw_repo.safety
+        assert reading is not None
+        assert (
+            NotOpenedEntry(
+                arcname=_SCREENSHOTS_DOCX,
+                reason=ErrorCategory.ARCHIVE_VIOLATION,
+                size=len(report),
+            )
+            in reading.not_opened
+        )
+        read = {file.name.rsplit("/", 1)[-1] for file in reading.files}
+        assert {"main.py", "test_util.py", REPORT_DOCX.rsplit("/", 1)[-1]} <= read
+        assert _SCREENSHOTS_DOCX not in {file.name for file in reading.files}
+
+    def test_the_fixture_is_what_it_claims(self) -> None:
+        """Under the door's 10 MB, past the guard's 10 MB unfolded."""
+        report = docx_with_screenshots("x")
+        with zipfile.ZipFile(io.BytesIO(report)) as zf:
+            unfolded = sum(info.file_size for info in zf.infolist())
+        files = {**student_files(), **junk(), _SCREENSHOTS_DOCX: report}
+        limit = HOMEWORK_POLICY.max_archive_unzipped_bytes
+        assert limit is not None and unfolded > limit
+        assert len(zip_bytes(files)) < 10 * 1024 * 1024

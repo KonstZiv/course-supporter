@@ -12,9 +12,12 @@ packed with its folder and without it. Each must pass the project door.
 from __future__ import annotations
 
 import io
+import random
+import struct
 import tarfile
 import unicodedata
 import zipfile
+import zlib
 
 
 def docx(text: str) -> bytes:
@@ -25,6 +28,48 @@ def docx(text: str) -> bytes:
     document = Document()
     document.add_heading("Звіт", level=1)
     document.add_paragraph(text)
+    document.save(buf)
+    return buf.getvalue()
+
+
+def screenshot_png(side: int, seed: int) -> bytes:
+    """A screenshot as some tools save it: a PNG whose pixels are not compressed.
+
+    Half of each row is busy (noise, as text and icons are to a compressor),
+    half is a flat background, and the image data is stored, not deflated --
+    so the docx it goes into compresses it only part of the way.
+    """
+    rng = random.Random(seed)  # noqa: S311 -- reproducible pixels, not a secret
+    busy = side * 3 // 2
+    rows = b"".join(
+        b"\x00" + rng.randbytes(busy) + b"\xf0" * (side * 3 - busy) for _ in range(side)
+    )
+
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        crc = zlib.crc32(kind + body) & 0xFFFFFFFF
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", crc)
+
+    header = struct.pack(">IIBBBBB", side, side, 8, 2, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", header)
+        + chunk(b"IDAT", zlib.compress(rows, 0))
+        + chunk(b"IEND", b"")
+    )
+
+
+def docx_with_screenshots(text: str, *, count: int = 4, side: int = 1000) -> bytes:
+    """A real report with screenshots that unfolds past 10 MB, made by python-docx."""
+    from docx import Document
+    from docx.shared import Cm
+
+    buf = io.BytesIO()
+    document = Document()
+    document.add_heading("Звіт", level=1)
+    document.add_paragraph(text)
+    for i in range(count):
+        document.add_paragraph(f"Рисунок {i + 1}")
+        document.add_picture(io.BytesIO(screenshot_png(side, seed=i)), width=Cm(15))
     document.save(buf)
     return buf.getvalue()
 

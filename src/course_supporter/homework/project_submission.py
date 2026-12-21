@@ -19,9 +19,9 @@ worker hit, 1A). Deterministic, zero LLM. It:
    file that cannot be read is named in ``not_opened`` instead of reaching
    the model as replacement characters; a file whose name says it may hold
    a secret never reached the snapshot at all (the normalizer excluded it)
-   and is named here too; a direction override or a docx the guard refuses
-   refuses the submission -- unless the file is the author's, handed back
-   unchanged, which is named in ``not_opened`` instead;
+   and is named here too, as is a docx the guard refuses; a direction
+   override refuses the submission -- unless the file is the author's,
+   handed back unchanged, which is named in ``not_opened`` instead;
 3. stores the canonical snapshot in S3 (a sibling of the raw key) + the three
    snapshot columns;
 4. computes the base-vs-submission delta (derived on read from the two
@@ -552,7 +552,9 @@ def _screen_snapshot(
     ones the delta will show, so a direction override in any file refuses the
     submission and the flags describe the whole project. Every name is
     screened too -- the names reach the model in the tree and the file frames.
-    A docx meets the structural guard first (:func:`_document_text`).
+    A document that does not open -- a docx the structural guard refuses
+    included (:func:`_document_text`) -- is named in ``not_opened`` with its
+    reason, whoever wrote it: never a refusal of the work.
 
     A file of the author's -- the same bytes at the same path in ``base`` --
     is not the student's to answer for (review of 17.12, B): what would
@@ -562,8 +564,7 @@ def _screen_snapshot(
 
     Raises:
         SecurityRejectedError: ``SUSPICIOUS_UNICODE`` from a name or from a
-            text of the student's; the guard's category from a docx of the
-            student's.
+            text of the student's.
     """
     result = _SnapshotScreen()
     not_opened: list[NotOpenedEntry] = []
@@ -575,22 +576,16 @@ def _screen_snapshot(
             if entry.cls is EntryClass.BINARY:
                 continue
             raw = zf.read(entry.path)
-            try:
-                content = (
-                    _document_text(raw) if entry.cls is EntryClass.DOCUMENT else raw
+            content = _document_text(raw) if entry.cls is EntryClass.DOCUMENT else raw
+            if isinstance(content, ErrorCategory):
+                # A document that did not open is one file set aside, never a
+                # refusal of the whole project: a real report with screenshots
+                # unfolds past the guard's bound as surely as a bomb does.
+                not_opened.append(
+                    NotOpenedEntry(arcname=entry.path, reason=content, size=entry.size)
                 )
-                if content is None:
-                    # A docx that is not one, a pdf PyMuPDF cannot open: named
-                    # with the reason a single broken document is refused for,
-                    # instead of failing the whole project.
-                    not_opened.append(
-                        NotOpenedEntry(
-                            arcname=entry.path,
-                            reason=ErrorCategory.MAGIC_MISMATCH,
-                            size=entry.size,
-                        )
-                    )
-                    continue
+                continue
+            try:
                 screened = screen_text(
                     content, name=entry.path, mode=_MODE, languages=languages
                 )
@@ -629,43 +624,38 @@ def _screen_snapshot(
     return result
 
 
-def _document_text(raw: bytes) -> str | None:
-    """A project's document as text, a docx guarded before python-docx opens it.
+def _document_text(raw: bytes) -> str | ErrorCategory:
+    """A project's document as text, or why it was not opened.
 
     The extractor hands everything that is not a PDF to python-docx, so
     everything that is not a PDF meets the structural guard a docx submitted
     on its own meets, under the same homework policy (Stage 1,
     :func:`~course_supporter.security.stage1.screen_document_structure`):
-    the archive's own bounds see only a docx's compressed size, and a
-    docx whose parts unfold past the policy never reaches the library (review
-    of 17.12, A). ``None`` for a document that does not open -- no zip at
-    all, no OOXML package, a PDF PyMuPDF cannot read -- as before.
-
-    Raises:
-        SecurityRejectedError: The guard's refusal -- a bomb, a traversal.
+    the archive's own bounds see only a docx's compressed size, and a docx
+    whose parts unfold past the policy never reaches the library (review of
+    17.12, A). One the guard refuses is not opened, under the guard's
+    category; one that does not open -- no zip at all, no OOXML package, a
+    PDF PyMuPDF cannot read -- under ``MAGIC_MISMATCH``, as before.
     """
     if not raw.startswith(b"%PDF"):
         try:
             zipfile.ZipFile(io.BytesIO(raw)).close()
         except Exception:
-            return None
-        screen_document_structure(raw, policy=HOMEWORK_POLICY)
+            return ErrorCategory.MAGIC_MISMATCH
+        try:
+            screen_document_structure(raw, policy=HOMEWORK_POLICY)
+        except SecurityRejectedError as exc:
+            return exc.category
     try:
         return DefaultTextExtractor().extract(EntryClass.DOCUMENT, raw) or ""
     except Exception:
-        return None
+        return ErrorCategory.MAGIC_MISMATCH
 
 
 def _base_document_text(raw: bytes) -> str | None:
-    """A document of the author's base as text; ``None`` when it is not read.
-
-    The base never refuses the student's work: a docx the guard refuses is
-    left unread, as one that does not open is (:func:`_document_text`).
-    """
-    try:
-        return _document_text(raw)
-    except SecurityRejectedError:
-        return None
+    """A document of the author's base as text; ``None`` when it is not read."""
+    text = _document_text(raw)
+    return None if isinstance(text, ErrorCategory) else text
 
 
 def _name_flags(path: str) -> tuple[ScreenFlag, ...]:

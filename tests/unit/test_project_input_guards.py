@@ -195,21 +195,45 @@ _TERMINAL_LOG = b"\x1b[32mPASSED\x1b[0m test_solve\n\x1b[31mFAILED\x1b[0m test_x
 
 
 class TestADocxBomb:
-    async def test_a_bomb_of_the_student_is_refused_before_python_docx(
-        self, monkeypatch: pytest.MonkeyPatch, docx_reached: list[int]
+    @pytest.mark.parametrize(
+        ("base", "project"),
+        [
+            pytest.param(None, {"report.docx": _BOMB}, id="new"),
+            pytest.param(
+                {"main.py": _MAIN_V1, "report.docx": docx("Шаблон звіту")},
+                {"report.docx": _BOMB},
+                id="changed",
+            ),
+        ],
+    )
+    async def test_a_bomb_of_the_student_is_not_opened_and_never_unfolded(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        docx_reached: list[int],
+        base: dict[str, bytes] | None,
+        project: dict[str, bytes],
     ) -> None:
+        """Set aside like a broken docx: a real report unfolds past the bound too."""
         reading, hw_repo = await _door(
             monkeypatch,
-            {"main.py": _MAIN_V2, "report.docx": _BOMB},
+            {"main.py": _MAIN_V2, **project},
+            base,
             stored=frozenset({"report.docx"}),
         )
 
         assert len(_BOMB) not in docx_reached
-        assert reading is None
-        assert hw_repo.status == "rejected"
-        assert hw_repo.safety is not None
-        # The category a docx submitted on its own is refused with.
-        assert hw_repo.safety["category"] == ErrorCategory.ARCHIVE_VIOLATION.value
+        assert hw_repo.status is None, hw_repo.safety
+        assert reading is not None
+        # The category the guard refuses a docx submitted on its own with.
+        assert (
+            NotOpenedEntry(
+                arcname="report.docx",
+                reason=ErrorCategory.ARCHIVE_VIOLATION,
+                size=len(_BOMB),
+            )
+            in reading.not_opened
+        )
+        assert _names(reading) == ["main.py"]
 
     async def test_a_bomb_of_the_base_is_left_out_and_the_work_goes_on(
         self, monkeypatch: pytest.MonkeyPatch, docx_reached: list[int]

@@ -59,6 +59,7 @@ from course_supporter.homework.review_assembler import assemble_review
 from course_supporter.models.review_schema import REVIEW_SCHEMA_VERSION
 from course_supporter.models.review_structure import ReviewStructureV1, Verdict
 from course_supporter.models.source import AssignmentType
+from course_supporter.remark_kinds import CommentAuthor, CommentKind
 from course_supporter.storage.database import get_session
 from course_supporter.storage.orm import (
     AuthoredDocument,
@@ -73,7 +74,9 @@ from course_supporter.storage.task_criteria_list_repository import (
 )
 from tests._helpers.billing_cleanup import drop_billing_of_tenant
 from tests._helpers.course_node_factory import make_root_course_node
+from tests._helpers.path_config import shipped_without_replies
 from tests._helpers.public_numbers import serve_numbers_of
+from tests._helpers.remark_comments import a_stored_comment
 from tests.integration.test_text_review_e2e_db import _CRITERIA
 
 pytestmark = pytest.mark.requires_db
@@ -350,6 +353,49 @@ class TestReviewEstimate:
 
         assert (body["price_units"], body["enough"]) == (0, True)
 
+    async def test_the_same_work_with_a_reply_waiting_has_the_usual_price(
+        self, session_factory: async_sessionmaker[AsyncSession], world: World
+    ) -> None:
+        """The student's reply under the earlier attempt waits for an answer:
+        the submission is reviewed in full (the dedup makes no copy), so the
+        price shown is a review's, not 0 (prod 21.12: shown 0, charged 82)."""
+        earlier = await _earlier_review(session_factory, world, language="ukr")
+        await _a_reply(session_factory, earlier)
+        # Another work of the same size: the price of a new review on the path
+        # the student's next attempt takes, the reply waiting.
+        usual = await _estimate_work(world, data=WORK.replace(b"add", b"sub"))
+
+        same = await _estimate_work(world)
+
+        assert usual["price_units"] > 0
+        assert (same["price_units"], same["basis"]) == (usual["price_units"], "file")
+        assert same["enough"] is False  # the student has no units
+
+    async def test_the_same_work_with_the_reply_answered_costs_nothing(
+        self, session_factory: async_sessionmaker[AsyncSession], world: World
+    ) -> None:
+        earlier = await _earlier_review(session_factory, world, language="ukr")
+        await _a_reply(session_factory, earlier, answered=True)
+
+        body = await _estimate_work(world)
+
+        assert (body["price_units"], body["enough"]) == (0, True)
+
+    async def test_a_type_without_replies_ignores_a_stored_reply(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        world: World,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """``replies_enabled: false``: no reply waits, the copy is free as before."""
+        earlier = await _earlier_review(session_factory, world, language="ukr")
+        await _a_reply(session_factory, earlier)
+        monkeypatch.setattr(quotes, "get_path_config", shipped_without_replies)
+
+        body = await _estimate_work(world)
+
+        assert (body["price_units"], body["enough"]) == (0, True)
+
     async def test_a_test_is_free_with_a_balance_and_closed_without(
         self, session_factory: async_sessionmaker[AsyncSession], world: World
     ) -> None:
@@ -610,6 +656,32 @@ class TestRefusal:
                 .with_only_columns(HomeworkSubmission.id)
             )
         assert stored is None
+
+    async def test_the_gate_takes_the_same_work_and_refuses_it_with_a_reply_waiting(
+        self, session_factory: async_sessionmaker[AsyncSession], world: World
+    ) -> None:
+        """Units below a review's price: the copy is taken at 0; once a reply
+        waits under the earlier attempt the work is a paid review — 402."""
+        from fastapi import HTTPException
+
+        earlier = await _earlier_review(session_factory, world, language="ukr")
+        await _gate(session_factory, world, with_file=True)  # a copy: taken at 0
+        await _a_reply(session_factory, earlier)
+        price = (await _estimate_work(world))["price_units"]
+        assert price > 0, "a reply waits: the work is a review, not a free copy"
+        await buy(session_factory, world.student, price - 1)
+
+        with pytest.raises(HTTPException) as refused:
+            await _gate(session_factory, world, with_file=True)
+
+        detail: Any = refused.value.detail  # the coded refusal, a dict
+        assert refused.value.status_code == 402
+        assert detail["code"] == "insufficient_units"
+        assert detail["details"] == {
+            "price_units": price,
+            "available_units": price - 1,
+            "missing_units": 1,
+        }
 
     async def test_the_author_paying_never_gets_the_student_refused(
         self, session_factory: async_sessionmaker[AsyncSession], world: World
@@ -1149,8 +1221,8 @@ async def _earlier_review(
     world: World,
     *,
     language: str,
-) -> None:
-    """The student's attempt 1 at ``WORK``, reviewed in ``language``.
+) -> uuid.UUID:
+    """The student's attempt 1 at ``WORK``, reviewed in ``language``; its id.
 
     As the body leaves one: numbered, fingerprinted as the doors read ``WORK``,
     its receipt naming today's evaluator, its verdicts judged against the list
@@ -1234,6 +1306,37 @@ async def _earlier_review(
                 "source": claimed.id,
             },
         )
+        await session.commit()
+        return earlier.id
+
+
+async def _a_reply(
+    session_factory: async_sessionmaker[AsyncSession],
+    attempt_id: uuid.UUID,
+    *,
+    answered: bool = False,
+) -> None:
+    """The student's question on remark ``c1`` of the attempt's review.
+
+    ``answered``: the Mentor's answer under it, the reply marked answered by
+    that attempt's review — no reply waits any more.
+    """
+    async with session_factory() as session:
+        attempt = await session.get(HomeworkSubmission, attempt_id)
+        assert attempt is not None
+        reply = await a_stored_comment(
+            session, attempt, answered_in=attempt.id if answered else None
+        )
+        if answered:
+            await a_stored_comment(
+                session,
+                attempt,
+                author=CommentAuthor.MENTOR,
+                kind=CommentKind.ANSWER,
+                parent_id=reply.id,
+                body="Критерій виконано: функція є.",
+                minute=1,
+            )
         await session.commit()
 
 

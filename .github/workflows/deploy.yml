@@ -82,9 +82,34 @@ jobs:
             echo "=== Build ==="
             docker compose --env-file .env.prod -f docker-compose.prod.yaml build $BUILD_SERVICES
 
+            # A fresh, checked pg_dump before any pending migration, so a bad
+            # migration can be rolled back from a known point. Skipped when
+            # alembic current already equals heads. Any failure exits 1 here,
+            # before the migration touches the database.
+            bash scripts/deploy/pre_migrate_backup.sh
+
             echo "=== Migrations (before app start) ==="
-            docker compose --env-file .env.prod -f docker-compose.prod.yaml run --rm -T app \
-                python -m alembic upgrade head
+            # env.py gives the migration session a lock_timeout (default 5s,
+            # MIGRATION_LOCK_TIMEOUT in .env.prod overrides it): a migration
+            # that cannot get its table lock fails fast instead of queueing
+            # every query on that table behind it. The failed transaction
+            # rolls back whole, so the same upgrade is simply tried again.
+            MIGRATED=0
+            for attempt in 1 2 3; do
+              echo "Migration attempt $attempt of 3"
+              if docker compose --env-file .env.prod -f docker-compose.prod.yaml run --rm -T app \
+                  python -m alembic upgrade head; then
+                MIGRATED=1
+                break
+              fi
+              if [ "$attempt" -lt 3 ]; then
+                sleep 10
+              fi
+            done
+            if [ "$MIGRATED" -ne 1 ]; then
+              echo "Migrations failed after 3 attempts. Prod is left on the old code and the unchanged database; nothing was deployed." >&2
+              exit 1
+            fi
 
             echo "=== Deploy ==="
             # Two commands on purpose. The first applies every compose change,

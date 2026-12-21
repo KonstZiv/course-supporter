@@ -10,6 +10,10 @@ from alembic import context
 from sqlalchemy import engine_from_config, pool
 
 from course_supporter.config import settings
+from course_supporter.storage.migration_lock import (
+    apply_migration_lock_timeout,
+    migration_lock_timeout,
+)
 from course_supporter.storage.orm import Base
 
 # this is the Alembic Config object, which provides
@@ -49,7 +53,10 @@ def run_migrations_online() -> None:
     """Run migrations in 'online' mode.
 
     Creates a sync engine via psycopg v3 and runs migrations
-    within a transaction.
+    within a transaction. Before it begins, the session gets a
+    ``lock_timeout`` (``MIGRATION_LOCK_TIMEOUT``, default ``5s``), so a
+    migration that cannot take its lock fails fast instead of queueing
+    every query on the table behind it.
     """
     connectable = engine_from_config(
         config.get_section(config.config_ini_section, {}),
@@ -58,6 +65,7 @@ def run_migrations_online() -> None:
     )
 
     with connectable.connect() as connection:
+        apply_migration_lock_timeout(connection, migration_lock_timeout())
         context.configure(connection=connection, target_metadata=target_metadata)
 
         with context.begin_transaction():

@@ -363,6 +363,22 @@ def test_the_registry_carries_billing_purchase_marked_only(marked_only: bool) ->
     assert build_registry(settings).purchase_marked_only is marked_only
 
 
+@pytest.mark.parametrize("sales_open", [False, True])
+def test_the_registry_carries_billing_sales_open(sales_open: bool) -> None:
+    """Operator 2026-12-18, "A": the routes read the setting from the registry;
+    the providers stay switched on, so their webhooks still answer."""
+    assert Settings().billing_sales_open is True  # selling by default
+    assert ProviderRegistry().sales_open is True
+    settings = Settings(
+        environment=Environment.TESTING,
+        billing_providers=[FAKE],
+        billing_sales_open=sales_open,
+    )
+    registry = build_registry(settings)
+    assert registry.sales_open is sales_open
+    assert registry.names == (FAKE,)
+
+
 @pytest.mark.parametrize(
     ("names", "error"),
     [(["paddle"], "names \\['paddle'\\]"), ([FAKE, FAKE], "switched on twice")],
@@ -574,7 +590,72 @@ def test_purchase_closed(
     account: BillingAccount | None,
     closed: PurchaseClosed | None,
 ) -> None:
-    assert purchase_closed(provider, account, marked_only=marked_only) is closed
+    assert (
+        purchase_closed(provider, account, marked_only=marked_only, sales_open=True)
+        is closed
+    )
+
+
+@pytest.mark.parametrize("provider", [None, TEST, LIVE], ids=["none", "test", "live"])
+@pytest.mark.parametrize("marked_only", [False, True])
+@pytest.mark.parametrize(
+    "account", [MARKED, UNMARKED, None], ids=["marked", "not marked", "no account"]
+)
+def test_sales_closed_close_the_purchase_to_everyone(
+    provider: Any, marked_only: bool, account: BillingAccount | None
+) -> None:
+    """BILLING_SALES_OPEN off (operator 2026-12-18, "A"): payment_unavailable,
+    a marked account too — the screens' existing reason, no new one."""
+    assert (
+        purchase_closed(provider, account, marked_only=marked_only, sales_open=False)
+        is PurchaseClosed.PAYMENT_UNAVAILABLE
+    )
+
+
+async def test_sales_closed_open_no_checkout() -> None:
+    fake, session = FakeProvider(), _Session()
+    with pytest.raises(PaymentUnavailableError, match="sales are closed"):
+        await _start(ProviderRegistry([fake], sales_open=False), session=session)
+    assert fake.checkouts == {}  # the provider was not asked
+    assert session.added == []
+
+
+class _Opens:
+    """A provider that opens every checkout, in the mode it is given."""
+
+    name = FAKE
+
+    def __init__(self, *, test_mode: bool) -> None:
+        self.test_mode = test_mode
+
+    async def create_checkout(self, request: CheckoutRequest) -> Checkout:
+        return Checkout(url="https://pay.example/chk_1", checkout_id="chk_1")
+
+
+@pytest.mark.parametrize(
+    ("test_mode", "marked_only", "test_purchase"),
+    [
+        (True, False, True),
+        (True, True, True),
+        (False, False, False),
+        (False, True, True),
+    ],
+    ids=["test", "test + marked only", "live", "live + marked only"],
+)
+async def test_the_checkout_row_keeps_its_test_mark(
+    test_mode: bool, marked_only: bool, test_purchase: bool
+) -> None:
+    """Code review 17.12, No. 5: the mark is taken when the checkout opens."""
+    session = _Session()
+    await _start(
+        ProviderRegistry(
+            [_Opens(test_mode=test_mode)],  # type: ignore[list-item]
+            purchase_marked_only=marked_only,
+        ),
+        session=session,
+    )
+    [row] = session.added
+    assert row.test_purchase is test_purchase
 
 
 async def test_an_unmarked_account_opens_no_checkout_in_test_mode() -> None:

@@ -189,11 +189,21 @@ class Settings(BaseSettings):
     billing_providers: list[str] = []
     # Purchases for marked accounts only (operator 2026-11-18): while on, only
     # an account with test_purchase_allowed may buy, whatever the provider's
-    # mode, and every purchase credited is marked as a test purchase
+    # mode, and every checkout opened meanwhile is a test purchase: its mark
+    # is taken when the checkout opens (billing_checkouts.test_purchase), and
+    # its batch is marked when credited, whatever this setting is by then
     # (billing.payments.checkout.is_test_purchase). For the provider's live
     # mode before it approves the shop; switched off when purchase opens to
     # everyone.
     billing_purchase_marked_only: bool = False
+    # Sales open (operator 2026-12-18, "A"): off — no new checkout is opened,
+    # for an author or a student (payment_unavailable), and the packages block
+    # shows the purchase closed; the webhooks of the providers in
+    # BILLING_PROVIDERS still answer, so a purchase already paid for is
+    # credited and refunds and disputes are followed. Stop selling here, never
+    # by taking a provider out of BILLING_PROVIDERS: its webhooks then answer
+    # 404 and the events in flight are lost.
+    billing_sales_open: bool = True
     # The packages on sale and each provider's id of them.
     billing_packages_path: Path = Path("config/billing_packages.yaml")
     # Base URL of the author SPA: an author's checkout returns to

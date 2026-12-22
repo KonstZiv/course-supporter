@@ -3,7 +3,9 @@
 ``billing_accounts.test_purchase_allowed`` and ``billing_checkouts``: the
 comments are the ORM's, a checkout takes one change only — its batch, once —
 and the migration goes down and up, refusing while a mark or a checkout
-exists.
+exists. ``billing_checkouts.test_purchase`` (``bilpay_checkout_test_purchase``):
+false by default, never changed, and its migration goes down and up with
+checkouts in place.
 
 Requires ``docker compose up -d``; run with ``--run-db``.
 """
@@ -33,10 +35,13 @@ CHANGES = {
         ("provider", "provider = 'creem'"),
         ("provider's id", "provider_checkout_id = 'x'"),
         ("time", "created_at = now() - interval '1 day'"),
+        ("test mark", "test_purchase = NOT test_purchase"),
     )
 }
 """Linking a batch while changing something else (constants, no input)."""
 BELOW = "bilpay_creem_disputes"
+TEST_MARK = "bilpay_checkout_test_purchase"
+TEST_MARK_BELOW = "criteria_scope_marking_jobtype"
 
 
 @pytest.fixture()
@@ -134,6 +139,19 @@ def test_an_account_is_not_marked_by_default(
         marked = conn.scalar(
             text("SELECT test_purchase_allowed FROM billing_accounts WHERE id = :a"),
             {"a": account},
+        )
+    assert marked is False
+
+
+def test_a_checkout_is_not_a_test_purchase_by_default(
+    engine: Engine, account: uuid.UUID
+) -> None:
+    """Rows before the column, and a writer that names it not, are false."""
+    checkout = _checkout(engine, account)
+    with engine.connect() as conn:
+        marked = conn.scalar(
+            text("SELECT test_purchase FROM billing_checkouts WHERE id = :c"),
+            {"c": checkout},
         )
     assert marked is False
 
@@ -240,4 +258,69 @@ def test_the_revision_follows_the_disputes() -> None:
     revision = script.get_revision(REVISION)
     assert revision is not None
     assert revision.down_revision == BELOW
+    assert len(script.get_heads()) == 1
+
+
+def test_the_test_mark_migration_goes_down_and_up_with_checkouts(
+    engine: Engine, account: uuid.UUID
+) -> None:
+    """Nothing refuses it: the column goes, the checkouts stay, the link is
+    guarded as before; up again, every checkout is false (not recomputed)."""
+    checkout = _checkout(engine, account)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO billing_checkouts (id, account_id, package_id, "
+                "provider, provider_checkout_id, test_purchase) VALUES "
+                "(:c, :a, 'starter', 'fake', 'fake_chk_2', true)"
+            ),
+            {"c": uuid.uuid4(), "a": account},
+        )
+    cfg = Config("alembic.ini")
+    head = ScriptDirectory.from_config(cfg).get_current_head()
+    try:
+        command.downgrade(cfg, TEST_MARK_BELOW)
+        with engine.connect() as conn:
+            columns = {
+                c["name"] for c in inspect(conn).get_columns("billing_checkouts")
+            }
+            kept = conn.scalar(
+                text("SELECT count(*) FROM billing_checkouts WHERE account_id = :a"),
+                {"a": account},
+            )
+        assert "test_purchase" not in columns
+        assert kept == 2
+        batch = _batch(engine, account)
+        with (
+            pytest.raises(DBAPIError, match="only batch_id may be set"),
+            engine.begin() as conn,
+        ):
+            conn.execute(
+                text(
+                    "UPDATE billing_checkouts SET batch_id = :b, "
+                    "package_id = 'other' WHERE id = :c"
+                ),
+                {"b": batch, "c": checkout},
+            )
+    finally:
+        command.upgrade(cfg, "head")
+    with engine.connect() as conn:
+        assert conn.scalar(text("SELECT version_num FROM alembic_version")) == head
+        marks = conn.execute(
+            text("SELECT test_purchase FROM billing_checkouts WHERE account_id = :a"),
+            {"a": account},
+        ).scalars()
+        assert sorted(marks) == [False, False]
+    columns_now, _ = _comments(engine, "billing_checkouts")
+    assert (
+        columns_now["test_purchase"]
+        == BillingCheckout.__table__.c.test_purchase.comment
+    )
+
+
+def test_the_test_mark_revision_follows_the_head_before_it() -> None:
+    script = ScriptDirectory.from_config(Config("alembic.ini"))
+    revision = script.get_revision(TEST_MARK)
+    assert revision is not None
+    assert revision.down_revision == TEST_MARK_BELOW
     assert len(script.get_heads()) == 1

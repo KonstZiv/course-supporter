@@ -519,7 +519,7 @@ class TestTheAnswersOfATest:
         (task 07b, decision 14): the builder scores by that version.
         """
         s3 = _storage()
-        typed = {" 2 ": ["а)"], "1": ["Б"], "3": ["A"]}
+        typed = {" 2 ": ["а)"], "1": ["Б"], "3": ["А"]}
         version = await _version(session_factory, world["test_id"])
 
         with patch(_SWITCH, return_value=_config(test_on_new_path=True)):

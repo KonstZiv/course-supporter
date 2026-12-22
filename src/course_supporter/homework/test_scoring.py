@@ -16,6 +16,7 @@ Interface:
     :func:`pass_verdict` — passed, not passed, or no verdict (no pass mark).
     :func:`reported_passed` — the ``passed`` a caller is sent.
     :func:`correctness` — the caller-facing coarse verdict from the score.
+    :func:`correctness_from_counts` — the same verdict from the two counts.
     :func:`choose_explanation` — what stands under a wrong answer.
 
 The rules (``03-BINDING.md`` 4.4, points 4-6; ``TASK.md`` decisions 13, 14, 20,
@@ -65,6 +66,7 @@ __all__ = [
     "check_question",
     "choose_explanation",
     "correctness",
+    "correctness_from_counts",
     "pass_verdict",
     "reported_passed",
     "score_answers",
@@ -185,6 +187,24 @@ def correctness(score: int) -> Correctness:
     if score >= 100:
         return "correct"
     if score <= 0:
+        return "incorrect"
+    return "partially_correct"
+
+
+def correctness_from_counts(correct: int, total: int) -> Correctness:
+    """The coarse verdict from the counts: all right, none right, or in between.
+
+    A test's verdict is counted from these, not from its score: the score is
+    rounded down, so one right answer of 150 scores 0 and would read as none.
+
+    >>> correctness_from_counts(150, 150), correctness_from_counts(0, 150)
+    ('correct', 'incorrect')
+    >>> correctness_from_counts(1, 150)
+    'partially_correct'
+    """
+    if correct >= total:
+        return "correct"
+    if correct <= 0:
         return "incorrect"
     return "partially_correct"
 

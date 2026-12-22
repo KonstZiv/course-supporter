@@ -28,3 +28,6 @@ minio_data/
 *.mp3
 *.wav
 .keys-issued-to-users
+# Pre-migration dumps (scripts/deploy/pre_migrate_backup.sh) hold prod data;
+# keep them out of the build context.
+backups/

@@ -22,6 +22,7 @@ from course_supporter.homework.test_scoring import (
     check_question,
     choose_explanation,
     correctness,
+    correctness_from_counts,
     pass_verdict,
     reported_passed,
     score_answers,
@@ -127,6 +128,21 @@ class TestTheVerdict:
     )
     def test_correctness_follows_the_score(self, score: int, expected: str) -> None:
         assert correctness(score) == expected
+
+    @pytest.mark.parametrize(
+        ("right", "total", "expected"),
+        [
+            (5, 5, "correct"),
+            (0, 5, "incorrect"),
+            (1, 5, "partially_correct"),
+            (1, 150, "partially_correct"),
+        ],
+    )
+    def test_correctness_of_a_test_follows_the_counts(
+        self, right: int, total: int, expected: str
+    ) -> None:
+        """One right answer of 150 scores 0, and is still not none right."""
+        assert correctness_from_counts(right, total) == expected
 
 
 _MODEL_REVIEW = "пояснення мовою рецензії"

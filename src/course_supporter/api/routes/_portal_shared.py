@@ -26,7 +26,11 @@ from course_supporter.homework.project_submission import (
     NO_CHANGES,
     NO_READABLE_CHANGES,
 )
-from course_supporter.homework.test_scoring import Correctness, correctness
+from course_supporter.homework.test_scoring import (
+    Correctness,
+    correctness,
+    correctness_from_counts,
+)
 from course_supporter.models.review_schema import (
     REVIEW_SCHEMA_VERSION,
     review_schema_version,
@@ -63,8 +67,10 @@ def curated_structure(
 
     A row that claims version 1 and does not validate is our own bad data, not
     the student's problem: it is logged and read as absent, so the rest of the
-    page still renders. Raising would turn one bad row into a broken page;
-    dropping it without a word would make it unfindable.
+    page still renders. So is a row whose version key is there but is not a
+    string — neither a version-1 review nor a pre-rebuild one. Raising would
+    turn one bad row into a broken page; dropping it without a word would make
+    it unfindable.
 
     A row is read, not written: a field the models do not know — a newer
     release wrote it, and this one is older — is left out of what is read, with
@@ -74,7 +80,7 @@ def curated_structure(
     """
     if not review_result:
         return None
-    if review_schema_version(review_result) != REVIEW_SCHEMA_VERSION:
+    if _stored_version(review_result, submission_id) != REVIEW_SCHEMA_VERSION:
         return None
     try:
         return read_stored(
@@ -87,6 +93,24 @@ def curated_structure(
             "review_structure_invalid",
             errors=exc.error_count(),
             problems=problems_without_values(exc),
+            submission_id=None if submission_id is None else str(submission_id),
+        )
+        return None
+
+
+def _stored_version(
+    review_result: dict[str, object], submission_id: uuid.UUID | None
+) -> str | None:
+    """The stored review's schema version; ``None`` when the key is not a string.
+
+    Such a row is our own bad data: logged — without the value — and read as
+    no review, never raised into a whole page.
+    """
+    try:
+        return review_schema_version(review_result)
+    except ValueError:
+        logger.error(
+            "review_schema_version_invalid",
             submission_id=None if submission_id is None else str(submission_id),
         )
         return None
@@ -106,18 +130,26 @@ def version_1_outcome(
       caller gating on the boolean must not be held back — ``True``. Any other
       review without a verdict reads ``False``: the safe value a missing
       verdict read as before task 07, and not a pass nobody decided.
-    * ``correctness`` comes from the score column, the same number the caller
-      is sent as ``score``: 100 correct, 0 incorrect, anything between
-      partially correct. A row without a score reads as 0, as the webhook's
-      ``score`` does. A text task's review reads by the same rule (task 09b,
-      decision 17): its score is the share of the met criteria's weights, so
-      100 means every criterion is met, while ``passed`` — every "must" met —
-      is its verdict, shown apart.
+    * ``correctness`` of a TEST comes from its counts — how many of its
+      questions are answered right: all correct, none incorrect, anything
+      between partially correct. Not from its score: the score is rounded
+      down, so one right answer of 150 scores 0 and would read as none.
+    * ``correctness`` of any other review comes from the score column, the
+      same number the caller is sent as ``score``: 100 correct, 0 incorrect,
+      anything between partially correct. A row without a score reads as 0, as
+      the webhook's ``score`` does. A text task's review reads by this rule
+      (task 09b, decision 17): its score is the share of the met criteria's
+      weights, so 100 means every criterion is met, while ``passed`` — every
+      "must" met — is its verdict, shown apart.
     """
     if structure.verdict is not None:
         passed = structure.verdict.passed
     else:
         passed = structure.test is not None
+    if structure.test is not None:
+        questions = structure.test.questions
+        right = sum(question.correct for question in questions)
+        return passed, correctness_from_counts(right, len(questions))
     return passed, correctness(score or 0)
 
 
@@ -138,11 +170,14 @@ def curated_verdict(
     outcome is :func:`version_1_outcome` of the structure and ``score`` — the
     submission's score column, which is why every caller passes it. A row that
     claims version 1 and does not validate reads as no verdict, as it does in
-    :func:`curated_structure`.
+    :func:`curated_structure`; so does a row whose version key is not a string.
     """
     if not review_result:
         return None
-    if review_schema_version(review_result) == REVIEW_SCHEMA_VERSION:
+    version = _stored_version(review_result, submission_id)
+    if version is None:
+        return None
+    if version == REVIEW_SCHEMA_VERSION:
         structure = curated_structure(review_result, submission_id=submission_id)
         if structure is None:
             return None

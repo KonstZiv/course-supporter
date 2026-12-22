@@ -19,7 +19,8 @@ The order, and why each step is where it is (pre-flight 7.4):
     4. The structure (:class:`ReviewStructureV1` with a test section).
     5. Its markdown, by the assembler.
     After delivery, :meth:`TestResultBuilder.after_delivery` asks for the
-    explanations in the student's language, for the same version.
+    explanations in the student's language, for the same version, unless the
+    author explained every question of that version.
 
 How the review survives another job of the task (task 07, decision 9):
     The database keeps one job in flight per task, and asking for explanations
@@ -206,7 +207,8 @@ class TestResultBuilder:
         """Ask for the explanations in the student's language, in a session of its own.
 
         For the version the submission was taken for, through the object's
-        service (task 07b, decision 14), once per version and language. Another
+        service (task 07b, decision 14), once per version and language (not
+        for a version whose every question the author explained). Another
         job of the task in flight is an ordinary state, not a failure: the
         session is rolled back — no version is left without its job — and the
         next submission asks again. Anything else propagates to the body, which

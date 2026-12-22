@@ -28,6 +28,7 @@ from course_supporter.api.routes._portal_shared import (
 )
 from course_supporter.api.schemas import PortalVerdict
 from course_supporter.homework.review_assembler import assemble_review
+from course_supporter.homework.test_scoring import score_percent
 from course_supporter.homework.webhook import build_reviewed_payload
 from course_supporter.models import review_structure
 from course_supporter.models.review_schema import REVIEW_SCHEMA_VERSION
@@ -206,32 +207,55 @@ class TestAPreRebuildReviewReadsAsBefore:
         assert _outcome(review_result, score) == (webhook, portal)
 
 
-def _a_test_review(*, passed: bool | None, score: int) -> dict[str, Any]:
-    """A version-1 test review as stored; ``passed=None``: no pass mark."""
+def _a_question(number: int, *, correct: bool) -> review_structure.TestQuestionResult:
+    """One question of a test review; a wrong one shows its correct option."""
+    return review_structure.TestQuestionResult(
+        number=str(number),
+        correct=correct,
+        correct_answer=None
+        if correct
+        else [review_structure.TestOption(label="a", text="")],
+    )
+
+
+def _a_test_review(*, passed: bool | None, right: int, total: int) -> dict[str, Any]:
+    """A version-1 test review as stored; ``passed=None``: no pass mark.
+
+    ``total`` questions, the first ``right`` of them answered right; the score
+    is the one the test would get, :func:`score_percent` of the two.
+    """
     return ReviewStructureV1(
         schema_version=REVIEW_SCHEMA_VERSION,
         language="ukr",
         verdict=None if passed is None else Verdict(passed=passed),
         test=review_structure.TestSection(
-            score=score,
-            questions=[review_structure.TestQuestionResult(number="1", correct=True)],
+            score=score_percent(right, total),
+            questions=[
+                _a_question(number, correct=number <= right)
+                for number in range(1, total + 1)
+            ],
         ),
     ).model_dump()
 
 
 class TestTheOutcomeOfATest:
     """Version 1 (task 07, decision 14): passed by the pass mark, correctness by
-    the score — the same answer on the webhook and in the portal."""
+    the counts of right answers — the same answer on the webhook and in the
+    portal."""
 
     def test_a_passed_test_is_not_reported_incorrect(self) -> None:
-        webhook, portal = _outcome(_a_test_review(passed=True, score=80), 80)
+        webhook, portal = _outcome(
+            _a_test_review(passed=True, right=4, total=5), score_percent(4, 5)
+        )
 
         assert webhook == (True, "partially_correct")
         assert portal == PortalVerdict(passed=True, correctness="partially_correct")
 
     def test_a_test_without_a_pass_mark_is_passed(self) -> None:
         """Nobody set a bar to fail, so a caller gating on it is not held back."""
-        webhook, portal = _outcome(_a_test_review(passed=None, score=60), 60)
+        webhook, portal = _outcome(
+            _a_test_review(passed=None, right=3, total=5), score_percent(3, 5)
+        )
 
         assert webhook == (True, "partially_correct")
         assert portal == PortalVerdict(passed=True, correctness="partially_correct")
@@ -250,21 +274,65 @@ class TestTheOutcomeOfATest:
         assert portal == PortalVerdict(passed=False, correctness="partially_correct")
 
     def test_a_test_below_its_pass_mark_is_not_passed(self) -> None:
-        webhook, portal = _outcome(_a_test_review(passed=False, score=40), 40)
+        webhook, portal = _outcome(
+            _a_test_review(passed=False, right=2, total=5), score_percent(2, 5)
+        )
 
         assert webhook == (False, "partially_correct")
         assert portal == PortalVerdict(passed=False, correctness="partially_correct")
 
     @pytest.mark.parametrize(
-        ("score", "expected"),
-        [(100, "correct"), (0, "incorrect"), (1, "partially_correct")],
+        ("right", "total", "expected"),
+        [
+            (5, 5, "correct"),
+            (0, 5, "incorrect"),
+            (1, 5, "partially_correct"),
+            (1, 150, "partially_correct"),
+        ],
     )
-    def test_correctness_follows_the_score(self, score: int, expected: str) -> None:
-        webhook, portal = _outcome(_a_test_review(passed=None, score=score), score)
+    def test_correctness_follows_the_counts(
+        self, right: int, total: int, expected: str
+    ) -> None:
+        webhook, portal = _outcome(
+            _a_test_review(passed=None, right=right, total=total),
+            score_percent(right, total),
+        )
 
         assert webhook[1] == expected
         assert portal is not None
         assert portal.correctness == expected
+
+    def test_one_right_answer_of_150_is_partially_correct(self) -> None:
+        """The score is rounded down to 0, yet one answer of 150 is right."""
+        review = ReviewStructureV1(
+            schema_version=REVIEW_SCHEMA_VERSION,
+            language="ukr",
+            test=review_structure.TestSection(
+                score=0,
+                questions=[
+                    _a_question(number, correct=number == 1) for number in range(1, 151)
+                ],
+            ),
+        ).model_dump()
+
+        webhook, portal = _outcome(review, 0)
+
+        assert webhook == (True, "partially_correct")
+        assert portal == PortalVerdict(passed=True, correctness="partially_correct")
+
+
+class TestABrokenVersionKey:
+    """A version key that is not a string is our own bad data: no review."""
+
+    def test_a_non_string_version_reads_as_no_review(self) -> None:
+        broken: dict[str, Any] = {"schema_version": 1, "language": "ukr"}
+
+        with capture_logs() as logs:
+            assert curated_structure(broken) is None
+            assert curated_verdict(broken, score=50) is None
+
+        assert [e["event"] for e in logs] == ["review_schema_version_invalid"] * 2
+        assert all("schema_version" not in e for e in logs)
 
 
 def _a_text_review(*, passed: bool) -> dict[str, Any]:

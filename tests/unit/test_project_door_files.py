@@ -134,7 +134,9 @@ def _context_as_before(project: dict[str, bytes], base: dict[str, bytes]) -> str
         _zip_bytes(project), archive_kind="zip", limits=_PROJECT_NORMALIZE_LIMITS
     )
     base_snapshot = normalize_archive(_zip_bytes(base), archive_kind="zip")
-    screen = mod._screen_snapshot(sub.canonical_zip, sub.manifest, _LANGUAGES)
+    screen = mod._screen_snapshot(
+        sub.canonical_zip, sub.manifest, _LANGUAGES, base_snapshot.manifest
+    )
     extractor = DefaultTextExtractor()
     with zipfile.ZipFile(io.BytesIO(base_snapshot.canonical_zip)) as base_zf:
 

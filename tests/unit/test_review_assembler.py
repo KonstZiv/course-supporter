@@ -32,6 +32,7 @@ import pytest
 from course_supporter.homework import review_assembler
 from course_supporter.homework.review_assembler import (
     MissingPhraseError,
+    _literal,
     assemble_review,
 )
 from course_supporter.models import review_structure
@@ -390,6 +391,48 @@ class TestTheTestSection:
         assert lines.index(line) < lines.index("**Питання 1:** Правильно"), (
             "said before the questions it is about"
         )
+
+    def test_an_option_text_is_shown_literally(self) -> None:
+        """The author's text is text: its own marks are not the review's markup."""
+        review = ReviewStructureV1(
+            schema_version=REVIEW_SCHEMA_VERSION,
+            language="ukr",
+            verdict=Verdict(passed=False),
+            test=review_structure.TestSection(
+                score=0,
+                questions=[
+                    review_structure.TestQuestionResult(
+                        number="1",
+                        correct=False,
+                        correct_answer=[
+                            review_structure.TestOption(
+                                label="б", text="__init__ і *args"
+                            )
+                        ],
+                    )
+                ],
+                retry_offer=True,
+            ),
+        )
+
+        lines = assemble_review(review).splitlines()
+
+        assert r"- **Правильна відповідь:** б) \_\_init\_\_ і \*args" in lines
+
+
+class TestLiteral:
+    """An author's text, escaped so that markdown shows it as written."""
+
+    @pytest.mark.parametrize("mark", list(r"\`*_[]<>|~"))
+    def test_every_mark_is_escaped(self, mark: str) -> None:
+        assert _literal(f"a{mark}b") == f"a\\{mark}b"
+
+    @pytest.mark.parametrize("line_break", ["\r\n", "\n", "\r"])
+    def test_a_line_break_is_one_space(self, line_break: str) -> None:
+        assert _literal(f"a{line_break}b") == "a b"
+
+    def test_other_punctuation_is_left_alone(self) -> None:
+        assert _literal("f(a, b).") == "f(a, b)."
 
 
 def review_with_a_course_link(

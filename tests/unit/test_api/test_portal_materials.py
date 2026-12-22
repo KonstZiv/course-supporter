@@ -21,6 +21,7 @@ from course_supporter.api.deps import (
     get_s3_client,
     get_session,
 )
+from course_supporter.api.routes._attachment import attachment_disposition
 from course_supporter.auth.context import StudentContext
 from course_supporter.models.source import MaterialRole
 from course_supporter.storage.authored_document_repository import (
@@ -180,8 +181,30 @@ class TestPortalMediaDescriptor:
         assert body["kind"] == "file"
         call = mock_s3.generate_presigned_get_url.await_args
         assert call.kwargs["content_disposition"] == (
-            'attachment; filename="script.py"'
+            "attachment; filename=\"script.py\"; filename*=UTF-8''script.py"
         )
+
+    async def test_code_with_a_cyrillic_name_has_an_encoded_filename(
+        self, client: AsyncClient, mock_s3: AsyncMock
+    ) -> None:
+        """A Cyrillic name rides percent-encoded, beside its ASCII fallback."""
+        material = _mock_material(
+            source_type="code",
+            source_url="http://localhost:9000/bucket/tenants/t/script.py",
+        )
+        material.filename = "завдання.py"
+        mock_s3.extract_key = MagicMock(return_value="tenants/t/script.py")
+        get_by_id, node_by_id, enrolled = _enrolled_material(material)
+        with get_by_id, node_by_id, enrolled:
+            resp = await client.get(_url(uuid.uuid4()))
+        assert resp.status_code == 200
+        call = mock_s3.generate_presigned_get_url.await_args
+        disposition = call.kwargs["content_disposition"]
+        assert (
+            "filename*=UTF-8''%D0%B7%D0%B0%D0%B2%D0%B4%D0%B0%D0%BD%D0%BD%D1%8F.py"
+            in disposition
+        )
+        assert 'filename="________.py"' in disposition
 
     async def test_presentation_returns_slide_urls(
         self, client: AsyncClient, mock_s3: AsyncMock
@@ -215,6 +238,29 @@ class TestPortalMediaDescriptor:
         body = resp.json()
         assert body == {"kind": "slides", "url": None, "slide_urls": []}
         mock_s3.generate_presigned_get_url.assert_not_called()
+
+
+class TestAttachmentDisposition:
+    """The one download header, shared with the author's submission link."""
+
+    @pytest.mark.parametrize(
+        ("filename", "expected"),
+        [
+            (
+                "код.py",
+                'attachment; filename="___.py"; '
+                "filename*=UTF-8''%D0%BA%D0%BE%D0%B4.py",
+            ),
+            (
+                'a"b;c.py',
+                "attachment; filename=\"abc.py\"; filename*=UTF-8''abc.py",
+            ),
+            ("", "attachment; filename=\"work\"; filename*=UTF-8''work"),
+        ],
+        ids=["cyrillic", "quote-and-semicolon", "empty"],
+    )
+    def test_the_header_of_a_name(self, filename: str, expected: str) -> None:
+        assert attachment_disposition(filename, fallback="work") == expected
 
 
 class TestPortalMediaGate:

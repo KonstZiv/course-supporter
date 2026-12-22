@@ -86,7 +86,8 @@ class Refusal(StrEnum):
     """Why a billing route refused — the code a screen reads."""
 
     PAYMENT_UNAVAILABLE = PurchaseClosed.PAYMENT_UNAVAILABLE.value
-    """No payment provider is switched on, or none sells the package (503)."""
+    """No payment provider is switched on, sales are closed, or no provider
+    sells the package (503)."""
 
     PURCHASE_NOT_OPEN = PurchaseClosed.PURCHASE_NOT_OPEN.value
     """A test purchase (the provider in test mode, or purchases for marked
@@ -179,7 +180,10 @@ def packages_of(
     whether ``account`` — the holder's, None while they have none — may buy
     through the default provider."""
     closed = purchase_closed(
-        registry.default(), account, marked_only=registry.purchase_marked_only
+        registry.default(),
+        account,
+        marked_only=registry.purchase_marked_only,
+        sales_open=registry.sales_open,
     )
     return BillingPackagesResponse(
         packages=[
@@ -198,8 +202,10 @@ def packages_of(
 
 
 def require_payment(registry: ProviderRegistry) -> None:
-    """``payment_unavailable`` when no provider is switched on."""
-    if not len(registry):
+    """``payment_unavailable`` when no provider is switched on or sales are
+    closed (``BILLING_SALES_OPEN``): before the consent is asked and an
+    account is created."""
+    if not len(registry) or not registry.sales_open:
         raise refusal(Refusal.PAYMENT_UNAVAILABLE, PAYMENT_UNAVAILABLE)
 
 

@@ -50,7 +50,12 @@ from fastapi import HTTPException
 
 from course_supporter.homework.path_config import ServedBy, get_path_config
 from course_supporter.homework.test_object import PublishedBody
-from course_supporter.homework.test_text import Option, Question, canonical_answers
+from course_supporter.homework.test_text import (
+    Option,
+    Question,
+    bare_label,
+    canonical_answers,
+)
 from course_supporter.models.source import AssignmentType, SourceType
 from course_supporter.storage.test_object_repository import TestObjectRepository
 
@@ -211,6 +216,13 @@ def check_test_answers(
     scored by the version in force now, which the stored answers name. An
     unanswered question is not refused: it is counted wrong (task 07,
     decision 23).
+
+    Each label is matched to an option of its own question — its
+    :func:`~course_supporter.homework.test_text.bare_label`, case ignored — and
+    the option found is what is returned, in canonical form. A letter of another
+    alphabet that only looks like a label (a Latin ``B`` in a test with Cyrillic
+    labels) is no option of the question: the answers are refused, and the
+    refusal names the test's labels.
     """
     if not new_path_serves_tests():
         raise _refusal(
@@ -226,27 +238,48 @@ def check_test_answers(
             "and send the answers to its current version.",
         )
 
-    canonical = canonical_answers(answers)
-    options = {
-        question.number: {option.key for option in question.options}
-        for question in questions_of(published)
-    }
-    unknown_questions = sorted(set(canonical) - set(options))
-    unknown_options = sorted(
-        f"{number}: {label}"
-        for number, labels in canonical.items()
-        if number in options
-        for label in labels
-        if label not in options[number]
-    )
+    questions = questions_of(published)
+    options = {question.number: question.options for question in questions}
+    chosen: dict[str, list[str]] = {}
+    unknown_questions: set[str] = set()
+    unknown_options: set[str] = set()
+    for raw_number, labels in answers.items():
+        number = raw_number.strip()
+        if number not in options:
+            unknown_questions.add(number)
+            continue
+        keys = chosen.setdefault(number, [])
+        for label in labels:
+            bare = bare_label(label)
+            if not bare:
+                continue
+            option = _option_labelled(options[number], bare)
+            if option is None:
+                unknown_options.add(f"{number}: {bare}")
+            else:
+                keys.append(option.key)
     if unknown_questions or unknown_options:
+        test_labels = dict.fromkeys(
+            option.label for question in questions for option in question.options
+        )
         raise _refusal(
             422,
             DoorCode.ANSWERS_DO_NOT_MATCH_TEST,
             f"The answers name what the test does not have: questions "
-            f"{unknown_questions}, options {unknown_options}.",
+            f"{sorted(unknown_questions)}, options {sorted(unknown_options)}. "
+            f"Send each label exactly as the test's structure shows it; "
+            f"this test's labels: {', '.join(test_labels)}.",
         )
-    return canonical
+    return canonical_answers(chosen)
+
+
+def _option_labelled(options: Sequence[Option], bare: str) -> Option | None:
+    """The option of a question whose label is ``bare``, case ignored."""
+    wanted = bare.lower()
+    return next(
+        (option for option in options if bare_label(option.label).lower() == wanted),
+        None,
+    )
 
 
 def stored_answers(version_id: uuid.UUID, answers: Mapping[str, list[str]]) -> str:

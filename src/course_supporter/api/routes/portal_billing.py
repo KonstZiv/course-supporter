@@ -16,9 +16,10 @@ Routes
   ``purchase_not_open``). Creates no account.
 - ``POST /portal/billing/checkout`` — open a checkout of a package for the
   student's account: 503 when payment is unavailable (no provider switched
-  on), 409 while the student has not agreed to the terms in force, 403 while
-  the provider is in test mode and the account is not marked for test
-  purchases, 404 for a package not on sale or a provider not switched on,
+  on, or sales are closed: ``BILLING_SALES_OPEN``), 409 while the student
+  has not agreed to the terms in force, 403 while the provider is in test
+  mode and the account is not marked for test purchases, 404 for a package
+  not on sale or a provider not switched on,
   else the link and the checkout's own number (``checkout_ref``), which is
   also the last segment of the address the student comes back to:
   ``{PORTAL_BASE_URL}/{tenant_id}/billing/checkouts/{checkout_ref}``.

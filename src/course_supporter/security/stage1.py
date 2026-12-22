@@ -625,7 +625,7 @@ def _handle_document_input(
         )
 
     if extension == "docx":
-        _screen_document_structure(content, policy=policy)
+        screen_document_structure(content, policy=policy)
 
     try:
         text = extractor(content)
@@ -666,8 +666,12 @@ def _handle_document_input(
     )
 
 
-def _screen_document_structure(content: bytes, *, policy: ContextPolicy) -> None:
+def screen_document_structure(content: bytes, *, policy: ContextPolicy) -> None:
     """Run a docx through the archive structural guards, and nothing else.
+
+    Public: a project's door runs every docx of the project through it
+    too (``homework/project_submission.py``), so a docx means one thing
+    whether it is the work or a file of it.
 
     Deliberately WITHOUT an entry allowlist: the OOXML parts of a real
     document (``word/_rels/document.xml.rels`` and friends) are not the

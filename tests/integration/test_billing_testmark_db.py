@@ -1,8 +1,9 @@
 """BIL-TESTMARK on a live database: test purchases marked, their units voided.
 
 * The mark: Creem's ``checkout.completed`` through the webhook route — the
-  adapter in its test mode marks the batch in the credit's transaction; in
-  live mode nothing is marked; a failure after the credit leaves neither.
+  adapter in its test mode, or a checkout opened as a test purchase, marks
+  the batch in the credit's transaction; in live mode nothing else is
+  marked; a failure after the credit leaves neither.
 * ``void-test-batches`` (``scripts/billing_admin.py``, run as an operator
   runs it: its own engine, its own committed transaction): only the free
   units of marked batches go; reserved and held units stay and are printed;
@@ -97,8 +98,6 @@ class World:
     student_account: uuid.UUID
     author_account: uuid.UUID
     providers: list[CreemProvider] = field(default_factory=list)
-    marked_only: bool = False
-    """BILLING_PURCHASE_MARKED_ONLY of the registry the webhook route gets."""
 
 
 @pytest.fixture()
@@ -205,7 +204,7 @@ def routes(
 
     app.dependency_overrides[get_session] = _session
     app.dependency_overrides[get_payment_registry] = lambda: ProviderRegistry(
-        world.providers, purchase_marked_only=world.marked_only
+        world.providers
     )
     app.dependency_overrides[get_billing_catalog] = lambda: CATALOG
     yield
@@ -218,9 +217,13 @@ async def _paid(
     account_id: uuid.UUID,
     order: str,
     amount_paid: int = 990,
+    *,
+    test_purchase: bool = False,
 ) -> Response:
     """Creem's signed ``checkout.completed`` of the starter package, of a
-    checkout the platform opened, its product of the provider's mode (Б-2)."""
+    checkout the platform opened, its product of the provider's mode (Б-2).
+    ``test_purchase``: the checkout opened as a test purchase
+    (``BILLING_PURCHASE_MARKED_ONLY`` on then)."""
     ref = uuid.uuid4()
     async with factory() as session:
         session.add(
@@ -230,6 +233,7 @@ async def _paid(
                 package_id="starter",
                 provider=CREEM,
                 provider_checkout_id=f"ch_{order}",
+                test_purchase=test_purchase,
             )
         )
         await session.commit()
@@ -305,12 +309,18 @@ class TestMarkOnCredit:
     async def test_live_mode_with_marked_only_marks_in_the_credits_transaction(
         self, session_factory: async_sessionmaker[AsyncSession], world: World
     ) -> None:
-        """BIL-LIVE: before the shop is approved any purchase is a test one."""
+        """BIL-LIVE: before the shop is approved any purchase is a test one —
+        its checkout opened as one (``billing_checkouts.test_purchase``)."""
         creem = _creem(LIVE_API_BASE)
         world.providers.append(creem)
-        world.marked_only = True
 
-        response = await _paid(session_factory, creem, world.student_account, _order())
+        response = await _paid(
+            session_factory,
+            creem,
+            world.student_account,
+            _order(),
+            test_purchase=True,
+        )
 
         assert response.status_code == 200, response.text
         [(batch, mark)] = await _marks(session_factory, world.student_account)
@@ -330,10 +340,14 @@ class TestMarkOnCredit:
         credits the package's units, paid 0, marked as a test purchase."""
         creem = _creem(LIVE_API_BASE)
         world.providers.append(creem)
-        world.marked_only = True
 
         response = await _paid(
-            session_factory, creem, world.author_account, _order(), amount_paid=0
+            session_factory,
+            creem,
+            world.author_account,
+            _order(),
+            amount_paid=0,
+            test_purchase=True,
         )
 
         assert response.status_code == 200, response.text

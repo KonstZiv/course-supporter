@@ -5972,8 +5972,10 @@ class BillingCheckout(Base):
     the address the payer comes back to and in the checkout's custom data,
     whatever the provider. The purchase's webhook links the batch it credited
     (``batch_id``); the screen asks the checkout's state by its number, since
-    coming back from the provider proves no payment. The one change a row ever
-    takes is that link, set once: a trigger refuses any other UPDATE.
+    coming back from the provider proves no payment. Whether the purchase is a
+    test purchase is taken when the checkout opens (``test_purchase``), not
+    when it is paid. The one change a row ever takes is that link, set once:
+    a trigger refuses any other UPDATE.
     """
 
     __tablename__ = "billing_checkouts"
@@ -6019,4 +6021,12 @@ class BillingCheckout(Base):
         ForeignKey("billing_batches.id"),
         comment="The batch the purchase credited; NULL until the provider "
         "reports it paid. Set once, by the purchase's webhook.",
+    )
+    test_purchase: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        server_default=text("false"),
+        comment="True: a test purchase when the checkout opened (the provider "
+        "in its test mode, or BILLING_PURCHASE_MARKED_ONLY on); its batch is "
+        "marked when credited, whatever the setting is by then.",
     )

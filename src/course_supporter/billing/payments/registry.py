@@ -13,10 +13,13 @@ Two lists:
   and no webhook address answers at all (404).
 
 The registry also carries ``BILLING_PURCHASE_MARKED_ONLY``
-(:attr:`ProviderRegistry.purchase_marked_only`): the routes of the packages,
-the checkout and the webhook already hold the registry, so they read it from
-there (:func:`~.checkout.is_test_purchase`), and a test switches it by the
-registry it gives the routes — no settings are patched.
+(:attr:`ProviderRegistry.purchase_marked_only`) and ``BILLING_SALES_OPEN``
+(:attr:`ProviderRegistry.sales_open`): the routes of the packages and the
+checkout already hold the registry, so they read them from there
+(:func:`~.checkout.purchase_closed`, :func:`~.checkout.is_test_purchase`),
+and a test switches them by the registry it gives the routes — no settings
+are patched. Neither is read by the webhook: sales closed still credit what
+was paid, and a purchase's test mark is its checkout's.
 
 :func:`build_registry` turns the setting into a :class:`ProviderRegistry`; a
 name no adapter answers to is a :class:`PaymentConfigError`, and the API
@@ -88,10 +91,16 @@ class ProviderRegistry:
         providers: Iterable[PaymentProvider] = (),
         *,
         purchase_marked_only: bool = False,
+        sales_open: bool = True,
     ) -> None:
         self.purchase_marked_only: Final = purchase_marked_only
-        """``BILLING_PURCHASE_MARKED_ONLY``: every purchase is a test purchase,
-        whatever the providers' mode (:func:`~.checkout.is_test_purchase`)."""
+        """``BILLING_PURCHASE_MARKED_ONLY``: every checkout opened is a test
+        purchase, whatever the providers' mode
+        (:func:`~.checkout.is_test_purchase`)."""
+        self.sales_open: Final = sales_open
+        """``BILLING_SALES_OPEN``: False — no checkout is opened
+        (:func:`~.checkout.purchase_closed`); the providers stay switched on,
+        so their webhooks still answer."""
         self._providers: dict[str, PaymentProvider] = {}
         for provider in providers:
             name = provider.name
@@ -121,8 +130,9 @@ class ProviderRegistry:
 
 
 def build_registry(settings: Settings) -> ProviderRegistry:
-    """The providers ``settings.billing_providers`` switches on, and
-    ``settings.billing_purchase_marked_only``.
+    """The providers ``settings.billing_providers`` switches on,
+    ``settings.billing_purchase_marked_only`` and
+    ``settings.billing_sales_open``.
 
     Raises:
         PaymentConfigError: a name without an adapter in this environment,
@@ -139,6 +149,7 @@ def build_registry(settings: Settings) -> ProviderRegistry:
     return ProviderRegistry(
         (known[name](settings) for name in settings.billing_providers),
         purchase_marked_only=settings.billing_purchase_marked_only,
+        sales_open=settings.billing_sales_open,
     )
 
 

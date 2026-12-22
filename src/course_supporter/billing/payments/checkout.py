@@ -34,16 +34,29 @@ Test purchases (operator 2026-11-15, 2026-11-18):
     marked (``billing_accounts.test_purchase_allowed``,
     ``scripts/billing_admin.py test-purchase``) — the provider's reviewer's
     demo author, our own test accounts — and its batch is marked when
-    credited (``webhooks.py``). :func:`purchase_closed` is the one place that
-    decides who may buy, for both checkouts and for the screens' packages
-    block, whatever the provider; in live mode with the setting off the mark
-    is not read. The purchase's webhook is not guarded: what was paid is
-    credited.
+    credited (``webhooks.py``). Whether it is one is decided when the
+    checkout opens and kept on its row (``billing_checkouts.test_purchase``):
+    the setting may change while a payer is on the provider's page, and a
+    purchase is what it was when its checkout opened — a real one is never
+    marked, and then taken out, because the setting went on meanwhile.
+    :func:`purchase_closed` is the one place that decides who may buy, for
+    both checkouts and for the screens' packages block, whatever the
+    provider; in live mode with the setting off the mark is not read. The
+    purchase's webhook is not guarded: what was paid is credited.
+
+Sales closed (``BILLING_SALES_OPEN`` off, operator 2026-12-18, "A"):
+    :func:`purchase_closed` answers ``payment_unavailable`` to everyone, so
+    no checkout opens and the packages block shows the purchase closed; the
+    providers stay switched on, so their webhooks still credit a purchase
+    whose checkout opened before, and follow its refund or dispute. Taking a
+    provider out of ``BILLING_PROVIDERS`` instead loses those events (its
+    webhook answers 404).
 
 Refusals:
-    :class:`PaymentUnavailableError` (503) — no provider is switched on, or
-    the one asked cannot sell the package; :class:`PurchaseNotOpenError`
-    (403) — a test purchase and the account is not marked;
+    :class:`PaymentUnavailableError` (503) — no provider is switched on,
+    sales are closed, or the one asked cannot sell the package;
+    :class:`PurchaseNotOpenError` (403) — a test purchase and the account is
+    not marked;
     :class:`CheckoutNotFoundError` (404) — no such package on sale
     (:class:`PackageNotOnSaleError`), or the provider named is not switched on
     (:class:`ProviderNotSwitchedOnError`). A provider's API failing raises
@@ -78,7 +91,8 @@ log = structlog.get_logger()
 
 
 class PaymentUnavailableError(Exception):
-    """Payment is unavailable: no provider, or none that sells the package."""
+    """Payment is unavailable: no provider, sales closed, or no provider that
+    sells the package."""
 
 
 class PurchaseNotOpenError(Exception):
@@ -102,7 +116,8 @@ class PurchaseClosed(StrEnum):
     """Why a purchase is closed to an account (the screens' reason codes)."""
 
     PAYMENT_UNAVAILABLE = "payment_unavailable"
-    """No payment provider is switched on."""
+    """No payment provider is switched on, or sales are closed
+    (``BILLING_SALES_OPEN``)."""
 
     PURCHASE_NOT_OPEN = "purchase_not_open"
     """A test purchase, and the account is not marked."""
@@ -112,7 +127,10 @@ def is_test_purchase(provider: PaymentProvider, *, marked_only: bool) -> bool:
     """Whether a purchase through ``provider`` now is a test purchase (module
     docstring): the provider is in its test mode, or ``marked_only``
     (``BILLING_PURCHASE_MARKED_ONLY``,
-    :attr:`~.registry.ProviderRegistry.purchase_marked_only`) is on."""
+    :attr:`~.registry.ProviderRegistry.purchase_marked_only`) is on.
+
+    Read when a checkout opens (:func:`start_checkout` keeps it on the
+    checkout's row), never when its purchase is credited."""
     return provider.test_mode or marked_only
 
 
@@ -121,15 +139,17 @@ def purchase_closed(
     account: BillingAccount | None,
     *,
     marked_only: bool,
+    sales_open: bool,
 ) -> PurchaseClosed | None:
     """Why a purchase through ``provider`` is closed to ``account``; None when
     it is open (module docstring).
 
     ``provider`` None: none is switched on. ``account`` None: the holder has
     none yet — an account that does not exist is not marked. ``marked_only``:
-    as :func:`is_test_purchase`.
+    as :func:`is_test_purchase`. ``sales_open`` False
+    (``BILLING_SALES_OPEN``): closed to everyone, marked or not.
     """
-    if provider is None:
+    if provider is None or not sales_open:
         return PurchaseClosed.PAYMENT_UNAVAILABLE
     if is_test_purchase(provider, marked_only=marked_only) and not (
         account is not None and account.test_purchase_allowed
@@ -177,9 +197,13 @@ async def start_checkout(
     open while the provider is asked. The checkout's row is added and flushed
     afterwards; the caller commits.
 
+    The checkout's row keeps whether it is a test purchase
+    (:func:`is_test_purchase` now); its purchase is marked by that, whatever
+    the setting is when the provider reports it paid.
+
     Raises:
-        PaymentUnavailableError: no provider is switched on, or the provider
-            cannot sell this package.
+        PaymentUnavailableError: no provider is switched on, sales are
+            closed, or the provider cannot sell this package.
         PurchaseNotOpenError: a test purchase, and the account is not
             marked.
         CheckoutNotFoundError: no such package on sale; the named provider
@@ -188,14 +212,17 @@ async def start_checkout(
     """
     if not len(registry):
         raise PaymentUnavailableError("no payment provider is switched on")
+    if not registry.sales_open:
+        raise PaymentUnavailableError("sales are closed (BILLING_SALES_OPEN)")
     provider = (
         registry.default() if provider_name is None else registry.get(provider_name)
     )
     if provider is None:
         msg = f"provider {provider_name!r} is not switched on"
         raise ProviderNotSwitchedOnError(msg)
+    marked_only = registry.purchase_marked_only
     closed = purchase_closed(
-        provider, account, marked_only=registry.purchase_marked_only
+        provider, account, marked_only=marked_only, sales_open=registry.sales_open
     )
     if closed is PurchaseClosed.PURCHASE_NOT_OPEN:
         log.info(
@@ -239,6 +266,7 @@ async def start_checkout(
             package_id=package.id,
             provider=provider.name,
             provider_checkout_id=checkout.checkout_id,
+            test_purchase=is_test_purchase(provider, marked_only=marked_only),
             created_at=now or datetime.now(UTC),
         )
     )

@@ -68,7 +68,7 @@ from course_supporter.phrasebook import phrases_for
 __all__ = ["assemble_review"]
 
 _LINE_BREAK = re.compile(r"\r\n|\n|\r")
-_MARKUP = re.compile(r"[\\`*_\[\]<>|~]")
+_MARKUP = re.compile(r"[\\`*_\[\]<>|~&]")
 
 
 class MissingPhraseError(KeyError):
@@ -285,8 +285,8 @@ def _literal(text: str) -> str:
     """Text that markdown shows as it was written, on one line.
 
     A line break becomes a space, and the characters of emphasis, code, links,
-    tags, tables and strikethrough get a backslash before them. Nothing else is
-    touched.
+    tags, tables, strikethrough and entities (``&lt;``) get a backslash before
+    them. Nothing else is touched.
     """
     return _MARKUP.sub(r"\\\g<0>", _LINE_BREAK.sub(" ", text))
 

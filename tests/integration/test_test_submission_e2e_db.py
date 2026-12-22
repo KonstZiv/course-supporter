@@ -99,7 +99,7 @@ _MODEL_ENG = {
 _WRONG_ON_5 = {**_KEY, "5": ["а"]}
 _WRONG_ON_2_AND_3 = {**_KEY, "2": ["а"], "3": ["б"]}
 _RIGHT_ON_5 = (
-    "в) «Додай у функцію parse_date перевірку порожнього рядка і тест на цей випадок»"
+    r"в) «Додай у функцію parse\_date перевірку порожнього рядка і тест на цей випадок»"
 )
 _LOGIN = "e2e-test-student"
 _PASSWORD = "correct horse 07"

@@ -423,7 +423,7 @@ class TestTheTestSection:
 class TestLiteral:
     """An author's text, escaped so that markdown shows it as written."""
 
-    @pytest.mark.parametrize("mark", list(r"\`*_[]<>|~"))
+    @pytest.mark.parametrize("mark", list(r"\`*_[]<>|~&"))
     def test_every_mark_is_escaped(self, mark: str) -> None:
         assert _literal(f"a{mark}b") == f"a\\{mark}b"
 

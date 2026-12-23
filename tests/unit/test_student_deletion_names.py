@@ -4,6 +4,7 @@ reason, the rate-limit counters it deletes."""
 from __future__ import annotations
 
 import json
+import time
 import unicodedata
 import uuid
 from pathlib import Path
@@ -15,6 +16,11 @@ from scripts import student_admin
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from course_supporter.homework.submission_core import (
+    ALLOWED_HOMEWORK_EXTENSIONS,
+    TEST_ANSWERS_FILENAME,
+    homework_upload_key,
+)
 from course_supporter.storage.orm import ExternalServiceCall
 from course_supporter.student_deletion import (
     DeletionRefusedError,
@@ -28,14 +34,12 @@ from course_supporter.student_deletion.service import (
     STUDENT_COUNTERS,
     _name_change,
     _NameChange,
+    _renames,
     _replace_names,
     check_reason,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
-TEST_ANSWERS_FILENAME = "answers.json"
-"""``homework.submission_core.TEST_ANSWERS_FILENAME``; that module cannot be
-the first one imported (an import cycle of its own), so it is not imported."""
 
 
 @pytest.mark.parametrize(
@@ -82,10 +86,25 @@ def test_an_already_neutral_key_is_left_alone() -> None:
     assert neutral_key("homework/t-1/s-1/submission.py", "submission.py") is None
 
 
-@pytest.mark.parametrize("name", ["upload.py", "upload.tar.gz", "upload"])
-def test_a_generated_key_is_left_alone(name: str) -> None:
+@pytest.mark.parametrize(
+    "extension", [*sorted(ALLOWED_HOMEWORK_EXTENSIONS), ".tar.gz", ""]
+)
+def test_a_generated_key_is_left_alone(extension: str) -> None:
     """Uploads are stored under ``upload.<extension>`` (#777): no name in it."""
-    assert neutral_key(f"homework/t-1/s-1/{name}", "Ivanenko_dz3.py") is None
+    name = f"Ivanenko_dz3{extension}"
+    assert neutral_key(homework_upload_key("t-1", "s-1", name), name) is None
+
+
+def test_a_name_with_folders_is_also_known_by_its_last_part() -> None:
+    submission = SimpleNamespace(
+        id=uuid.uuid4(),
+        deleted_at=None,
+        file_url="homework/t-1/s-1/upload.py",
+        original_filename="Users/x/Ivanenko.py",
+    )
+    s3 = SimpleNamespace(extract_key=lambda url: url)
+    (rename,) = _renames(cast(Any, s3), [cast(Any, submission)])
+    assert rename.old_names == {"Users/x/Ivanenko.py", "Ivanenko.py"}
 
 
 def test_an_old_key_that_only_looks_generated_is_renamed() -> None:
@@ -200,11 +219,21 @@ def test_the_name_is_found_in_common_text_forms(before: str, after: str) -> None
         r'{"path": "src\/a.py"}',
         r'{"path": "src\\a.py"}',
         json.dumps("йa.py"),
+        json.dumps("a.pyй"),
+        r"a.py\_old",
         "a.py_old",
     ],
 )
 def test_a_longer_name_or_a_path_is_still_not_the_file(text: str) -> None:
     assert name_replacer(_REPLACE).text(text) == (text, 0)
+
+
+def test_a_long_line_of_unclosed_emphasis_takes_no_quadratic_time() -> None:
+    """20 000 names on one line took 26 s when each looked to the line's end."""
+    text = "_a.py x " * 20_000
+    started = time.perf_counter()
+    assert name_replacer(_REPLACE).text(text) == (text, 0)
+    assert time.perf_counter() - started < 5
 
 
 def test_long_text_full_of_escapes_does_not_break_the_replacer() -> None:

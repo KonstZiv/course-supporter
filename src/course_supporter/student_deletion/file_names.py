@@ -46,6 +46,9 @@ _ESCAPE: Final = re.compile(
 _MAX_ESCAPE_DEPTH: Final = 3
 """JSON text inside a JSON string inside ...: how deep the escapes are read."""
 
+_MAX_EMPHASIS: Final = 500
+"""How far after a name its emphasis may close: a bound on the search."""
+
 _LETTER: Final = r"\w\u0300-\u036f"
 """A character of a word; the marks are the tail of a decomposed letter."""
 
@@ -166,10 +169,11 @@ def name_replacer(mapping: Mapping[str, str]) -> NameReplacer:
     alternatives = "|".join(re.escape(name) for name in names)
     pattern = re.compile(
         # Underscores before the name are emphasis only when the same run
-        # closes later on the line; otherwise they begin a longer name.
+        # closes soon on the line; otherwise they begin a longer name. An
+        # escape after it may be a letter: the unescaped text decides.
         rf"(?<![{_LETTER}.\-/\\])(?P<open>_{{1,3}})?(?:\./)?"
         rf"(?P<name>{alternatives})"
-        rf"(?=_{{0,3}}(?![{_LETTER}\-]|\.\w))"
-        r"(?(open)(?=(?:[^\n]*?\S)?(?P=open)(?!\w)))"
+        rf"(?=_{{0,3}}(?![{_LETTER}\-]|\.?\\u[0-9a-fA-F]{{4}}|\.\w|\\_))"
+        rf"(?(open)(?=(?:[^\n]{{0,{_MAX_EMPHASIS}}}?\S)?(?P=open)(?!\w)))"
     )
     return NameReplacer(pattern, kept)

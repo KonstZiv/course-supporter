@@ -236,7 +236,7 @@ class _Rename:
     new_key: str
     """``old_key`` itself when the key carries no name: the object stays."""
     old_names: frozenset[str]
-    """The file's old names: the original and the old key's last part."""
+    """The file's old names: the original, its last part, the old key's one."""
     new_name: str
 
     @property
@@ -589,7 +589,7 @@ def _renames(s3: S3Client, submissions: list[HomeworkSubmission]) -> list[_Renam
         stored = PurePosixPath(key).name
         new_name = neutral_name(original or stored)
         renamed = neutral_key(key, original)
-        old_names = {original} if original else set()
+        old_names = {original, PurePosixPath(original).name} if original else set()
         if renamed is not None:
             old_names.add(stored)
         old_names -= {new_name, *PLATFORM_NAMES}

@@ -149,6 +149,10 @@ celerybeat.pid
 # values, so it is exempted right after the pattern that would catch it.
 .env.prod*
 !.env.prod.example
+# Settings of the cs-edge stack, kept beside its compose file on the server
+# (deploy/edge/README.md); the example documents them.
+.env.edge*
+!.env.edge.example
 # Pre-migration dumps written by scripts/deploy/pre_migrate_backup.sh into the
 # deploy working tree: prod data, never for git.
 /backups/

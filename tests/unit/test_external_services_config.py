@@ -209,10 +209,6 @@ _NOT_ESTABLISHED: dict[tuple[str, str], str] = {
     ("gemini-decision-1", "cost_per_1k_in_cached"): _DECISION_BRIEF,
     ("gemini-decision-1", "price_effective_from"): _DECISION_BRIEF,
     ("gemini-decision-1", "price_holds_to_input_tokens"): _DECISION_BRIEF,
-    ("gemini-3.8-flash", "price_effective_from"): (
-        "the pricing page and the model page give only the end of the "
-        "introductory price ('through December 31, 2026'), not its start"
-    ),
     ("mistral-large-2512", "cost_per_1k_in_cached"): (
         "mistral.ai/pricing only says cached input tokens 'reduce input cost by "
         "up to 90%'; no per-model price"

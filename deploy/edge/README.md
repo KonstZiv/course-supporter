@@ -157,13 +157,13 @@ openssl s_client -connect api.pythoncourse.me:443 -servername api.pythoncourse.m
 ssh course-supporter 'bash -s' <<'EOF'
 cd /opt/course-supporter
 edge() { docker compose -p cs-edge --env-file deploy/edge/.env.edge -f deploy/edge/docker-compose.edge.yaml "$@" < /dev/null; }
-echo "== адреси, які бачить nginx"; edge logs --no-log-prefix --since 10m nginx | grep 'GET /health' | grep curl | tail -3 | cut -d' ' -f1
+echo "== адреси, які бачить nginx"; edge logs --no-log-prefix --since 10m nginx | grep 'GET /health' | grep curl | tail -1 | cut -d' ' -f1
 echo "== адреса nginx"; docker inspect -f '{{(index .NetworkSettings.Networks "shared-net").IPAddress}}' "$(edge ps -q nginx)"
 echo "== кому довіряє застосунок"; docker exec course-supporter-app printenv FORWARDED_ALLOW_IPS
 EOF
 ```
 
-Чого чекати: перша адреса — зовнішня адреса вашого комп'ютера, а не `172.…`; адреса nginx належить мережі з останнього рядка (`172.20.0.0/16`). Тоді застосунок бере адресу клієнта із заголовка, який ставить nginx.
+Чого чекати: перша адреса — зовнішня адреса вашого комп'ютера, а не `172.…`; адреса nginx належить мережі з останнього рядка (`172.20.0.0/16`). Тоді застосунок бере адресу клієнта із заголовка, який ставить nginx. Береться останній запит `health` — той, який крок 5 щойно зробив ззовні; раніші запити зсередини сервера робить сам крок 4.
 
 **Умова зупинки:** будь-яка перевірка не пройшла — відкат, потім розбір.
 

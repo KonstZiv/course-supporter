@@ -12,13 +12,15 @@ Purpose:
     the provider approves the shop, its reviewer's demo purchase).
 
 The mark (``billing_test_batches``, :class:`MarkOrigin`):
-    * ``credit`` — the purchase was credited as a test purchase (the provider
-      that signed its event was in its test mode, or
-      ``BILLING_PURCHASE_MARKED_ONLY`` was on:
-      :func:`~.payments.checkout.is_test_purchase`): :func:`mark` in the same
-      transaction as the credit (``payments/webhooks.py``), so there is never
-      a batch without its mark nor a mark without its batch. In live mode
-      with the setting off nothing is marked.
+    * ``credit`` — the purchase was credited as a test purchase (its
+      checkout opened as one — ``billing_checkouts.test_purchase``: the
+      provider in its test mode or ``BILLING_PURCHASE_MARKED_ONLY`` on when
+      it opened, :func:`~.payments.checkout.is_test_purchase` — or the
+      provider that signed its event was in its test mode): :func:`mark` in
+      the same transaction as the credit (``payments/webhooks.py``), so there
+      is never a batch without its mark nor a mark without its batch. A
+      checkout opened in live mode with the setting off is not marked,
+      whatever the setting is when it is paid.
     * ``backfill`` — the migration ``biltestmark_test_batches`` marked every
       Creem purchase made before the marks.
 

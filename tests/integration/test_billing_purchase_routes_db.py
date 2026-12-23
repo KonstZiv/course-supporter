@@ -118,6 +118,8 @@ class World:
     """What a Creem adapter sent to Creem's API."""
     marked_only: bool = False
     """BILLING_PURCHASE_MARKED_ONLY of the registry the routes get."""
+    sales_open: bool = True
+    """BILLING_SALES_OPEN of the registry the routes get."""
 
     def creem(self, api_base: str = LIVE_API_BASE) -> CreemProvider:
         """Creem behind a mock of its API."""
@@ -252,7 +254,9 @@ def signed_in(
     app.dependency_overrides[get_current_student] = lambda: world.student
     app.dependency_overrides[get_current_tenant] = lambda: world.tenant
     app.dependency_overrides[get_payment_registry] = lambda: ProviderRegistry(
-        world.providers, purchase_marked_only=world.marked_only
+        world.providers,
+        purchase_marked_only=world.marked_only,
+        sales_open=world.sales_open,
     )
     app.dependency_overrides[get_billing_catalog] = lambda: CATALOG
     yield
@@ -595,6 +599,237 @@ async def test_the_packages_need_a_key_or_a_portal_session() -> None:
         portal = await client.get(f"{Who.STUDENT}/packages")
         author = await client.get(f"{Who.AUTHOR}/packages")
     assert (portal.status_code, author.status_code) == (401, 401)
+
+
+# ── Sales closed, events still received (operator 2026-12-18, "A") ─────
+
+
+@pytest.mark.usefixtures("signed_in")
+class TestSalesClosed:
+    """BILLING_SALES_OPEN off: no new checkout, for anyone; the provider stays
+    switched on, so what is in flight is credited and refunded."""
+
+    @pytest.mark.parametrize("who", PAYERS, ids=PAYER_IDS)
+    async def test_a_checkout_is_payment_unavailable_even_for_a_marked_account(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        world: World,
+        who: str,
+    ) -> None:
+        async with _client() as client:
+            await _consent(client, who)
+            await _mark(session_factory, world, who)
+            world.sales_open = False
+            response = await _buy(client, who)
+        assert response.status_code == 503
+        assert response.json() == {
+            "detail": {
+                "code": "payment_unavailable",
+                "details": "Payment is unavailable.",
+            }
+        }
+        assert world.fake.checkouts == {}  # the provider was not asked
+        assert await _checkouts(session_factory, world) == 0
+
+    @pytest.mark.parametrize("who", PAYERS, ids=PAYER_IDS)
+    async def test_before_the_consent_too_and_no_account_is_created(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        world: World,
+        who: str,
+    ) -> None:
+        world.sales_open = False
+        async with _client() as client:
+            response = await _buy(client, who)
+        assert (response.status_code, _code(response)) == (503, "payment_unavailable")
+        assert await _accounts(session_factory, world) == []
+
+    @pytest.mark.parametrize("who", PAYERS, ids=PAYER_IDS)
+    async def test_the_packages_show_the_purchase_closed(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        world: World,
+        who: str,
+    ) -> None:
+        async with _client() as client:
+            await _consent(client, who)
+            await _mark(session_factory, world, who)
+            world.sales_open = False
+            response = await client.get(f"{who}/packages")
+        assert response.status_code == 200
+        assert response.json()["purchase"] == {
+            "open": False,
+            "reason": "payment_unavailable",
+        }
+        assert [p["id"] for p in response.json()["packages"]] == ["starter", "large"]
+
+    @pytest.mark.parametrize("who", PAYERS, ids=PAYER_IDS)
+    async def test_a_purchase_in_flight_is_credited_then_its_refund_followed(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        world: World,
+        who: str,
+    ) -> None:
+        async with _client() as client:
+            await _consent(client, who)
+            account_id = await _mark(session_factory, world, who)
+            opened = (await _buy(client, who)).json()
+            world.sales_open = False  # the payer is on the provider's page
+            headers, body = world.fake.purchase_webhook(opened["checkout_id"])
+            paid = await client.post(WEBHOOK, content=body, headers=headers)
+            state = await _state(client, who, opened["checkout_ref"])
+            [batch] = await _batches(session_factory, account_id)
+            adjustment = f"fake_adj_{uuid.uuid4().hex[:12]}"
+            async with session_factory() as session:
+                await refund_hold(
+                    session,
+                    account_id=account_id,
+                    batch_id=batch.id,
+                    units=batch.units,
+                    provider=FAKE,
+                    provider_adjustment_id=adjustment,
+                )
+                await session.commit()
+            headers, body = world.fake.refund_webhook(adjustment, approved=True)
+            refunded = await client.post(WEBHOOK, content=body, headers=headers)
+            balance = await client.get(f"{who}/balance")
+        assert paid.status_code == 200, paid.text
+        assert (batch.units, batch.provider) == (1000, FAKE)
+        assert state.json()["state"] == "credited"
+        assert refunded.status_code == 200, refunded.text
+        async with session_factory() as session:
+            refund = (
+                await session.execute(
+                    select(BillingRefund).where(
+                        BillingRefund.provider_adjustment_id == adjustment
+                    )
+                )
+            ).scalar_one()
+        assert refund.state == "approved"
+        figures = balance.json()
+        assert (figures["balance"], figures["held"]) == (0, 0)  # the refund went out
+
+
+# ── A purchase's test mark is its checkout's (code review 17.12, No. 5) ──
+
+
+async def _test_marks(
+    session_factory: async_sessionmaker[AsyncSession], account_id: uuid.UUID
+) -> list[tuple[int, bool]]:
+    """The account's batches: (units, marked as a test purchase)."""
+    async with session_factory() as session:
+        rows = await session.execute(
+            select(BillingBatch.units, BillingTestBatch.batch_id.is_not(None))
+            .outerjoin(BillingTestBatch, BillingTestBatch.batch_id == BillingBatch.id)
+            .where(BillingBatch.account_id == account_id)
+        )
+        return [(units, marked) for units, marked in rows.tuples()]
+
+
+@pytest.mark.usefixtures("signed_in")
+class TestTestMarkOfTheCheckout:
+    """BILLING_PURCHASE_MARKED_ONLY switched while the payer is on Creem's
+    live page: the purchase is what its checkout opened as."""
+
+    async def _open_then_pay(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        world: World,
+        *,
+        marked_only_then: bool,
+        marked_only_at_the_webhook: bool,
+    ) -> tuple[uuid.UUID, BillingCheckout]:
+        creem = world.creem(LIVE_API_BASE)
+        world.providers[:] = [creem]
+        world.marked_only = marked_only_then
+        async with _client() as client:
+            await _consent(client, Who.STUDENT)
+            account_id = await _mark(session_factory, world, Who.STUDENT)
+            response = await _buy(client, Who.STUDENT)
+            assert response.status_code == 200, response.text
+            world.marked_only = marked_only_at_the_webhook
+            opened = json.loads(world.sent[0].content)
+            headers, body = _creem_paid(
+                creem,
+                opened["metadata"],
+                f"ord_{uuid.uuid4().hex[:12]}",
+                opened["product_id"],
+            )
+            paid = await client.post(
+                f"/api/v1/billing/webhooks/{CREEM}", content=body, headers=headers
+            )
+        assert paid.status_code == 200, paid.text
+        async with session_factory() as session:
+            row = await session.get(
+                BillingCheckout, uuid.UUID(response.json()["checkout_ref"])
+            )
+        assert row is not None
+        return account_id, row
+
+    async def test_the_setting_switched_on_meanwhile_marks_no_real_purchase(
+        self, session_factory: async_sessionmaker[AsyncSession], world: World
+    ) -> None:
+        account_id, row = await self._open_then_pay(
+            session_factory,
+            world,
+            marked_only_then=False,
+            marked_only_at_the_webhook=True,
+        )
+        assert row.test_purchase is False
+        assert row.batch_id is not None
+        assert await _test_marks(session_factory, account_id) == [(1000, False)]
+
+    async def test_the_setting_switched_off_meanwhile_leaves_a_test_purchase_marked(
+        self, session_factory: async_sessionmaker[AsyncSession], world: World
+    ) -> None:
+        account_id, row = await self._open_then_pay(
+            session_factory,
+            world,
+            marked_only_then=True,
+            marked_only_at_the_webhook=False,
+        )
+        assert row.test_purchase is True
+        assert await _test_marks(session_factory, account_id) == [(1000, True)]
+
+    async def test_a_provider_in_test_mode_marks_whatever_the_checkout_says(
+        self, session_factory: async_sessionmaker[AsyncSession], world: World
+    ) -> None:
+        """A checkout opened before the column (false), paid through a
+        provider in its test mode: marked — the units are a test card's."""
+        creem = world.creem("https://test-api.creem.io/v1")
+        world.providers[:] = [creem]
+        async with _client() as client:
+            await _consent(client, Who.STUDENT)
+            account_id = await _mark(session_factory, world, Who.STUDENT)
+        ref = uuid.uuid4()
+        async with session_factory() as session:
+            session.add(
+                BillingCheckout(
+                    id=ref,
+                    account_id=account_id,
+                    package_id="starter",
+                    provider=CREEM,
+                    provider_checkout_id=f"ch_{ref.hex[:12]}",
+                    test_purchase=False,
+                )
+            )
+            await session.commit()
+        headers, body = _creem_paid(
+            creem,
+            {
+                "account_id": str(account_id),
+                "package_id": "starter",
+                "checkout_ref": str(ref),
+            },
+            f"ord_{uuid.uuid4().hex[:12]}",
+            "prod_starter",
+        )
+        async with _client() as client:
+            paid = await client.post(
+                f"/api/v1/billing/webhooks/{CREEM}", content=body, headers=headers
+            )
+        assert paid.status_code == 200, paid.text
+        assert await _test_marks(session_factory, account_id) == [(1000, True)]
 
 
 # ── The checkout's number and state ────────────────────────────────────

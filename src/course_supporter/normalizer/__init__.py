@@ -15,7 +15,7 @@ from course_supporter.normalizer.classify import (
     collapse_denylist,
     denylist_prefix,
 )
-from course_supporter.normalizer.core import normalize_archive
+from course_supporter.normalizer.core import align_to_base, normalize_archive
 from course_supporter.normalizer.delta import compute_delta
 from course_supporter.normalizer.exceptions import (
     NormalizerError,
@@ -60,6 +60,7 @@ __all__ = [
     "NormalizerLimitError",
     "NormalizerLimits",
     "TextExtractor",
+    "align_to_base",
     "canonicalize_path",
     "collapse_denylist",
     "compute_aggregate_hash",

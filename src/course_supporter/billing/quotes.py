@@ -180,14 +180,28 @@ async def _same_work(
     """Would this file be answered with an earlier review (task 13, K3)?
 
     The attempt dedup's own rule — fingerprint, task version, criteria list in
-    force, evaluator version, and the language of the review (V-6: a copy only
-    in the same language) — read for a work not yet stored. The language is
-    the one its review will be written in, from the same function as the
-    dedup's (:func:`~course_supporter.homework.review_language.review_language_of`)
+    force, evaluator version, the language of the review (V-6: a copy only
+    in the same language) and the student's replies waiting for an answer —
+    read for a work not yet stored. The language is the one its review will
+    be written in, from the same function as the dedup's
+    (:func:`~course_supporter.homework.review_language.review_language_of`)
     over a probe made of the student, the task and ``response_language``, the
     language the form names (``None``: none named). No language at all is no
-    copy. Any error reads as "no": the price is then the usual one. Its reads
-    run in a savepoint, so a failed one leaves the session usable.
+    copy.
+
+    The replies are the dedup's own read
+    (:func:`~course_supporter.homework.remark_comments.pending_replies`), for
+    a submission not yet stored; any reply waiting makes the work no copy. The
+    dedup goes on to the screen's marks (``beside_the_work``) and still makes
+    a copy when every reply is off the topic or hostile; the price does not
+    read them: a reply is marked in the doors of the submission it rides
+    with, so before that submission its mark may be missing or stale. The
+    price thus errs one way only — a submission the marks later turn into a
+    copy is charged 0, less than the review price shown — and a student short
+    of that price is refused at the doors, as for any review.
+
+    Any error reads as "no": the price is then the usual one. Its reads run in
+    a savepoint, so a failed one leaves the session usable.
     """
     from course_supporter.homework.attempt_dedup import _JUDGED_AGAINST_A_LIST
     from course_supporter.homework.attempt_ledger import task_version_of
@@ -197,6 +211,7 @@ async def _same_work(
     )
     from course_supporter.homework.criteria_list_service import load_in_force
     from course_supporter.homework.evaluator_version import evaluator_version
+    from course_supporter.homework.remark_comments import pending_replies
     from course_supporter.homework.review_language import review_language_of
     from course_supporter.storage.homework_repository import HomeworkRepository
     from course_supporter.storage.orm import HomeworkSubmission
@@ -239,10 +254,21 @@ async def _same_work(
                 evaluator_version=evaluator,
                 review_language=review_language,
             )
+            if source is None or source.attempt_no is None:
+                return False
+            replies = await pending_replies(
+                session,
+                tenant_id=tenant_id,
+                submission_id=uuid.uuid4(),
+                student_id=student_id,
+                authored_document_id=task.id,
+                task_type=AssignmentType(task_type),
+                config=config,
+            )
     except Exception:
         logger.warning("billing_quote_same_work_failed", exc_info=True)
         return False
-    return source is not None and source.attempt_no is not None
+    return not replies
 
 
 @dataclass(frozen=True, slots=True)
@@ -307,6 +333,13 @@ async def review_price(
     and has the usual price. ``response_language`` — the language the form
     names, ``None`` if none (the student's stored one, the task's and the
     course root's then decide, as for the dedup).
+
+    The path is chosen for a new submission of this student (a fresh id and
+    ``tenant_id``), as the body chooses it for the stored one: a repeat with
+    the student's replies waiting is priced on ``repeat_with_replies``, the
+    path its review takes. Priced on the path without replies, the price
+    shown would be below the review's own P, which caps the charge (№788).
+    The file's price and the typical one go the same path.
     """
     from course_supporter.homework.path_selection import choose_path
 
@@ -320,6 +353,8 @@ async def review_price(
                 student_id=student_id,
                 authored_document_id=task.id,
                 config=config,
+                submission_id=uuid.uuid4(),
+                tenant_id=tenant_id,
             )
     except Exception as exc:
         return _at_ceiling(

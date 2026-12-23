@@ -580,7 +580,6 @@ class TestFiguresOfAPurchase:
                         body_sha256=SHA,
                         catalog=CATALOG,
                         test_mode=True,
-                        test_purchases=False,
                         now=at,
                     )
                 assert handled.repeated is (at == SEP_2)
@@ -640,7 +639,6 @@ class TestFiguresOfAPurchase:
                     body_sha256=SHA,
                     catalog=CATALOG,
                     test_mode=True,
-                    test_purchases=False,
                     now=SEP_1,
                 )
             async with session_factory() as session:

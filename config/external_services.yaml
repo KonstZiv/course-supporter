@@ -78,6 +78,8 @@
 #   from 2027-01-01 (0.00075/0.00375 -> 0.0015/0.0075 per 1k, cached
 #   0.000075 -> 0.00015). The catalog holds one price per model, so calls made
 #   before 2027-01-01 are priced at the new one and marked "estimated".
+# 2026-12-23 BIL-GEM (catalog 2026-12-23.2): gemini-helium added (prices read
+#   2026-12-23); no ladder calls it. No other price changed.
 #
 # ── Capabilities (task 09a, 2026-10-01) ──
 # The former ``structured_output`` label is split in two wire facts:
@@ -102,8 +104,8 @@
 # a pricing rule or a tariff therefore means: give the catalog a new version,
 # and paste the fingerprint the loader's error message prints.
 catalog:
-  version: "2026-12-23.1"
-  pricing_sha256: "51ab2ad4aad3b369dd0d32fc51614c01b78cc9d6f426f71356c34ff04c1be13d"
+  version: "2026-12-23.2"
+  pricing_sha256: "8e1529f87a581d9b297a9f6ca571b79fc164b956e77ce730b624a1ce089fdf72"
 
 # ── Time-of-day tariffs (BIL-C, decision 3) ──
 # A model names its tariff with ``tariff:``; its cost_per_1k_* are then the
@@ -315,6 +317,26 @@ providers:
         cost_per_1k_out: 0.0075
         cost_per_1k_in_cached: 0.00015
         price_effective_from: 2027-01-01
+        price_holds_to_input_tokens: null
+      - id: gemini-helium
+        # Registered for a January trial; no ladder uses it yet. Source:
+        # https://ai.google.dev/gemini-api/docs/pricing (date of check
+        # 2026-12-23), Standard paid tier: $1.50 / $7.50 per 1M, context
+        # caching $0.075 (implicit only), one price for every prompt size. The
+        # page gives no date the price is in force from. Limits: the model
+        # page; 65536 is its default output cap per request (it allows more).
+        # schema_strict is not measured.
+        # Announced, not priced here: from 2027-01-12 cache writes on Gemini 4
+        # models cost 1.25x the base input rate ($1.875 per 1M); the catalog
+        # has no cache-write price.
+        capabilities: [vision, json_mode, long_context]
+        max_context: 1048576
+        max_output_tokens: 65536
+        unit_type: tokens
+        cost_per_1k_in: 0.0015
+        cost_per_1k_out: 0.0075
+        cost_per_1k_in_cached: 0.000075
+        price_effective_from: null
         price_holds_to_input_tokens: null
       - id: gemini-3.5-flash-lite
         # ai.google.dev/gemini-api/docs/pricing + model page, verified

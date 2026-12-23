@@ -27,6 +27,7 @@ from typing import Any
 
 import psycopg
 import pytest
+import structlog
 from arq.connections import ArqRedis
 from scripts import student_admin
 from sqlalchemy import delete, func, select, text, update
@@ -47,6 +48,7 @@ from course_supporter.billing.kinds import (
     RuleScope,
 )
 from course_supporter.config import RateLimit, get_settings
+from course_supporter.homework.path_continuation import start_continuation_job
 from course_supporter.homework.review_assembler import assemble_review
 from course_supporter.jobs.job_type import JobType
 from course_supporter.models.review_structure import Reply, ReviewStructureV1
@@ -1631,6 +1633,7 @@ async def test_j_finish_storage_keeps_the_original_of_a_missing_file(
     assert original == seeded.contents[seeded.file_sub]
     out = capsys.readouterr().out
     assert "removed 1 old object(s)" in out  # the project's alone
+    assert "put the work back" in out and "run finish-storage again" in out
     assert str(seeded.file_sub) in out and seeded.surname not in out
 
 
@@ -1769,7 +1772,7 @@ async def test_j_a_held_submission_is_cancelled(bench: Bench, status: str) -> No
     assert "1 held submission(s) to be cancelled" in student_admin.render(dry)
     held = await bench.submission(seeded.project_sub)
     assert (held.status, held.error_message) == (
-        "failed",
+        "rejected",
         "cancelled_account_deleted",
     )
     async with bench.factory() as session:
@@ -1784,6 +1787,43 @@ async def test_j_a_held_submission_is_cancelled(bench: Bench, status: str) -> No
         assert set((await session.execute(spent)).scalars()) == debits
     assert await _deleted(bench)
     await _works_are_whole(bench)
+
+
+async def test_j_a_cancelled_submission_cannot_be_continued(bench: Bench) -> None:
+    """The continuation read the held submissions before the deletion and gets
+    to this one after it: the work of a deleted student is not reviewed."""
+    seeded = bench.seeded
+    await _hold(bench, "awaiting_criteria")
+    await bench.run()
+
+    async with bench.factory() as session:
+        jobs = select(func.count()).select_from(Job)
+        before = (await session.execute(jobs)).scalar_one()
+        with pytest.raises(ValueError, match="Invalid homework status transition"):
+            await start_continuation_job(
+                session,
+                bench.redis,
+                tenant_id=seeded.world.tenant_a,
+                submission_id=seeded.project_sub,
+                leave_hold=True,
+            )
+        await session.rollback()
+        assert (await session.execute(jobs)).scalar_one() == before
+
+
+async def test_j_the_ground_is_logged_even_if_a_later_step_breaks(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def _break(*_: object) -> None:
+        raise KeyError("a defect")
+
+    monkeypatch.setattr(service, "_delete_old_objects", _break)
+    with structlog.testing.capture_logs() as logs, pytest.raises(KeyError):
+        await bench.run()
+
+    (line,) = [e for e in logs if e["event"] == "student_deletion_committed"]
+    assert (line["actor"], line["reason"]) == (ACTOR, REASON)
+    assert line["student_id"] == str(bench.seeded.student_id)
 
 
 async def test_j_a_held_submission_with_a_job_refuses_the_run(bench: Bench) -> None:

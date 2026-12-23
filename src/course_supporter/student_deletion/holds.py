@@ -5,7 +5,7 @@
   no job in flight. Nothing but a continuation would ever end it, and a
   continuation needs a live payer, so the deletion ends it itself
   (:func:`cancel_held`, the operator's decision of 23.12, option A):
-  ``failed`` with :data:`CANCELLED_REASON`, its reserve released the way a
+  ``rejected`` with :data:`CANCELLED_REASON`, its reserve released the way a
   failed review's is, nothing charged.
 * **Open checkouts** — a payment page the student opened and no purchase
   answered (:func:`open_checkouts`). While one is fresh
@@ -43,7 +43,7 @@ HELD_STATUSES: Final = (
 """The statuses a submission waits in; it is held when no job goes on with it."""
 
 CANCELLED_REASON: Final = "cancelled_account_deleted"
-"""``error_message`` of a held submission the deletion ended (``failed``)."""
+"""``error_message`` of a held submission the deletion ended (``rejected``)."""
 
 CHECKOUT_WAIT: Final = timedelta(hours=24)
 """How long a payment for an opened checkout may be on its way."""
@@ -92,12 +92,21 @@ async def held_submissions(
 async def cancel_held(
     session: AsyncSession, submission_ids: list[uuid.UUID], now: datetime
 ) -> None:
-    """End the held submissions: ``failed``, their reserves released."""
+    """End the held submissions: ``rejected``, their reserves released.
+
+    Not ``failed``: that status leads back to ``received``, and a continuation
+    that read the held submissions before the deletion would send the work of a
+    deleted student to a review. ``rejected`` leads nowhere. A hold reaches it
+    through ``received``, the one way on the status table has for it.
+    """
     repository = HomeworkRepository(session)
     for submission_id in submission_ids:
+        submission = await repository.get_by_id(submission_id)
+        if submission is not None and submission.status != HomeworkStatus.RECEIVED:
+            await repository.update_status(submission_id, HomeworkStatus.RECEIVED.value)
         await repository.update_status(
             submission_id,
-            HomeworkStatus.FAILED.value,
+            HomeworkStatus.REJECTED.value,
             error_message=CANCELLED_REASON,
             now=now,
         )

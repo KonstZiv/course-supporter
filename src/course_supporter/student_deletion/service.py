@@ -825,7 +825,9 @@ async def _gather(
 
     ``held`` — the held submissions, already ended in a real run; they and
     their reserves refuse nothing. ``lock`` holds the student's accounts until
-    the transaction ends, so that no checkout is opened on them meanwhile.
+    the transaction ends, so that none of their units or checkouts changes
+    meanwhile. A checkout the provider is being asked for right now has no row
+    yet and is not seen: its row comes after the commit, on a closed account.
     """
     sid = student.id
     addresses, confirmed = await _addresses_of(session, sid)
@@ -1312,6 +1314,14 @@ async def delete_student(
         if not deleted or not isinstance(exc, Exception):
             raise
     progress.committed = True
+    # At once: a later step may break, and the ground must be on record.
+    logger.info(
+        "student_deletion_committed",
+        actor=actor,
+        reason=reason,
+        tenant_id=str(tenant_id),
+        student_id=str(student_id),
+    )
 
     report = DeletionReport(
         tenant_id=tenant_id,

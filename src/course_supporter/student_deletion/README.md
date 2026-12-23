@@ -112,7 +112,9 @@ same confirmed e-mail in other tenants: none
 
 **Утримані подачі** (рішення оператора 23.12, варіант А) — `awaiting_funds`,
 `awaiting_criteria` і «заморожені» в `received`, без завдання в роботі — команда сама
-переводить у `failed` з причиною `cancelled_account_deleted` в `error_message`. Резерв
+переводить у `rejected` з причиною `cancelled_account_deleted` в `error_message` (не
+`failed`: з нього є шлях назад у `received`, і продовження, що йшло одночасно, віддало б
+роботу видаленого студента на перевірку). Резерв
 юнітів звільняється так само, як у подачі, що не вдалася (`billing.charging.fail`), нічого
 не списується; вебхук про скасування не надсилається. Подача із завданням у роботі
 (`jobs.status` — `queued` чи `active`) — відмова.
@@ -222,14 +224,17 @@ same confirmed e-mail in other tenants: none
   Вона видаляє в теці кожної подачі все, крім її файлу й знімка проєкту. Якщо самого файлу
   подачі (`file_url`) у сховищі немає, у її теці не видаляється нічого — старий об'єкт може
   бути єдиним примірником роботи: рядок `NOT TOUCHED` з id подачі, ERROR
-  `student_deletion_file_missing`, код 3.
+  `student_deletion_file_missing`, код 3. Повторний запуск сам цього не виправить: звірте
+  теку подачі з її `file_url`, поверніть роботу під цей ключ і запустіть `finish-storage`
+  ще раз.
 - лічильники обмеження частоти в Redis, прив'язані до студента
   (`rl:login_by_email_email:<sha256 пошти>`, `rl:join_course_student:<sha256 id>`),
   видаляються. Невдача — ERROR `student_deletion_redis_failed` і код 3; лічильники й так
   зникають самі не пізніше ніж за годину.
 
-Журнал: рядок `student_deleted` (actor, reason, tenant_id, student_id, кількості змін) —
-без імені й пошти. Окремо в аудит білінгу команда не пише.
+Журнал: `student_deletion_committed` (actor, reason, tenant_id, student_id) — одразу після
+коміту, і `student_deleted` (те саме й кількості змін) — після всіх кроків; обидва без імені
+й пошти. Окремо в аудит білінгу команда не пише.
 
 ## Чого команда НЕ робить
 
@@ -263,7 +268,7 @@ same confirmed e-mail in other tenants: none
 | сеанси порталу (токен без стану) | вхід і особа | недійсні з комітом |
 | `portal_signups` (підтверджена студента; незавершені в орендарі з поштою, яку він підтвердив) | вхід і особа | видалити |
 | `portal_signups` незавершені з поштою, яку студент не підтвердив | може бути чужа | не чіпає; кількість у `--dry-run` |
-| утримані подачі: `homework_submissions.status`, `error_message`; їхні резерви (`billing_reservations`) | облік | `failed`, `cancelled_account_deleted`; звільнити |
+| утримані подачі: `homework_submissions.status`, `error_message`; їхні резерви (`billing_reservations`) | облік | `rejected`, `cancelled_account_deleted`; звільнити |
 | `student_enrollments` | доступ | видалити |
 | `homework_submissions.student_note`, `webhook_url`; `remark_comments.body` (лише студента), `student_feedback.text` | особисте поза роботою | NULL / маркер |
 | репліки студента в пізніших рецензіях: `review_result.replies[].said`, той самий текст у `review_markdown` | особисте поза роботою | маркер |

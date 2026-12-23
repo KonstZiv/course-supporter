@@ -86,7 +86,7 @@ def render(report: DeletionReport) -> str:
         if report.held_submissions:
             lines.append(
                 f"{report.held_submissions} held submission(s) to be cancelled "
-                "(status failed), their reserves released, nothing charged"
+                "(status rejected), their reserves released, nothing charged"
             )
         lines.append(
             f"in progress: {report.unfinished_submissions} unfinished "
@@ -213,7 +213,9 @@ async def run(args: argparse.Namespace, progress: RunProgress) -> tuple[str, int
         missing = ", ".join(str(i) for i in done.missing_submission_ids)
         out += (
             "\nNOT TOUCHED, the submission's own file is not in the storage and an "
-            f"old object may be the only copy of the work: {missing}"
+            f"old object may be the only copy of the work: {missing}\n"
+            "Compare the submission's folder with its file_url, put the work back "
+            "under that key and run finish-storage again"
         )
     if done.failed_submission_ids or done.missing_submission_ids:
         return out, EXIT_AFTER_COMMIT_FAILED

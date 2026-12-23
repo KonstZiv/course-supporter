@@ -5,7 +5,8 @@
 роботи й рецензії знеособлює та зберігає. Запит приходить на пошту підтримки;
 адміністратор запускає команду в контейнері застосунку.
 
-Код: `service.py` поруч; команда — `scripts/student_admin.py`.
+Код: `service.py` поруч (утримані подачі й оформлення оплати — `holds.py`, залишки в
+сховищі — `leftovers.py`); команда — `scripts/student_admin.py`.
 
 ## Як запускати
 
@@ -26,7 +27,11 @@ docker exec -it course-supporter-app python -m scripts.student_admin delete \
 - скільки рядків і яких полів зміниться в кожному місці; для старої назви файла — скільки
   входжень буде замінено в кожному полі (лише кількості, без самих назв; поле без
   входжень не друкується);
-- скільки незавершених подач і активних резервів (з ними справжній запуск відмовить);
+- скільки утриманих подач буде скасовано (рядок є, лише коли вони є) і скільки
+  незавершених подач та активних резервів, з якими справжній запуск відмовить;
+- оформлення оплати, на які покупка не прийшла (`billing_checkouts.batch_id IS NULL`):
+  кількість і час кожного; якщо є молодше 24 годин — справжній запуск відмовить;
+- скільки незавершених заявок запису лишиться, бо їхню пошту студент не підтвердив;
 - по кожній чинній партії юнітів студента — невикористані юніти, сплачену суму, валюту
   й суму повернення: сума партії × невикористані ÷ юніти партії, ціле в мінорних
   одиницях, округлення вниз; подарункові (кредит адміністратора) і тестові партії —
@@ -41,6 +46,7 @@ docker exec -it course-supporter-app python -m scripts.student_admin delete \
 ```
 student 01a2…  tenant 01a2…  dry run: nothing written
 would change:
+  homework_submissions               0 row(s)  [status, error_message (cancelled)]
   student_credential_tokens          2 row(s)  [deleted]
   student_credentials                1 row(s)  [login, password_hash, is_active, recovery_email, recovery_email_confirmed_at]
   portal_signups                     2 row(s)  [deleted]
@@ -48,20 +54,21 @@ would change:
   homework_submissions               1 row(s)  [student_note, webhook_url]
   remark_comments                    1 row(s)  [body (the student's replies)]
   student_feedback                   1 row(s)  [text]
+  external_service_calls             1 row(s)  [input_text, output_text]
   homework_submissions               0 row(s)  [review_result, review_markdown (the student's replies)]
   homework_submissions               2 row(s)  [original_filename]
   homework_submissions               2 row(s)  [file_url (file renamed)]
   homework_submissions               1 occurrence(s)  [review_result: old file name replaced]
   homework_submissions               1 occurrence(s)  [review_markdown: old file name replaced]
   submission_criterion_verdicts      1 occurrence(s)  [quote_file: old file name replaced]
-  external_service_calls             1 occurrence(s)  [input_text: old file name replaced]
-  external_service_calls             1 occurrence(s)  [output_text: old file name replaced]
   students                           1 row(s)  [external_id, display_name, metadata, mentor_preferences, deleted_at]
   billing_accounts                   1 row(s)  [closed and anonymized]
   billing_payment_rules              1 row(s)  [student rules ended]
   storage                            2 row(s)  [objects renamed]
   redis                              2 row(s)  [rate-limit counters deleted]
 in progress: 0 unfinished submission(s), 0 active reserve(s)
+checkouts without a payment: 0
+signup requests under an unconfirmed address, left as they are: 0
 units (refund = amount paid x unused / batch units, rounded down; through the payment provider, by support):
   batch 01a2…  purchase unused 60/100  paid 500 EUR  refund 300 EUR (minor units)
   batch 01a2…  purchase unused 300/300  paid 2000 EUR  refund 2000 EUR (minor units)
@@ -71,11 +78,18 @@ units (refund = amount paid x unused / batch units, rounded down; through the pa
 same confirmed e-mail in other tenants: none
 ```
 
-Коди виходу: 0 — готово; 1 — відмова (текст каже чому; нічого не записано) або помилка
-бази (друкується лише тип, напр. `failed: database error IntegrityError`: текст помилки й
-параметри запиту можуть містити особисті дані; стан видно з `--dry-run`); 2 — помилка в
-аргументах; 3 — видалення закомічене, але крок після коміту (сховище чи Redis) не
-вдався й після повторів (див. рядок ERROR; для сховища — `finish-storage`).
+Коди виходу:
+
+| Код | Що сталося | Що робити |
+|---|---|---|
+| 0 | готово | — |
+| 1 | відмова: текст каже чому; **нічого не записано** | усунути причину |
+| 2 | помилка в аргументах | виправити команду |
+| 3 | **видалення закомічене**, але крок після коміту (сховище, Redis) не вдався й після повторів або стався несподіваний збій; для `finish-storage` — прибрано не все | рядок ERROR; `finish-storage` |
+| 4 | несподіваний збій (база, сховище, помилка в коді); чи закомічене видалення, не відомо | `--dry-run`: «already deleted» — закомічене, далі `finish-storage`; інакше — запустити ще раз |
+
+Для кодів 3 і 4 друкується лише тип помилки (`failed: IntegrityError; …`): її текст і
+параметри запиту можуть містити особисті дані.
 
 ## Відмови
 
@@ -83,15 +97,25 @@ same confirmed e-mail in other tenants: none
 
 - `student <id> not found`;
 - `student <id> belongs to another tenant, not <tenant>`;
-- `student <id> already deleted at <час> UTC` — і повторний запуск так само;
+- `student <id> already deleted at <час> UTC` — і повторний запуск так само; якщо в теках
+  подач лишилися старі об'єкти (процес упав одразу після коміту) чи сховище не відповіло —
+  текст додає `run finish-storage`;
 - `the reason holds '@'` (і порожня підстава);
 - `has N unfinished submission(s) and M active reserve(s)` — незавершена подача — будь-який
-  статус, крім `completed / delivered / rejected / mismatch / failed`; утримки
-  (`awaiting_funds`, `awaiting_criteria`) теж: їх відновлює поповнення чи продовження, а
-  відновлена перевірка потребує живого платника;
+  статус, крім `completed / delivered / rejected / mismatch / failed` і крім утриманих
+  (нижче); активний резерв — будь-який, крім резерву утриманої подачі;
+- `a payment may be on its way; wait until it completes or expires` — є оформлення оплати
+  без покупки, молодше 24 годин: гроші прийшли б на вже закритий рахунок;
 - копія файлу не вдалася або відрізняється від оригіналу (див. нижче).
 
 ## Що робить справжній запуск
+
+**Утримані подачі** (рішення оператора 23.12, варіант А) — `awaiting_funds`,
+`awaiting_criteria` і «заморожені» в `received`, без завдання в роботі — команда сама
+переводить у `failed` з причиною `cancelled_account_deleted` в `error_message`. Резерв
+юнітів звільняється так само, як у подачі, що не вдалася (`billing.charging.fail`), нічого
+не списується; вебхук про скасування не надсилається. Подача із завданням у роботі
+(`jobs.status` — `queued` чи `active`) — відмова.
 
 Одна транзакція бази:
 
@@ -99,7 +123,9 @@ same confirmed e-mail in other tenants: none
    підходить жоден пароль), обидві пошти → NULL, облікові дані вимкнено (`is_active`),
    токени відновлення й підтвердження видалено. Заявки запису на відкритий курс видалено:
    ту, з якої студент з'явився (з логіном, поштою, ім'ям і хешем пароля), і незавершені в
-   цьому орендарі з його поштою. Сеанс порталу — токен без стану, який на кожному запиті
+   цьому орендарі з поштою, яку студент **підтвердив** (рішення оператора 23.12, варіант
+   А). Заявка з адресою, яку студент лише вписав, може бути чужою: вона лишається й
+   зникає за своїм строком (`portal_signups_cleanup`). Сеанс порталу — токен без стану, який на кожному запиті
    звіряється з обліковими даними й `students.deleted_at`, тож старий сеанс одразу
    отримує 401.
 2. **Рядок студента стає маркером:** `external_id` → `deleted-<id>` (повторна подача з тим
@@ -116,16 +142,22 @@ same confirmed e-mail in other tenants: none
    (`remark_comments`), і в пізніших рецензіях, що їх повторюють дослівно
    (`review_result.replies[].said` і той самий текст у `review_markdown`,
    `reply_texts.py`); вільний текст відгуку → NULL (сама оцінка «допомогло / ні»
-   лишається для статистики).
+   лишається для статистики). Записані вхід і вихід викликів моделі для подач студента
+   (`external_service_calls.input_text`, `output_text`) можуть дослівно містити коментар і
+   репліки, тож обидва стають тим самим маркером цілком; вартість, хеші й лічильники
+   рядка лишаються.
 5. **Ім'я файлу роботи** (рішення власника 25.11, варіант A): `original_filename` стає
    `submission.<розширення>`. Розширення береться з оригінального імені, якщо двері
    завантаження його приймають (`.tar.gz` — цілим); інакше — просто `submission`.
-   Ключ у сховищі буває двох видів:
+   Ключ у сховищі буває трьох видів:
    - **згенерований** (з #777) — `homework/<орендар>/<подача>/upload.<розширення>`: імені в
      ньому немає, тож об'єкт і `file_url` лишаються як були;
    - **старий** — `homework/<орендар>/<подача>/<ім'я файлу студента>`: об'єкт копіюється на
      `homework/<орендар>/<подача>/submission.<розширення>` — вміст байт у байт той самий,
-     копія звіряється з оригіналом за SHA-256 до коміту, `file_url` переписується слідом.
+     копія звіряється з оригіналом за SHA-256 до коміту, `file_url` переписується слідом;
+   - **старий, що є і ключем знімка** — архів проєкту з назвою `snapshot.zip`: знімок
+     записано на той самий ключ (`file_url` = `snapshot_key`). Назва нікого не називає,
+     тож об'єкт лишається на місці.
 6. **Стара назва файла — всюди, де вона лишилась** (рішення власника 26.11, `file_names.py`):
    у тій самій транзакції точне входження старої назви (повної, з розширенням) замінюється
    на `submission.<розширення>` у всіх текстових і JSON-полях рядків студента:
@@ -136,8 +168,8 @@ same confirmed e-mail in other tenants: none
      відповіді Ментора на репліки (якщо з новою назвою відповідь довша за межу бази
      `COMMENT_MAX_CHARS`, її кінець обрізається);
    - завдання подач (`jobs`: `input_params`, `result_data`, `stage_progress`,
-     `error_message`) і їхні рядки реєстру (`external_service_calls`: `input_text`,
-     `output_text`, `error_message`); оцінки вартості подач (`action_cost_estimates`).
+     `error_message`) і помилки в їхніх рядках реєстру
+     (`external_service_calls.error_message`); оцінки вартості подач (`action_cost_estimates`).
 
    Структуроване значення (`quote_file`, місце `назва:рядки`) і вільний текст — одним
    правилом: назва ціла й окремо (не частина довшого слова: `a.py` у `data.py` не
@@ -156,7 +188,7 @@ same confirmed e-mail in other tenants: none
    `answers.json`), не замінюються ніде. М'яко видалене завдання, що містить назву, —
    відмова (тригер м'якого видалення не дасть його переписати).
 
-   Цілісність: жоден код не звіряє хеш `review_result`, `review_markdown` чи `output_text`.
+   Цілісність: жоден код не звіряє хеш `review_result` чи `review_markdown`.
    `input_hash` реєстру лишається як був (хеш, назви не містить); інструменти вимірювання
    `scripts/record_explanation_input.py` / `record_evaluation_input.py` для подач видаленого
    студента покажуть `matched=false` — перебудований вхід уже з новою назвою.
@@ -168,6 +200,12 @@ same confirmed e-mail in other tenants: none
 
 Якщо копія файлу не вдалася чи відрізняється — транзакція не комітиться, уже зроблені
 копії (з нейтральними іменами) прибираються, код виходу 1.
+
+**Прибирання копій ніколи не нищить роботу.** З'єднання може обірватися під час COMMIT, який
+база вже виконала: тоді `file_url` вказує саме на копії. Тому перед прибиранням команда
+під блокуванням рядка студента перечитує, чи він видалений. Видалений — копії лишаються, і
+запуск іде далі до кроків після коміту; ні — копії прибираються; база не відповідає —
+лишаються обидва примірники й код 4.
 
 Після коміту, з повтором:
 
@@ -181,7 +219,10 @@ same confirmed e-mail in other tenants: none
       --tenant <id або назва> --student <id> --actor <хто>
   ```
 
-  Вона видаляє в теці кожної подачі все, крім її файлу й знімка проєкту.
+  Вона видаляє в теці кожної подачі все, крім її файлу й знімка проєкту. Якщо самого файлу
+  подачі (`file_url`) у сховищі немає, у її теці не видаляється нічого — старий об'єкт може
+  бути єдиним примірником роботи: рядок `NOT TOUCHED` з id подачі, ERROR
+  `student_deletion_file_missing`, код 3.
 - лічильники обмеження частоти в Redis, прив'язані до студента
   (`rl:login_by_email_email:<sha256 пошти>`, `rl:join_course_student:<sha256 id>`),
   видаляються. Невдача — ERROR `student_deletion_redis_failed` і код 3; лічильники й так
@@ -220,15 +261,18 @@ same confirmed e-mail in other tenants: none
 | `student_credentials`: login, password_hash, recovery_email (+ confirmed_at), is_active | вхід і особа | `deleted-<id>`, непридатний хеш, NULL, false |
 | `student_credential_tokens` | вхід і особа | видалити |
 | сеанси порталу (токен без стану) | вхід і особа | недійсні з комітом |
-| `portal_signups` (підтверджена студента; незавершені з його поштою в орендарі) | вхід і особа | видалити |
+| `portal_signups` (підтверджена студента; незавершені в орендарі з поштою, яку він підтвердив) | вхід і особа | видалити |
+| `portal_signups` незавершені з поштою, яку студент не підтвердив | може бути чужа | не чіпає; кількість у `--dry-run` |
+| утримані подачі: `homework_submissions.status`, `error_message`; їхні резерви (`billing_reservations`) | облік | `failed`, `cancelled_account_deleted`; звільнити |
 | `student_enrollments` | доступ | видалити |
 | `homework_submissions.student_note`, `webhook_url`; `remark_comments.body` (лише студента), `student_feedback.text` | особисте поза роботою | NULL / маркер |
 | репліки студента в пізніших рецензіях: `review_result.replies[].said`, той самий текст у `review_markdown` | особисте поза роботою | маркер |
+| `external_service_calls.input_text`, `output_text` викликів для подач студента | особисте поза роботою (коментар, репліки дослівно) | маркер |
 | `homework_submissions.original_filename` | особисте поза роботою (ім'я файлу) | нейтральне `submission.<розширення>` |
 | `homework_submissions.file_url`, ключ об'єкта — старий, з іменем файлу | особисте поза роботою (ім'я файлу) | `…/submission.<розширення>`, об'єкт скопійовано байт у байт |
 | `homework_submissions.file_url`, ключ об'єкта — згенерований `…/upload.<розширення>` (з #777), `…/answers.json` | назва платформи | без змін |
-| стара назва файла в: `review_result`, `review_markdown`, `sanity_result`, `safety_result`, `attempt_receipt`, `error_message`; вердиктах (`quote_file`, `quote`, `missing`); поясненнях; кандидатах посилань; відповідях Ментора; `jobs`; `external_service_calls` (`input_text`, `output_text`, `error_message`); `action_cost_estimates` | особисте поза роботою (ім'я файлу) | точна заміна назви на `submission.<розширення>` |
-| решта тексту рецензій, вердиктів, пояснень, виходів стадій; шляхи всередині архіву (`snapshot_manifest`); вміст файлів у сховищі | вміст роботи | без змін |
+| стара назва файла в: `review_result`, `review_markdown`, `sanity_result`, `safety_result`, `attempt_receipt`, `error_message`; вердиктах (`quote_file`, `quote`, `missing`); поясненнях; кандидатах посилань; відповідях Ментора; `jobs`; `external_service_calls.error_message`; `action_cost_estimates` | особисте поза роботою (ім'я файлу) | точна заміна назви на `submission.<розширення>` |
+| решта тексту рецензій, вердиктів, пояснень; шляхи всередині архіву (`snapshot_manifest`); вміст файлів у сховищі | вміст роботи | без змін |
 | згоди, аудит білінгу, партії, оформлення, події посередника, повернення | юридичний доказ | без змін |
 | Redis `rl:…` за поштою й id студента | вхід і особа (псевдонім) | видалити після коміту |
 | журнали контейнерів; лічильник входу в пам'яті API | поза базою | не чіпає (див. вище) |

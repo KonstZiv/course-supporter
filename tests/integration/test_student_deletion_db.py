@@ -16,18 +16,21 @@ Requires ``docker compose up -d``; run with ``--run-db --run-redis``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import psycopg
 import pytest
 from arq.connections import ArqRedis
 from scripts import student_admin
 from sqlalchemy import delete, func, select, text, update
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from course_supporter.auth.rate_limits import KEY_PREFIX, RedisRateLimiter, counter_key
@@ -38,6 +41,7 @@ from course_supporter.billing import ledger, testmark
 from course_supporter.billing.kinds import (
     ActionKind,
     MarkOrigin,
+    MovementKind,
     PayerSource,
     ReservationState,
     RuleScope,
@@ -50,7 +54,10 @@ from course_supporter.remark_kinds import COMMENT_MAX_CHARS
 from course_supporter.storage.orm import (
     AuthoredDocument,
     BillingAccount,
+    BillingCheckout,
+    BillingMovement,
     BillingPaymentRule,
+    BillingReservation,
     ExternalServiceCall,
     HomeworkSubmission,
     Job,
@@ -68,6 +75,7 @@ from course_supporter.student_deletion import (
     DELETED_TEXT,
     DeletionRefusedError,
     DeletionReport,
+    StorageCleanup,
     delete_student,
     finish_storage,
     service,
@@ -674,9 +682,8 @@ async def test_a_dry_run_writes_nothing_and_shows_refunds(
         ("homework_submissions", "review_result"): 1,
         ("homework_submissions", "review_markdown"): 1,
         ("submission_criterion_verdicts", "quote_file"): 1,
-        ("external_service_calls", "input_text"): 1,
-        ("external_service_calls", "output_text"): 1,
     }
+    assert report.rows("external_service_calls") == 1
     assert report.rows("redis") == 2
     assert report.rows("billing_accounts") == 1
     assert report.rows("billing_payment_rules") == 1
@@ -909,11 +916,8 @@ async def test_d_the_work_stays_and_the_personal_texts_go(
     )
     async with session_factory() as session:
         call = await session.get(ExternalServiceCall, seeded.call_id)
-    assert call is not None and call.output_text is not None
-    assert json.loads(call.output_text)["items"][0]["quote_file"] == "submission.py"
-    assert call.input_text == (
-        f"=== submission.py ===\n{seeded.contents[seeded.file_sub].decode()}"
-    )
+    assert call is not None
+    assert (call.input_text, call.output_text) == (DELETED_TEXT, DELETED_TEXT)
     assert (file_sub.score, file_sub.status, project.status) == (
         90,
         "completed",
@@ -1109,7 +1113,7 @@ async def test_h_an_unfinished_submission_refuses_the_run(
         await session.execute(
             update(HomeworkSubmission)
             .where(HomeworkSubmission.id == seeded.project_sub)
-            .values(status="awaiting_funds")
+            .values(status="reviewing")
         )
         await session.commit()
     dry = await _run(session_factory, s3_client, arq_redis, seeded, dry_run=True)
@@ -1429,3 +1433,470 @@ async def test_i_a_generated_key_stays_and_the_name_still_goes(bench: Bench) -> 
     assert report.rows("storage") == 1  # the project's old key alone
     assert await bench.s3.get_object(key) == bench.seeded.contents[file_sub]
     assert await bench.hits() == {}
+
+
+# ── No step loses a work, and the run can always end (part 2) ─────────────
+
+
+def _drop_the_commit(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch, *, lands: bool
+) -> None:
+    """The connection drops during the next COMMIT, which the database has
+    (``lands``) or has not carried out."""
+    dialect = bench.factory.kw["bind"].sync_engine.dialect
+    commit = dialect.do_commit
+
+    def _drop(connection: Any) -> None:
+        monkeypatch.setattr(dialect, "do_commit", commit)
+        (commit if lands else dialect.do_rollback)(connection)
+        raise psycopg.OperationalError("server closed the connection")
+
+    monkeypatch.setattr(dialect, "do_commit", _drop)
+
+
+async def _names(bench: Bench) -> list[str]:
+    """The stored objects of the student's submissions, by bare name."""
+    prefix = f"homework/{bench.seeded.world.tenant_a}/"
+    stored = await bench.s3.list_objects(prefix)
+    return sorted(o["key"].rsplit("/", 1)[1] for o in stored)
+
+
+async def _works_are_whole(bench: Bench) -> None:
+    """Every submission's ``file_url`` names an object with the work's bytes."""
+    for submission_id, data in bench.seeded.contents.items():
+        key = bench.s3.extract_key((await bench.submission(submission_id)).file_url)
+        assert key is not None
+        assert await bench.s3.get_object(key) == data
+
+
+async def _finish(bench: Bench) -> StorageCleanup:
+    return await finish_storage(
+        bench.factory,
+        bench.s3,
+        tenant=str(bench.seeded.world.tenant_a),
+        student_id=bench.seeded.student_id,
+        actor=ACTOR,
+    )
+
+
+async def _deleted(bench: Bench) -> bool:
+    async with bench.factory() as session:
+        student = await session.get(Student, bench.seeded.student_id)
+    assert student is not None
+    return student.deleted_at is not None
+
+
+async def test_j_a_commit_that_landed_keeps_the_new_copies(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _drop_the_commit(bench, monkeypatch, lands=True)
+    report: DeletionReport | None = None
+    with contextlib.suppress(DBAPIError):
+        report = await bench.run()
+
+    assert await _deleted(bench)
+    await _works_are_whole(bench)
+    # The deletion is done, so the run goes on to its after-commit steps.
+    assert report is not None and report.failed_steps == []
+    assert await _storage_hits(bench.s3, bench.seeded) == []
+
+
+async def test_j_a_commit_that_did_not_land_undoes_the_copies(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = await _names(bench)
+    _drop_the_commit(bench, monkeypatch, lands=False)
+    with pytest.raises(DBAPIError):
+        await bench.run()
+
+    assert not await _deleted(bench)
+    assert await _names(bench) == before
+    await _works_are_whole(bench)
+
+
+async def test_j_an_unknown_commit_keeps_both_copies(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The database is gone after the COMMIT: nobody can say which key
+    ``file_url`` names, so neither object is deleted."""
+    before = await _names(bench)
+    _drop_the_commit(bench, monkeypatch, lands=True)
+    calls = 0
+
+    def _factory() -> Any:
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            raise OSError("no route to the database")
+        return bench.factory()
+
+    seeded = bench.seeded
+    with pytest.raises(Exception, match="not known") as caught:
+        await delete_student(
+            _factory,  # type: ignore[arg-type]
+            bench.s3,
+            bench.redis,
+            tenant=str(seeded.world.tenant_a),
+            student_id=seeded.student_id,
+            actor=ACTOR,
+            reason=REASON,
+            dry_run=False,
+        )
+
+    assert not isinstance(caught.value, DeletionRefusedError)
+    assert await _names(bench) == sorted(
+        [*before, "submission.py", "submission.tar.gz"]
+    )
+    await _works_are_whole(bench)
+    assert (await _finish(bench)).removed == 2
+    await _works_are_whole(bench)
+
+
+async def test_j_a_failed_run_leaves_the_copies_of_the_run_that_followed(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first run fails after its copies; a second one deletes the student
+    before the first gets to its undo. The copies have the same keys."""
+    copy_files = service._copy_files
+
+    async def _fail_after_the_copies(*args: Any) -> None:
+        monkeypatch.setattr(service, "_copy_files", copy_files)
+        await copy_files(*args)
+        raise DeletionRefusedError("the first run fails")
+
+    monkeypatch.setattr(service, "_copy_files", _fail_after_the_copies)
+    delete_object = bench.s3.delete_object
+    second_ran = False
+
+    async def _second_run() -> None:
+        nonlocal second_ran
+        if not second_ran:
+            second_ran = True
+            await bench.run()
+
+    async def _delete(key: str, **kwargs: Any) -> None:
+        await _second_run()  # without a lock, the undo starts here
+        await delete_object(key, **kwargs)
+
+    calls = 0
+
+    @contextlib.asynccontextmanager
+    async def _late() -> AsyncIterator[AsyncSession]:
+        await _second_run()
+        async with bench.factory() as session:
+            yield session
+
+    def _factory() -> Any:
+        nonlocal calls
+        calls += 1
+        return bench.factory() if calls == 1 else _late()
+
+    monkeypatch.setattr(bench.s3, "delete_object", _delete)
+    with pytest.raises(DeletionRefusedError, match="the first run fails"):
+        await delete_student(
+            _factory,  # type: ignore[arg-type]
+            bench.s3,
+            bench.redis,
+            tenant=str(bench.seeded.world.tenant_a),
+            student_id=bench.seeded.student_id,
+            actor=ACTOR,
+            reason=REASON,
+            dry_run=False,
+        )
+
+    assert await _deleted(bench)
+    await _works_are_whole(bench)
+
+
+async def test_j_finish_storage_keeps_the_original_of_a_missing_file(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    async def _refuse(*_: object, **__: object) -> None:
+        raise OSError("storage down")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(bench.s3, "delete_object", _refuse)
+        await bench.run()
+    seeded = bench.seeded
+    stored = await bench.submission(seeded.file_sub)
+    kept = bench.s3.extract_key(stored.file_url)
+    assert kept is not None
+    await bench.s3.delete_object(kept)
+
+    argv = ["finish-storage", "--tenant", str(seeded.world.tenant_a)]
+    argv += ["--student", str(seeded.student_id), "--actor", ACTOR]
+    assert await _main(argv) == 3
+
+    original = await bench.s3.get_object(seeded.old_keys[seeded.file_sub])
+    assert original == seeded.contents[seeded.file_sub]
+    out = capsys.readouterr().out
+    assert "removed 1 old object(s)" in out  # the project's alone
+    assert str(seeded.file_sub) in out and seeded.surname not in out
+
+
+async def test_j_an_archive_named_snapshot_zip_keeps_the_snapshot(
+    bench: Bench,
+) -> None:
+    """Before #777 such an upload had the very key of its own snapshot."""
+    seeded = bench.seeded
+    await bench.s3.delete_object(seeded.old_keys[seeded.project_sub])
+    await bench.submission(
+        seeded.project_sub,
+        original_filename="snapshot.zip",
+        file_url=bench.s3.get_object_url(seeded.snapshot_key),
+    )
+
+    await bench.run()
+    await _finish(bench)
+
+    assert await bench.s3.get_object(seeded.snapshot_key) == b"snapshot"
+    stored = await bench.submission(seeded.project_sub)
+    assert stored.snapshot_key == seeded.snapshot_key
+    key = bench.s3.extract_key(stored.file_url)
+    assert key is not None and await bench.s3.get_object(key) == b"snapshot"
+    assert stored.original_filename == "submission.zip"
+
+
+async def test_j_a_second_run_points_at_the_files_left_behind(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The process dies right after the commit: the old files are in place."""
+
+    async def _die(*_: object) -> None:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "_delete_old_objects", _die)
+        with pytest.raises(KeyboardInterrupt):
+            await bench.run()
+    assert len(await _storage_hits(bench.s3, bench.seeded)) == 2
+
+    for dry_run in (True, False):
+        with pytest.raises(DeletionRefusedError, match="already deleted") as refused:
+            await bench.run(dry_run=dry_run)
+        said = str(refused.value)
+        assert "2 old object(s)" in said and "finish-storage" in said
+
+    assert (await _finish(bench)).removed == 2
+    with pytest.raises(DeletionRefusedError, match="already deleted") as refused:
+        await bench.run()
+    assert "finish-storage" not in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    ("step", "code", "deleted"),
+    [("_gather", 4, False), ("_report_places", 3, True)],
+)
+async def test_j_an_unexpected_error_has_a_code_of_its_own(
+    bench: Bench,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    step: str,
+    code: int,
+    deleted: bool,
+) -> None:
+    """Before the commit — 4; after it — 3. Only the error's type is printed."""
+    seeded = bench.seeded
+
+    def _break(*_: object, **__: object) -> None:
+        raise KeyError(seeded.surname)
+
+    monkeypatch.setattr(service, step, _break)
+    a, sid = str(seeded.world.tenant_a), str(seeded.student_id)
+    argv = _cli("--tenant", a, "--student", sid, "--reason", REASON)
+
+    assert await _main(argv) == code
+    err = capsys.readouterr().err
+    assert "KeyError" in err and seeded.surname not in err
+    assert "Traceback" not in err
+    assert await _deleted(bench) is deleted
+
+
+@pytest.mark.parametrize("sign", ["#", "?", ";"])
+async def test_j_a_file_name_with_an_address_sign_can_be_deleted(
+    bench: Bench, sign: str
+) -> None:
+    seeded = bench.seeded
+    old = seeded.old_keys[seeded.file_sub]
+    name = f"{seeded.surname} dz{sign}3.py"
+    key = f"{old.rsplit('/', 1)[0]}/{name}"
+    await _upload(bench.s3, key, seeded.contents[seeded.file_sub])
+    await bench.s3.delete_object(old)
+    url = bench.s3.get_object_url(key)
+    await bench.submission(seeded.file_sub, original_filename=name, file_url=url)
+
+    await bench.run()
+
+    await _works_are_whole(bench)
+    assert await _storage_hits(bench.s3, seeded) == []
+
+
+async def _hold(bench: Bench, status: str) -> None:
+    """The project submission held in ``status``: no job in flight, and its
+    review's units still reserved on the student's account."""
+    seeded = bench.seeded
+    await bench.submission(seeded.project_sub, status=status)
+    async with bench.factory() as session:
+        await ledger.reserve(
+            session,
+            action_kind=ActionKind.REVIEW,
+            action_key=str(seeded.project_sub),
+            account_id=seeded.account_id,
+            units=10,
+        )
+        await session.commit()
+
+
+@pytest.mark.parametrize("status", ["awaiting_funds", "awaiting_criteria", "received"])
+async def test_j_a_held_submission_is_cancelled(bench: Bench, status: str) -> None:
+    seeded = bench.seeded
+    await _hold(bench, status)
+    async with bench.factory() as session:
+        spent = select(BillingMovement.id).where(
+            BillingMovement.kind == MovementKind.DEBIT.value,
+            BillingMovement.account_id == seeded.account_id,
+        )
+        debits = set((await session.execute(spent)).scalars())
+
+    dry = await bench.run(dry_run=True)
+    held = await bench.submission(seeded.project_sub)
+    assert (held.status, held.error_message) == (status, None)
+
+    await bench.run()
+
+    assert (dry.held_submissions, dry.unfinished_submissions) == (1, 0)
+    assert dry.active_reserves == 0
+    assert "1 held submission(s) to be cancelled" in student_admin.render(dry)
+    held = await bench.submission(seeded.project_sub)
+    assert (held.status, held.error_message) == (
+        "failed",
+        "cancelled_account_deleted",
+    )
+    async with bench.factory() as session:
+        reservation = (
+            await session.execute(
+                select(BillingReservation).where(
+                    BillingReservation.action_key == str(seeded.project_sub)
+                )
+            )
+        ).scalar_one()
+        assert reservation.state == ReservationState.RELEASED.value
+        assert set((await session.execute(spent)).scalars()) == debits
+    assert await _deleted(bench)
+    await _works_are_whole(bench)
+
+
+async def test_j_a_held_submission_with_a_job_refuses_the_run(bench: Bench) -> None:
+    """The author's list came, or the money did: a job already goes on."""
+    seeded = bench.seeded
+    await bench.submission(seeded.file_sub, status="awaiting_criteria")
+    await bench.change(Job, Job.id == seeded.job_id, status="queued")
+    before = await _untouched(bench.factory, bench.s3, seeded)
+
+    dry = await bench.run(dry_run=True)
+    assert (dry.unfinished_submissions, dry.held_submissions) == (1, 0)
+    with pytest.raises(DeletionRefusedError, match="1 unfinished submission"):
+        await bench.run()
+
+    assert await _untouched(bench.factory, bench.s3, seeded) == before
+    held = await bench.submission(seeded.file_sub)
+    assert held.status == "awaiting_criteria"
+
+
+async def _open_checkout(bench: Bench, age: timedelta) -> datetime:
+    opened = datetime.now(UTC) - age
+    async with bench.factory() as session:
+        session.add(
+            BillingCheckout(
+                id=uuid.uuid4(),
+                account_id=bench.seeded.account_id,
+                package_id="start",
+                provider="creem",
+                provider_checkout_id=f"ch_{uuid.uuid4().hex}",
+                created_at=opened,
+            )
+        )
+        await session.commit()
+    return opened
+
+
+async def test_j_a_fresh_checkout_refuses_the_run(bench: Bench) -> None:
+    await _open_checkout(bench, timedelta(hours=23, minutes=50))
+    before = await _untouched(bench.factory, bench.s3, bench.seeded)
+
+    with pytest.raises(DeletionRefusedError, match="a payment may be on its way"):
+        await bench.run()
+
+    assert await _untouched(bench.factory, bench.s3, bench.seeded) == before
+    out = student_admin.render(await bench.run(dry_run=True))
+    assert "checkouts without a payment: 1" in out
+    assert "the real run refuses: a payment may be on its way" in out
+
+
+async def test_j_an_old_checkout_is_only_shown(bench: Bench) -> None:
+    opened = await _open_checkout(bench, timedelta(hours=24, minutes=10))
+
+    out = student_admin.render(await bench.run(dry_run=True))
+    assert f"checkouts without a payment: 1 ({opened:%Y-%m-%d %H:%M} UTC)" in out
+    assert "a payment may be on its way" not in out
+    await bench.run()
+    assert await _deleted(bench)
+
+
+async def test_j_a_signup_of_an_unconfirmed_address_stays(bench: Bench) -> None:
+    """The student typed someone else's address and never confirmed it; the
+    pending request under that address is another person's."""
+    seeded = bench.seeded
+    async with bench.factory() as session:
+        stranger = await session.get(PortalSignup, seeded.stranger_signup)
+    assert stranger is not None
+    await bench.change(
+        StudentCredential,
+        StudentCredential.student_id == seeded.student_id,
+        recovery_email=stranger.email,
+        recovery_email_confirmed_at=None,
+    )
+
+    dry = await bench.run(dry_run=True)
+    await bench.run()
+
+    async with bench.factory() as session:
+        assert await session.get(PortalSignup, seeded.stranger_signup) is not None
+    # The student's own requests, under the address they confirmed, are gone.
+    assert await bench.hits() == {}
+    assert dry.rows("portal_signups") == 2
+    out = student_admin.render(dry)
+    assert "signup requests under an unconfirmed address, left as they are: 1" in out
+
+
+async def test_j_the_recorded_calls_lose_the_students_words(bench: Bench) -> None:
+    """The full-input record repeats the comment and the replies word for word."""
+    seeded = bench.seeded
+    said = "please look at the loop once more"
+    calls = ExternalServiceCall.id == seeded.call_id
+    await bench.change(ExternalServiceCall, calls, input_text=said, output_text=said)
+    async with bench.factory() as session:
+        job = Job(tenant_id=seeded.world.tenant_a, job_type="s3_cleanup")
+        session.add(job)
+        await session.flush()
+        other = ExternalServiceCall(job_id=job.id, input_text=said)
+        empty = ExternalServiceCall(job_id=seeded.job_id)
+        session.add_all([other, empty])
+        await session.commit()
+
+    dry = await bench.run(dry_run=True)
+    await bench.run()
+
+    async with bench.factory() as session:
+        own = await session.get(ExternalServiceCall, seeded.call_id)
+        kept = await session.get(ExternalServiceCall, other.id)
+        blank = await session.get(ExternalServiceCall, empty.id)
+        assert own is not None and kept is not None and blank is not None
+        assert (own.input_text, own.output_text) == (DELETED_TEXT, DELETED_TEXT)
+        assert (blank.input_text, blank.output_text) == (None, None)
+        assert kept.input_text == said  # a job of nobody's submission
+        await session.delete(kept)
+        await session.flush()
+        await session.execute(delete(Job).where(Job.id == job.id))
+        await session.commit()
+    assert dry.rows("external_service_calls") == 1

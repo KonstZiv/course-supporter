@@ -52,10 +52,8 @@
 # 2026-10-30 BIL-PRICES (catalog 2026-10-30.2), operator decision of
 #   2026-10-30: gemini-3.6-flash / gemini-3.8-flash pinned at Google's
 #   introductory price (0.0015/0.0075 -> 0.00075/0.00375 per 1k, cached
-#   0.000075), which ends 2026-12-31. The Gemini price revision is due by
-#   2026-12-27 (moved 2026-12-20 by coordinator decision; the revision itself
-#   is a separate change); a dated test turns red from that day while either
-#   model still carries the introductory price (TestGeminiIntroductoryPriceGuard).
+#   0.000075), which ends 2026-12-31; a dated test guards the revision
+#   (TestGeminiIntroductoryPriceGuard).
 # 2026-11-05 BIL-A (catalog 2026-11-05.1): claude-sonnet-5-5 added (prices
 #   read 2026-11-05 on platform.claude.com/docs/en/about-claude/pricing) as
 #   the new anthropic_default_model; Sonnet 4.5 retires 2026-11-30. No other
@@ -74,6 +72,14 @@
 # 2026-11-26 M-9 (catalog 2026-11-26.1): gemini-decision-1 added under the new
 #   provider gemini_decisions (Google's native decisions endpoint, task 12a, K3):
 #   $0.10 per 1M input tokens, output free. No other price changed.
+#
+# 2026-12-23 BIL-GEM (catalog 2026-12-23.1), operator decision of 2026-12-23,
+#   option A: gemini-3.6-flash / gemini-3.8-flash move to the price in force
+#   from 2027-01-01 (0.00075/0.00375 -> 0.0015/0.0075 per 1k, cached
+#   0.000075 -> 0.00015). The catalog holds one price per model, so calls made
+#   before 2027-01-01 are priced at the new one and marked "estimated".
+# 2026-12-23 BIL-GEM (catalog 2026-12-23.2): gemini-helium added (prices read
+#   2026-12-23); no ladder calls it. No other price changed.
 #
 # ── Capabilities (task 09a, 2026-10-01) ──
 # The former ``structured_output`` label is split in two wire facts:
@@ -98,8 +104,8 @@
 # a pricing rule or a tariff therefore means: give the catalog a new version,
 # and paste the fingerprint the loader's error message prints.
 catalog:
-  version: "2026-11-26.1"
-  pricing_sha256: "c6df30457e59dac155d991b5f0b7642a9da3b12ce48a7d1f8268aecfd8ec0ae0"
+  version: "2026-12-23.2"
+  pricing_sha256: "8e1529f87a581d9b297a9f6ca571b79fc164b956e77ce730b624a1ce089fdf72"
 
 # ── Time-of-day tariffs (BIL-C, decision 3) ──
 # A model names its tariff with ``tariff:``; its cost_per_1k_* are then the
@@ -280,49 +286,55 @@ providers:
         price_effective_from: null
         price_holds_to_input_tokens: 200000
       - id: gemini-3.6-flash
-        # INTRODUCTORY PRICE (operator decision 2026-10-30). The pricing page,
-        # re-read 2026-10-30: "$0.75 through December 31, 2026." / "$1.50
-        # starting January 1, 2027." (output $3.75 / $7.50, context caching
-        # $0.075 / $0.15 per 1M). The catalog carries the introductory price,
-        # in force through 2026-12-31; register rows are priced exact at it
-        # until the next revision. From 2027-01-01 Google bills $1.50 / $7.50
-        # (cached $0.15), so the Gemini price revision is due by 2026-12-27
-        # (moved 2026-12-20 by coordinator decision; the revision itself is a
-        # separate change) — TestGeminiIntroductoryPriceGuard turns red from
-        # that day. Neither the
-        # pricing page nor the model page names the day the introductory price
-        # started, so price_effective_from stays empty.
+        # PRICE FROM 2027-01-01 (operator decision 2026-12-23, option A): the
+        # introductory price has ended. $1.50 / $7.50 per 1M, context caching
+        # $0.15. Source: https://ai.google.dev/gemini-api/docs/pricing
+        # (date of check 2026-12-23). Calls made before 2027-01-01 are priced
+        # at these numbers and marked "estimated".
         capabilities: [vision, json_mode, long_context]
         max_context: 1048576
         max_output_tokens: 65536
         unit_type: tokens
-        cost_per_1k_in: 0.00075
-        cost_per_1k_out: 0.00375
-        cost_per_1k_in_cached: 0.000075
-        price_effective_from: null
+        cost_per_1k_in: 0.0015
+        cost_per_1k_out: 0.0075
+        cost_per_1k_in_cached: 0.00015
+        price_effective_from: 2027-01-01
         price_holds_to_input_tokens: null
       - id: gemini-3.8-flash
         # Registered 2026-09-30 as the replacement for gemini-2.5-pro rungs
         # (unavailable to our key). Thinking model: reasoning is billed inside
         # max_output_tokens and the connector cannot limit it.
-        # INTRODUCTORY PRICE (operator decision 2026-10-30). The pricing page,
-        # re-read 2026-10-30: "$0.75 through December 31, 2026." / "$1.50
-        # starting January 1, 2027." (output $3.75 / $7.50, context caching
-        # $0.075 / $0.15 per 1M). The catalog carries the introductory price,
-        # in force through 2026-12-31; register rows are priced exact at it
-        # until the next revision. From 2027-01-01 Google bills $1.50 / $7.50
-        # (cached $0.15), so the Gemini price revision is due by 2026-12-27
-        # (moved 2026-12-20 by coordinator decision; the revision itself is a
-        # separate change) — TestGeminiIntroductoryPriceGuard turns red from
-        # that day. Neither the
-        # pricing page nor the model page names the day the introductory price
-        # started, so price_effective_from stays empty.
+        # PRICE FROM 2027-01-01 (operator decision 2026-12-23, option A): the
+        # introductory price has ended. $1.50 / $7.50 per 1M, context caching
+        # $0.15. Source: https://ai.google.dev/gemini-api/docs/pricing
+        # (date of check 2026-12-23). Calls made before 2027-01-01 are priced
+        # at these numbers and marked "estimated".
         capabilities: [vision, json_mode, schema_strict, long_context]
         max_context: 1048576
         max_output_tokens: 65536
         unit_type: tokens
-        cost_per_1k_in: 0.00075
-        cost_per_1k_out: 0.00375
+        cost_per_1k_in: 0.0015
+        cost_per_1k_out: 0.0075
+        cost_per_1k_in_cached: 0.00015
+        price_effective_from: 2027-01-01
+        price_holds_to_input_tokens: null
+      - id: gemini-helium
+        # Registered for a January trial; no ladder uses it yet. Source:
+        # https://ai.google.dev/gemini-api/docs/pricing (date of check
+        # 2026-12-23), Standard paid tier: $1.50 / $7.50 per 1M, context
+        # caching $0.075 (implicit only), one price for every prompt size. The
+        # page gives no date the price is in force from. Limits: the model
+        # page; 65536 is its default output cap per request (it allows more).
+        # schema_strict is not measured.
+        # Announced, not priced here: from 2027-01-12 cache writes on Gemini 4
+        # models cost 1.25x the base input rate ($1.875 per 1M); the catalog
+        # has no cache-write price.
+        capabilities: [vision, json_mode, long_context]
+        max_context: 1048576
+        max_output_tokens: 65536
+        unit_type: tokens
+        cost_per_1k_in: 0.0015
+        cost_per_1k_out: 0.0075
         cost_per_1k_in_cached: 0.000075
         price_effective_from: null
         price_holds_to_input_tokens: null

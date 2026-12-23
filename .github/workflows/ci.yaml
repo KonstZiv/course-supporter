@@ -185,6 +185,51 @@ jobs:
             exit 1
           fi
 
+  edge:
+    name: Edge nginx config
+    # Pinned like the other jobs.
+    runs-on: ubuntu-24.04
+    env:
+      EDGE: >-
+        docker compose -p cs-edge
+        --env-file deploy/edge/.env.edge.example
+        -f deploy/edge/docker-compose.edge.yaml
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Compose file
+        run: $EDGE config --quiet
+
+      - name: Shellcheck
+        run: shellcheck deploy/edge/renew-certs.sh
+
+      # Through the stack's own compose file, so the image version and the mount
+      # paths are the ones the server gets. Everything that exists only on the
+      # server gets an empty or self-signed stand-in.
+      - name: nginx -t
+        run: |
+          set -euo pipefail
+          docker network create shared-net
+          docker volume create ukrainiada-fest-menu_static
+          docker volume create ukrainiada-fest-menu_media
+
+          # The shell's value wins over the one in --env-file.
+          export NETDATA_HTPASSWD_FILE="$RUNNER_TEMP/netdata.htpasswd"
+          : > "$NETDATA_HTPASSWD_FILE"
+
+          certs="$RUNNER_TEMP/letsencrypt"
+          for domain in api.pythoncourse.me restoran-service.pythoncourse.me; do
+            mkdir -p "$certs/live/$domain"
+            openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+              -nodes -days 1 -subj "/CN=$domain" \
+              -keyout "$certs/live/$domain/privkey.pem" \
+              -out "$certs/live/$domain/fullchain.pem" 2>/dev/null
+          done
+          $EDGE run --rm -T -v "$certs:/src:ro" --entrypoint cp certbot \
+            -r /src/live /etc/letsencrypt/
+
+          $EDGE run --rm -T nginx nginx -t
+
   test:
     name: Tests
     needs: changes

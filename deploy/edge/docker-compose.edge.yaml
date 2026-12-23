@@ -43,6 +43,13 @@ services:
       - fest-media:/app/fest-media:ro
     networks:
       - shared-net
+    healthcheck:
+      # nginx itself answers here (301 to https), so an app that is down does
+      # not make the entry point look broken.
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
     logging:
       # This container is rarely recreated, and Docker's default log has no
       # size limit.

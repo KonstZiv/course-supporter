@@ -108,18 +108,23 @@ ssh course-supporter 'cd /opt/course-supporter && docker compose -p cs-edge --en
 
 ### Крок 4 (D). Перемикання
 
-Якщо новий стек не запуститься, команда сама поверне старий nginx.
+Після запуску команда до 40 секунд чекає, доки новий nginx віддасть `health` 200. Якщо не дочекається, показує його журнал і сама повертає старий.
 
 ```bash
 ssh course-supporter 'bash -s' <<'EOF'
 cd /opt/course-supporter
 edge() { docker compose -p cs-edge --env-file deploy/edge/.env.edge -f deploy/edge/docker-compose.edge.yaml "$@" < /dev/null; }
+health() { curl -sk -m 3 -o /dev/null -w '%{http_code}' --resolve api.pythoncourse.me:443:127.0.0.1 https://api.pythoncourse.me/health; }
 docker stop nginx
-if edge up -d; then sleep 3; edge ps; else edge down; docker start nginx; echo "ВІДКАТ: працює старий nginx"; fi
+edge up -d
+ok=
+for _ in $(seq 10); do sleep 1; if [ "$(health)" = 200 ]; then ok=1; break; fi; done
+if [ -n "$ok" ]; then edge ps; echo "ПЕРЕМКНЕНО: працює cs-edge"
+else edge logs --tail 20 nginx; edge down; docker start nginx; echo "ВІДКАТ: працює старий nginx"; fi
 EOF
 ```
 
-Чого чекати: `cs-edge-nginx-1` у стані `Up`, без `Restarting`.
+Чого чекати: `ПЕРЕМКНЕНО: працює cs-edge`. Якщо `ВІДКАТ` — сайти працюють через старий nginx; причина — у рядках журналу вище.
 
 ### Крок 5. Перевірки
 
@@ -168,7 +173,7 @@ EOF
 ssh course-supporter 'cd /opt/course-supporter && docker compose -p cs-edge --env-file deploy/edge/.env.edge -f deploy/edge/docker-compose.edge.yaml down; docker start nginx && sleep 2 && docker ps --filter name=^nginx$ --format "{{.Names}} {{.Status}}"; curl -sS -o /dev/null -w "health: %{http_code}\n" https://api.pythoncourse.me/health'
 ```
 
-Старий контейнер зупинено, але не видалено, тому він повертається за секунди. **Це працює, доки ніхто не виконав `docker system prune`:** він видаляє зупинені контейнери. На сервері його запускають старий cron (1-го числа о 03:00 UTC, крок 7) і кожне викладення `lms-simply`. Тому крок 7 робити того самого дня.
+Старий контейнер зупинено, але не видалено, тому він повертається за секунди. Політики перезапуску в нього немає, тож після перезавантаження сервера сам він не підніметься і портів у `cs-edge` не забере. **Це працює, доки ніхто не виконав `docker system prune`:** він видаляє зупинені контейнери. На сервері його запускають старий cron (1-го числа о 03:00 UTC, крок 7) і кожне викладення `lms-simply`. Тому крок 7 робити того самого дня.
 
 ### Крок 6. Щоденне подовження сертифікатів
 

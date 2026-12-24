@@ -11,6 +11,7 @@ Run with: ``uv run pytest tests/integration/test_arq_task_e2e.py --run-db -v``
 from __future__ import annotations
 
 import uuid
+from dataclasses import dataclass
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -25,7 +26,7 @@ from course_supporter.storage.authored_document_repository import (
 )
 from course_supporter.storage.course_node_repository import CourseNodeRepository
 from course_supporter.storage.job_repository import JobRepository
-from course_supporter.storage.orm import DocumentSegment, DocumentSummary
+from course_supporter.storage.orm import DocumentSegment, DocumentSummary, Job
 
 pytestmark = pytest.mark.requires_db
 
@@ -279,10 +280,11 @@ class TestArqIngestMaterialE2E:
         assert final_mat.language == expected_language
 
         # Regression test for the Pass 2a commit gap (vision-side
-        # ratified 2026-05-12): without the explicit ``session.commit()``
-        # after ``DocumentSummaryRepository.create(...)`` in
-        # ``arq_ingest_material``, the summary INSERT was rolled back
-        # when the task's ``async with session_factory()`` block exited.
+        # ratified 2026-05-12): without a commit after
+        # ``DocumentSummaryRepository.create(...)`` in
+        # ``arq_ingest_material`` (now the one that also covers the
+        # segments, at the end of Pass 2b), the summary INSERT was rolled
+        # back when the task's ``async with session_factory()`` block exited.
         # Verifying persistence (not a mock-spy on ``session.commit``)
         # because persistence is the actual contract the fix enforces.
         async with session_factory() as verify_session:
@@ -436,3 +438,178 @@ class TestArqIngestMaterialE2E:
         assert final_job is not None
         assert final_job.status == "failed"
         assert final_job.error_message is not None
+
+
+class TestReprocessKeepsWhatWasThere:
+    """The new summary and its segments replace the old ones together."""
+
+    async def test_failed_pass_2b_leaves_previous_summary_and_segments(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        committed_seeds: dict[str, uuid.UUID],
+    ) -> None:
+        first = await _run_ingest(session_factory, committed_seeds, _mock_processors())
+        assert first == "complete"
+        before = await _active_ids(session_factory, committed_seeds["material_id"])
+        assert len(before.summaries) == 1
+        assert len(before.segments) == 2
+
+        # Pass 2b of the second run returns an offset past the end of the text.
+        processors = _mock_processors()
+        processor = processors[SourceType.WEB]
+        drafts = processor.process_detail.return_value
+        processor.process_detail = AsyncMock(
+            return_value=[drafts[0], drafts[1].model_copy(update={"end_pos": 9999})]
+        )
+        second = await _run_ingest(session_factory, committed_seeds, processors)
+
+        assert second == "failed"
+        after = await _active_ids(session_factory, committed_seeds["material_id"])
+        assert after == before
+
+    async def test_successful_reprocess_replaces_both(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        committed_seeds: dict[str, uuid.UUID],
+    ) -> None:
+        await _run_ingest(session_factory, committed_seeds, _mock_processors())
+        before = await _active_ids(session_factory, committed_seeds["material_id"])
+
+        second = await _run_ingest(session_factory, committed_seeds, _mock_processors())
+
+        assert second == "complete"
+        after = await _active_ids(session_factory, committed_seeds["material_id"])
+        assert len(after.summaries) == 1
+        assert len(after.segments) == 2
+        assert not set(after.summaries) & set(before.summaries)
+        assert not set(after.segments) & set(before.segments)
+
+    async def test_failed_first_processing_leaves_nothing(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        committed_seeds: dict[str, uuid.UUID],
+    ) -> None:
+        processors = _mock_processors()
+        processors[SourceType.WEB].process_detail = AsyncMock(return_value=[])
+
+        status = await _run_ingest(session_factory, committed_seeds, processors)
+
+        assert status == "failed"
+        after = await _active_ids(session_factory, committed_seeds["material_id"])
+        assert after == _ActiveIds(summaries=[], segments=[])
+
+    async def test_stage_is_visible_while_the_stage_runs(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        committed_seeds: dict[str, uuid.UUID],
+    ) -> None:
+        """Another session sees the marker during the pass, not after it."""
+        seen: list[str | None] = []
+
+        async def _read_stage() -> None:
+            async with session_factory() as session:
+                seen.append(
+                    await session.scalar(
+                        select(Job.current_stage).where(
+                            Job.course_node_id == committed_seeds["course_node_id"]
+                        )
+                    )
+                )
+
+        processors = _mock_processors()
+        processor = processors[SourceType.WEB]
+        summary_draft = processor.process_macro.return_value
+        segment_drafts = processor.process_detail.return_value
+
+        async def _macro(*_args: Any) -> Any:
+            await _read_stage()
+            return summary_draft
+
+        async def _detail(*_args: Any) -> Any:
+            await _read_stage()
+            return segment_drafts
+
+        processor.process_macro = _macro
+        processor.process_detail = _detail
+
+        await _run_ingest(session_factory, committed_seeds, processors)
+
+        assert seen == ["extracting_structure", "creating_segments"]
+
+
+@dataclass(frozen=True)
+class _ActiveIds:
+    """Ids of a document's active summaries and of all its active segments."""
+
+    summaries: list[uuid.UUID]
+    segments: list[uuid.UUID]
+
+
+async def _active_ids(
+    session_factory: async_sessionmaker[AsyncSession], material_id: uuid.UUID
+) -> _ActiveIds:
+    async with session_factory() as session:
+        summaries = await session.execute(
+            select(DocumentSummary.id).where(
+                DocumentSummary.authored_document_id == material_id,
+                DocumentSummary.deleted_at.is_(None),
+            )
+        )
+        segments = await session.execute(
+            select(DocumentSegment.id)
+            .join(
+                DocumentSummary,
+                DocumentSegment.document_summary_id == DocumentSummary.id,
+            )
+            .where(
+                DocumentSummary.authored_document_id == material_id,
+                DocumentSegment.deleted_at.is_(None),
+            )
+            .order_by(DocumentSegment.order)
+        )
+        return _ActiveIds(
+            summaries=list(summaries.scalars()), segments=list(segments.scalars())
+        )
+
+
+async def _run_ingest(
+    session_factory: async_sessionmaker[AsyncSession],
+    seeds: dict[str, uuid.UUID],
+    processors: dict[SourceType, MagicMock],
+) -> str:
+    """Process the seeded material once; return the Job's terminal status."""
+    from course_supporter.security.schemas import SafetyResult
+
+    async with session_factory() as session:
+        job = await JobRepository(session).create(
+            tenant_id=seeds["tenant_id"],
+            course_node_id=seeds["course_node_id"],
+            job_type="document_processing",
+        )
+        await session.commit()
+        job_id = job.id
+
+    verdict = SafetyResult(
+        is_safe=True, violations=[], confidence=0.95, reasoning="benign"
+    )
+    with (
+        patch("course_supporter.job_priority.check_work_window"),
+        patch(_HEAVY),
+        patch(_FACTORY, return_value=processors),
+        patch(
+            "course_supporter.security.stage2.run_stage2_safety_check",
+            new=AsyncMock(return_value=verdict),
+        ),
+    ):
+        await arq_ingest_material(
+            _build_ctx(session_factory),
+            str(job_id),
+            str(seeds["material_id"]),
+            "web",
+            "https://example.com/e2e",
+        )
+
+    async with session_factory() as session:
+        final = await JobRepository(session).get_by_id(job_id)
+    assert final is not None
+    return final.status

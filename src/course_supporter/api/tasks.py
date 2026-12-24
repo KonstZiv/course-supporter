@@ -363,6 +363,19 @@ async def arq_ingest_material(
                         exc_info=True,
                     )
 
+            # Stage marker of the two mapping passes, in its own short-lived
+            # session like the detection progress above: the body's transaction
+            # is not committed until the segments are written, so a marker
+            # written there would be seen only once the stage is over.
+            # Best-effort for the same reason.
+            async def _mark_stage(stage: str) -> None:
+                try:
+                    async with session_factory() as stage_session:
+                        await JobRepository(stage_session).update_stage(jid, stage)
+                        await stage_session.commit()
+                except Exception:  # best-effort marker; never fail the ingest
+                    log.warning("stage_marker_write_failed", stage=stage, exc_info=True)
+
             progress_token = set_progress_writer(_detection_progress)
             try:
                 async with _resolve_s3_url(entry, s3) as resolved:
@@ -463,14 +476,35 @@ async def arq_ingest_material(
 
             # ── Pass 2a — premium LLM mapping (Phase 2.1 C5, KD-2.1-A) ──
             # Writes Job.current_stage="extracting_structure"; routes the
-            # parsed SourceDocument through pass_2a_mapping ladder; creates
-            # the canonical DocumentSummary row with cascade content_hash
-            # invalidation (KD-2.1-F closure inside repository.create()).
-            # Segment drafts on summary_draft.segments are retained for
-            # Phase 2.1 C7 (Pass 2b) consumption -- not materialised here.
-            await job_repo.update_stage(jid, "extracting_structure")
+            # parsed SourceDocument through pass_2a_mapping ladder. Nothing is
+            # written to the database here: the summary goes in together with
+            # its segments, in the one unit of work at the end of Pass 2b.
+            await _mark_stage("extracting_structure")
             summary_draft = await processor.process_macro(doc, stage_router)
+            log.info(
+                "pass_2a_complete",
+                segment_draft_count=len(summary_draft.segments),
+            )
+            # ── /Pass 2a ──
 
+            # ── Pass 2b — segments (Phase 2.1 C7, KD-2.1-O), then the write ──
+            # For text/web the processor fills ``content`` via slice over the
+            # canonical reference text (offsets line up exactly with what the
+            # mapping LLM saw); audio/video may call the model once more here
+            # (Pass 2c denoise).
+            await _mark_stage("creating_segments")
+            segment_drafts = await processor.process_detail(doc, summary_draft)
+
+            # The summary and its segments are ONE unit of work. Creating the
+            # summary soft-deletes the document's previous one with all its
+            # segments, so a commit between the two would leave a document
+            # whose Pass 2b failed with a new summary, no segments and the old
+            # ones gone. No commit until the segments are in: a failure rolls
+            # all of it back and the previous summary and segments stay active.
+            # The write starts only after ``process_detail``: the repositories
+            # update content_hash up to the root CourseNode, and those row
+            # locks must not be held through a model call.
+            #
             # Fixup 2.1.7.2 — content_char_count derived server-side from
             # the canonical reference text (``doc.assemble_text()``). The
             # LLM no longer emits this value (anchor-bias mitigation per
@@ -498,29 +532,8 @@ async def arq_ingest_material(
                 # non-code processor; CodeProcessor sets the project tree.
                 structure=summary_draft.structure,
             )
-            log.info(
-                "pass_2a_complete",
-                summary_id=str(summary.id),
-                segment_draft_count=len(summary_draft.segments),
-            )
-            # Persist Pass 2a outputs (DocumentSummary + cascade
-            # content_hash). Project convention: each business unit
-            # commits at end (see other arq_* tasks).
-            # callback.on_success uses its own session for Job
-            # lifecycle update.
-            await session.commit()
-            # ── /Pass 2a ──
-
-            # ── Pass 2b — algorithmic slice (Phase 2.1 C7, KD-2.1-O) ──
-            # Materialises DocumentSegment rows from the Pass 2a-emitted
-            # drafts. For text/web the processor fills ``content`` via
-            # slice over the canonical reference text (offsets line up
-            # exactly with what the mapping LLM saw). Repository owns
-            # cascade content_hash invalidation up through the parent
-            # chain to the root CourseNode (KD-2.1-F symmetric with
-            # Pass 2a). Commits inside the same business unit.
-            await job_repo.update_stage(jid, "creating_segments")
-            segment_drafts = await processor.process_detail(doc, summary_draft)
+            # Both repositories own the content_hash cascade up through the
+            # parent chain to the root CourseNode (KD-2.1-F).
             segment_repo = DocumentSegmentRepository(session)
             segments = await segment_repo.create_batch(
                 summary.id,
@@ -536,9 +549,9 @@ async def arq_ingest_material(
             # ── Slide persistence (Phase 6 T3, KD17) — presentation only ──
             # Persist the transiently-rendered slides as WebP to S3 and record
             # the ordered keys on the AuthoredDocument, INSIDE this Pass 2b
-            # business unit so the commit below makes segments + slide_keys
-            # durable together (Q3 strict). A failure here propagates to the
-            # outer ``except`` → rollback → ``on_failure`` soft-delete
+            # business unit so the commit below makes summary + segments +
+            # slide_keys durable together (Q3 strict). A failure here
+            # propagates to the outer ``except`` → rollback → ``on_failure``
             # (material-complete iff ingest-success). The processor is
             # untouched bar a read-only accessor (``rendered_slides``); the
             # LLM contour (KD-2.3-F) is byte-identical.

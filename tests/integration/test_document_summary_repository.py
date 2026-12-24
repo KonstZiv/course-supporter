@@ -68,6 +68,27 @@ class TestCreate:
         # task-code-materials: structure defaults to None for non-code.
         assert summary.structure is None
 
+    async def test_title_longer_than_the_column_is_shortened(
+        self,
+        db_session: AsyncSession,
+        seed_root_node: CourseNode,
+        seed_material_entry: AuthoredDocument,
+    ) -> None:
+        """The model's title has no enforced limit; the column's 128 holds."""
+        summary = await DocumentSummaryRepository(db_session).create(
+            authored_document_id=seed_material_entry.id,
+            title="Ї" * 129,
+            description="d",
+            main_concepts=[],
+            secondary_concepts=[],
+            content_char_count=10,
+        )
+
+        stored = await db_session.scalar(
+            select(DocumentSummary.title).where(DocumentSummary.id == summary.id)
+        )
+        assert stored == "Ї" * 127 + "…"
+
     async def test_create_persists_code_structure(
         self,
         db_session: AsyncSession,

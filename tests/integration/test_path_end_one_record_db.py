@@ -31,7 +31,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from course_supporter.billing.kinds import ReservationState
 from course_supporter.funds_port import SubmissionContext, SubmissionOutcome
 from course_supporter.homework import path_runner
-from course_supporter.homework.path_checkpoint import PathCheckpoint, StageState
+from course_supporter.homework.path_checkpoint import (
+    PathCheckpoint,
+    StageState,
+    save_checkpoint,
+)
 from course_supporter.homework.path_config import PathConfig, SubmissionState
 from course_supporter.homework.path_stages import CRITERIA_EVALUATION
 from course_supporter.storage.job_repository import JobRepository
@@ -92,7 +96,7 @@ def _dies_after_the_checkpoint_of(
     monkeypatch: pytest.MonkeyPatch, stage_name: str
 ) -> None:
     """The worker dies the moment ``stage_name`` is committed as done; once."""
-    real = path_runner.save_checkpoint
+    real = save_checkpoint
     died = False
 
     async def _save(

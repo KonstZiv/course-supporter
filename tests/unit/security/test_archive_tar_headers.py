@@ -41,6 +41,7 @@ import tracemalloc
 import zlib
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -1200,25 +1201,104 @@ def test_classify_mode_unchanged_on_long_names() -> None:
 
 # ── Slow: peak memory and CPU in a child interpreter ──────────────
 
-_MEASURE = r"""
-import json, resource, sys
-def usage():
+# The record of the blocking finding of the PR #790 acceptance review (issue
+# comment 7884262147): keyword and value are invalid UTF-8, so tarfile raises
+# and catches two UnicodeDecodeError per 6 bytes. The costliest to parse of
+# the records tried.
+_FLOOD_RECORD = b"6 \xff=\xff\n"
+
+# CPU limits below are not seconds but MiB of _FLOOD_RECORD: what plain
+# ``tarfile``, without the bounds under test, spends on that many, timed in
+# the same child just before the attack. A fixed 5 s failed on slow machines
+# with the bounds intact, and no larger constant would do: a machine 1.5x
+# faster would then pass with them removed. Seconds a MiB, by machine: 0.21-
+# 0.23 (Mac arm64, PR #794), 0.26 and 0.36 (cloud, reviews of #790 and #794),
+# 0.22-0.29 (cloud, 2026-12-24).
+#
+# Noise only ever adds CPU time (the same call took 3.9-6.4 s within minutes),
+# so the calibration is the fastest of many short samples, 55-75 ms each.
+_CALIBRATION_BODY = _FLOOD_RECORD * (_MIB // 4 // len(_FLOOD_RECORD))
+_CALIBRATION_SAMPLES = 12
+
+_CHILD_PRELUDE = r"""
+import io, json, resource, sys, tarfile
+def cpu():
     r = resource.getrusage(resource.RUSAGE_SELF)
-    rss = r.ru_maxrss if sys.platform == "darwin" else r.ru_maxrss * 1024
-    return rss, r.ru_utime + r.ru_stime
+    return r.ru_utime + r.ru_stime
+def rss():
+    r = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return r if sys.platform == "darwin" else r * 1024  # Linux reports KiB
+def calibrate():
+    sample = open(sys.argv[2], "rb").read()
+    spent = []
+    for _ in range(int(sys.argv[3])):
+        start = cpu()
+        tarfile.open(fileobj=io.BytesIO(sample), mode="r:gz").getmembers()
+        spent.append(cpu() - start)
+    return min(spent)
 data = open(sys.argv[1], "rb").read()
+"""
+
+
+def _measure_in_child(
+    script: str, archive: bytes, tmp_path: Path, *args: str, cpu_limit_mib: float
+) -> dict[str, Any]:
+    """Run ``script`` on ``archive`` in a child interpreter; its measurements.
+
+    ``script`` follows ``_CHILD_PRELUDE`` and prints a JSON object with at
+    least ``cpu`` and ``calibration`` (from ``calibrate()``). Added here:
+    ``s_per_mib``, the calibration as seconds a MiB of ``_FLOOD_RECORD``, and
+    ``cpu_limit``, the seconds ``cpu_limit_mib`` of them cost on this machine.
+    """
+    path = tmp_path / "work.tar.gz"
+    path.write_bytes(archive)
+    calibration = tmp_path / "calibration.tar.gz"
+    calibration.write_bytes(
+        _meta_then_member(b"x", len(_CALIBRATION_BODY), body=_CALIBRATION_BODY)
+    )
+    argv = [str(path), str(calibration), str(_CALIBRATION_SAMPLES), *args]
+    proc = subprocess.run(  # noqa: S603 -- fixed argv: this interpreter + own script
+        [sys.executable, "-c", _CHILD_PRELUDE + script, *argv],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=900,
+    )
+    m: dict[str, Any] = json.loads(proc.stdout.strip().splitlines()[-1])
+    m["s_per_mib"] = m["calibration"] * _MIB / len(_CALIBRATION_BODY)
+    m["cpu_limit"] = cpu_limit_mib * m["s_per_mib"]
+    print(f"\n{json.dumps(m)}")
+    return m
+
+
+def _assert_cpu_within_limit(m: dict[str, Any]) -> None:
+    assert m["cpu"] < m["cpu_limit"], (
+        f"{m['cpu']:.2f} s of CPU from {m['size']} bytes, limit "
+        f"{m['cpu_limit']:.2f} s at {m['s_per_mib']:.3f} s a MiB of records"
+    )
+
+
+# The memory baseline is read before the calibration: ru_maxrss is a high-
+# water mark, and a baseline read after it would hide that much growth.
+_MEASURE = r"""
 from course_supporter.security.exceptions import SecurityRejectedError
 from course_supporter.security.stage1 import run_stage1
-rss0, cpu0 = usage()
+rss0 = rss()
+calibration = calibrate()
+cpu0 = cpu()
 try:
     run_stage1(filename="work.tar.gz", content=data, context="homework")
     outcome = {"accepted": True}
 except SecurityRejectedError as exc:
     outcome = {"accepted": False, "category": exc.category.value, "msg": str(exc)}
-rss1, cpu1 = usage()
-m = {"size": len(data), "growth": rss1 - rss0, "cpu": cpu1 - cpu0}
-print(json.dumps({**m, **outcome}))
+m = {"size": len(data), "growth": rss() - rss0, "cpu": cpu() - cpu0}
+print(json.dumps({**m, "calibration": calibration, **outcome}))
 """
+
+# Refused at the first header in ~2 ms, 0.01 MiB. With the bounds on a meta
+# body off (its size, the total, the stream ceiling before it) the 300 MiB are
+# read: 0.40-0.45 s, 1.6-1.8 MiB.
+_REPRODUCTION_CPU_MIB = 0.5
 
 
 @pytest.mark.slow
@@ -1228,39 +1308,40 @@ def test_reproduction_archive_refused_with_flat_memory(
 ) -> None:
     # The reproduction shape: a 300 MiB header body, about 300 KB on the wire.
     # Before the bound: +1.46-2.23 GB (GNU, ~70 s CPU) and +0.56-0.72 GB (PAX).
-    path = tmp_path / "work.tar.gz"
-    path.write_bytes(_meta_then_member(typeflag, 300 * _MIB))
-    proc = subprocess.run(  # noqa: S603 -- fixed argv: this interpreter + own script
-        [sys.executable, "-c", _MEASURE, str(path)],
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=600,
+    m = _measure_in_child(
+        _MEASURE,
+        _meta_then_member(typeflag, 300 * _MIB),
+        tmp_path,
+        cpu_limit_mib=_REPRODUCTION_CPU_MIB,
     )
-    m = json.loads(proc.stdout.strip().splitlines()[-1])
-    print(f"\n{typeflag.decode()}: {json.dumps(m)}")
     assert 100_000 < m["size"] < 1_000_000  # premise: the small upload of the finding
     assert m["category"] == ErrorCategory.ARCHIVE_VIOLATION.value
+    # The bound on one header: the stream ceiling would refuse this one too.
+    assert f"header body {300 * _MIB} bytes > limit {_META_CEILING}" in m["msg"]
     assert m["growth"] < 32 * _MIB
-    assert m["cpu"] < 5.0
+    _assert_cpu_within_limit(m)
 
 
-# The blocking finding of the PR #790 acceptance review (issue comment
-# 7884262147): every x header inside every per-header bound -- ~1 MiB, four
-# in a row, one cheap member per run -- of 6-byte records whose keyword and
-# value are invalid UTF-8, so tarfile raises and catches two
-# UnicodeDecodeError per record. Without a total the stream ceiling alone
-# bounded it: 361 845 bytes cost 61.3 s of CPU and were accepted through the
-# project entry, 63 523 bytes 10.2 s through homework.
-_FLOOD_RECORD = b"6 \xff=\xff\n"
+# The archive of that finding: every x header inside every per-header bound --
+# ~1 MiB, four in a row, one cheap member per run. Without a total the stream
+# ceiling alone bounded it: 361 845 bytes cost 61.3 s of CPU and were accepted
+# through the project entry, 63 523 bytes 10.2 s through homework.
+#
+# A run is 4 MiB + 512 bytes of stream. The stream ceiling, max(100 x upload,
+# budget + 32 MiB), is 232 MiB for a project submission (200 MiB): 57 runs.
+# For homework Stage 1 (10 MiB) it is 42 MiB, only 2.5x the 16 MiB the total
+# admits -- too close to tell a lost bound from noise. 1 MB that does not
+# compress lifts it past 100 MiB and leaves the total at its floor: 25 runs.
+_FLOOD_RUNS = {"project-submission": 57, "homework-stage1": 25}
+_FLOOD_PAD = {"project-submission": 0, "homework-stage1": 1_000_000}
 
-# Runs that fill each entry's stream ceiling: max(100 x upload, budget +
-# 32 MiB) is 232 MiB for a project submission (200 MiB) and 42 MiB for
-# homework Stage 1 (10 MiB); a run is 4 MiB + 512 bytes of stream.
-_FLOOD_RUNS = {"project-submission": 57, "homework-stage1": 10}
+
+def _incompressible_member(size: int) -> list[bytes]:
+    data = random.Random(size).randbytes(size)  # noqa: S311
+    return _member(b"pad.txt", data) if size else []
 
 
-def _pax_record_flood(runs: int) -> bytes:
+def _pax_record_flood(runs: int, *, pad: int) -> bytes:
     body = _FLOOD_RECORD * ((_MIB - 512) // len(_FLOOD_RECORD))
     block = _header(b"././@PaxHeader", len(body), b"x") + _pad(body)
 
@@ -1268,6 +1349,7 @@ def _pax_record_flood(runs: int) -> bytes:
         for i in range(runs):
             yield block * _META_RUN_CEILING
             yield _header(b"e%05d.txt" % i, 0, b"0")
+        yield from _incompressible_member(pad)
         yield _END
 
     return _gzip(chunks())
@@ -1276,17 +1358,14 @@ def _pax_record_flood(runs: int) -> bytes:
 # The entries are imported before the clock starts: a worker has them loaded,
 # and what is measured is the CPU one upload costs it.
 _FLOOD_MEASURE = r"""
-import json, resource, sys
 from course_supporter.normalizer import _PROJECT_NORMALIZE_LIMITS, normalize_archive
 from course_supporter.security.exceptions import SecurityRejectedError
 from course_supporter.security.stage1 import run_stage1
-def cpu():
-    r = resource.getrusage(resource.RUSAGE_SELF)
-    return r.ru_utime + r.ru_stime
-data = open(sys.argv[1], "rb").read()
+entry = sys.argv[4]
+calibration = calibrate()
 cpu0 = cpu()
 try:
-    if sys.argv[2] == "project-submission":
+    if entry == "project-submission":
         # What arq_process_homework runs for a project submission
         # (homework/project_submission.py), and the base-normalize worker.
         normalize_archive(data, archive_kind="tar.gz", limits=_PROJECT_NORMALIZE_LIMITS)
@@ -1295,37 +1374,47 @@ try:
     outcome = {"accepted": True}
 except SecurityRejectedError as exc:
     outcome = {"accepted": False, "category": exc.category.value, "msg": str(exc)}
-print(json.dumps({"size": len(data), "cpu": cpu() - cpu0, **outcome}))
+m = {"entry": entry, "size": len(data), "cpu": cpu() - cpu0}
+print(json.dumps({**m, "calibration": calibration, **outcome}))
 """
+
+# The total admits 16 MiB of these records, and that is what a refusal costs:
+# 15-20 MiB as measured, noise included. With the total removed homework costs
+# 98-122 MiB and a project submission 221: at least 2.4x the limit, which is
+# itself 2x above the slowest refusal.
+_FLOOD_CPU_MIB = 40
 
 
 @pytest.mark.slow
 @pytest.mark.parametrize("entry", sorted(_FLOOD_RUNS))
 def test_pax_record_flood_refused_within_seconds(entry: str, tmp_path: Path) -> None:
-    path = tmp_path / "work.tar.gz"
-    path.write_bytes(_pax_record_flood(_FLOOD_RUNS[entry]))
-    proc = subprocess.run(  # noqa: S603 -- fixed argv: this interpreter + own script
-        [sys.executable, "-c", _FLOOD_MEASURE, str(path), entry],
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=900,
+    pad = _FLOOD_PAD[entry]
+    m = _measure_in_child(
+        _FLOOD_MEASURE,
+        _pax_record_flood(_FLOOD_RUNS[entry], pad=pad),
+        tmp_path,
+        entry,
+        cpu_limit_mib=_FLOOD_CPU_MIB,
     )
-    m = json.loads(proc.stdout.strip().splitlines()[-1])
-    print(f"\n{entry}: {json.dumps(m)}")
-    assert m["size"] < 400_000  # premise: the small upload of the finding
+    assert m["size"] < 400_000 + pad  # premise: the small upload of the finding
+    # Before the category: an archive let through has none, and the failure
+    # should say what it cost.
+    _assert_cpu_within_limit(m)
     assert m["category"] == ErrorCategory.ARCHIVE_VIOLATION.value
     assert "meta header bodies" in m["msg"]
-    assert m["cpu"] < 5.0, f"{m['cpu']:.1f} s of CPU from {m['size']} bytes"
 
 
-def _padding_flood_with_empty_headers(members: int, empty_members: int) -> bytes:
-    """Acceptance of #794, debt 2: costly bodies under the floor, then empties.
+def _empty_headers_then_padding_flood(
+    empty_members: int, members: int, *, pad: int
+) -> bytes:
+    """Acceptance of #794, debt 2: empty meta headers, then bodies at the floor.
 
-    ``members`` members each behind four ``x`` headers declaring 6 bytes, whose
-    block holds 85 invalid records in its padding (one block each, 16 775 168
-    bytes for 8 191 members: under the floor); then ``empty_members`` members
-    each behind four ``x`` headers declaring 0 bytes, parsed all the same.
+    ``empty_members`` members each behind four ``x`` headers declaring 0
+    bytes, parsed all the same; then ``members`` members each behind four
+    ``x`` headers declaring 6 bytes, whose block holds 85 invalid records in
+    its padding (one block each, 16 775 168 bytes for 8 191 members: under the
+    floor). The empties come first, so that counting them ends the listing
+    before the costly bodies and not counting them costs the whole archive.
     """
     costly = _header(b"././@PaxHeader", len(_FLOOD_RECORD), b"x") + (
         _FLOOD_RECORD * 85 + b"\0\0"
@@ -1333,15 +1422,21 @@ def _padding_flood_with_empty_headers(members: int, empty_members: int) -> bytes
     empty = _header(b"././@PaxHeader", 0, b"x")
 
     def chunks() -> Iterator[bytes]:
-        for i in range(members):
-            yield costly * _META_RUN_CEILING
-            yield _header(b"c%05d.txt" % i, 0, b"0")
         for i in range(empty_members):
             yield empty * _META_RUN_CEILING
             yield _header(b"z%05d.txt" % i, 0, b"0")
+        for i in range(members):
+            yield costly * _META_RUN_CEILING
+            yield _header(b"c%05d.txt" % i, 0, b"0")
+        yield from _incompressible_member(pad)
         yield _END
 
     return _gzip(chunks())
+
+
+# Refused after 32 768 empty headers: 2-3 MiB. With empty headers uncounted,
+# or the total removed, the whole archive is parsed: 40-52 MiB.
+_EMPTY_HEADERS_CPU_MIB = 15
 
 
 @pytest.mark.slow
@@ -1351,18 +1446,15 @@ def test_empty_meta_headers_after_a_flood_refused_within_seconds(
 ) -> None:
     # The acceptance's "combo": 1.19 MB cost ~19.5 s of CPU on the project
     # entry while an empty header added nothing to the total.
-    path = tmp_path / "work.tar.gz"
-    path.write_bytes(_padding_flood_with_empty_headers(8_191, 61_000))
-    proc = subprocess.run(  # noqa: S603 -- fixed argv: this interpreter + own script
-        [sys.executable, "-c", _FLOOD_MEASURE, str(path), entry],
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=900,
+    pad = _FLOOD_PAD[entry]
+    m = _measure_in_child(
+        _FLOOD_MEASURE,
+        _empty_headers_then_padding_flood(61_000, 8_191, pad=pad),
+        tmp_path,
+        entry,
+        cpu_limit_mib=_EMPTY_HEADERS_CPU_MIB,
     )
-    m = json.loads(proc.stdout.strip().splitlines()[-1])
-    print(f"\n{entry}: {json.dumps(m)}")
-    assert m["size"] < 1_300_000  # premise: the small upload of the finding
+    assert m["size"] < 1_300_000 + pad  # premise: the small upload of the finding
+    _assert_cpu_within_limit(m)
     assert m["category"] == ErrorCategory.ARCHIVE_VIOLATION.value
     assert "meta header bodies" in m["msg"]
-    assert m["cpu"] < 5.0, f"{m['cpu']:.1f} s of CPU from {m['size']} bytes"

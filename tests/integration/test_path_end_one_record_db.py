@@ -181,7 +181,6 @@ def _router(
 class TestAWorkerThatDiesAsAStageEndsThePath:
     @pytest.mark.parametrize("dies", ["after_the_checkpoint", "at_the_stage_cost"])
     @pytest.mark.parametrize(("ended_as", "content", "ran"), _ENDED_BY_A_STAGE)
-    @pytest.mark.xfail(strict=True, reason="xm7: the end is a commit of its own")
     async def test_the_reentry_does_not_walk_past_the_end(
         self,
         session_factory: async_sessionmaker[AsyncSession],

@@ -952,12 +952,21 @@ async def _run_path(
                 )
                 return
             checkpoint = checkpoint.with_stage_done(stage_name)
+            if not outcome.carry_on:
+                # Before the checkpoint, which commits both: a stage done with
+                # its end not recorded would send a re-entry to the next
+                # stage — refused work on to paid ones and a review (xm7).
+                await _write_the_end(hw_repo, submission_id, outcome)
             await save_checkpoint(session, job_id, checkpoint, current_stage=stage_name)
             await port.account_stage_cost(
                 context, await _stage_cost(session, job_id, stage_name)
             )
             if not outcome.carry_on:
-                await _end_path_early(session, hw_repo, submission_id, outcome, log=log)
+                log.info(
+                    "path_ended_by_stage",
+                    status=outcome.terminal_status,
+                    reason_code=outcome.reason_code,
+                )
                 # No re-queue here (Billing, 19.12, option B): a re-entry of a
                 # refused or mismatched submission ends at its door and
                 # settles nothing (finding 4). The reserve stays active until
@@ -1595,26 +1604,19 @@ async def _hold_for_funds(
     )
 
 
-async def _end_path_early(
-    session: AsyncSession,
-    hw_repo: HomeworkRepository,
-    submission_id: uuid.UUID,
-    outcome: StageOutcome,
-    *,
-    log: Any,
+async def _write_the_end(
+    hw_repo: HomeworkRepository, submission_id: uuid.UUID, outcome: StageOutcome
 ) -> None:
-    """A stage reached an answer that finishes the submission."""
+    """Write the status a stage ended the submission in; the caller commits.
+
+    Flushed only: the commit is the one of the checkpoint that marks the stage
+    done, so neither is ever seen without the other.
+    """
     if outcome.terminal_status is None:  # pragma: no cover — guarded by the type
         msg = "A stage that ends the path must name the status it ends it in"
         raise ValueError(msg)
     await hw_repo.update_status(
         submission_id, outcome.terminal_status, error_message=outcome.reason_code
-    )
-    await session.commit()
-    log.info(
-        "path_ended_by_stage",
-        status=outcome.terminal_status,
-        reason_code=outcome.reason_code,
     )
 
 

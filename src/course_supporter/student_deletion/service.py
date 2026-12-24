@@ -10,15 +10,18 @@ What is erased, what is kept (step 1 of Б-2, ``README.md`` beside this file):
   metadata and standing preferences go. A portal session is a stateless token
   checked against the credential and ``students.deleted_at`` on every request
   (``api/deps.py``), so it stops working with the commit; nothing to erase.
-* **Personal, outside the work** — the comment on a submission, the student's
-  replies to remarks, the free text of feedback; the NAME of the submitted
-  file (owner's decisions of 25.11, option A, and of 26.11): the stored object
-  is copied to ``…/<submission>/submission.<extension>`` byte for byte,
-  ``file_url`` and ``original_filename`` follow it, the old key is deleted
-  after the commit, and every other place that names the old file — the
-  verdicts' ``quote_file``, the review's positions and text, the stages'
-  answers, the call register's input and output, the job rows — has the old
-  name replaced by the new one (:mod:`.file_names`).
+* **Personal, outside the work** — the comment on a submission and its own
+  webhook address, the student's replies to remarks and their copies in later
+  reviews (:mod:`.reply_texts`), the free text of feedback; the NAME of the
+  submitted file (owner's decisions of 25.11, option A, and of 26.11):
+  ``original_filename`` becomes ``submission.<extension>``, and every other
+  place that names the old file — the verdicts' ``quote_file``, the review's
+  positions and text, the stages' answers, the call register's input and
+  output, the job rows — has the old name replaced by the new one
+  (:mod:`.file_names`). An object stored under the name (before #777) is
+  copied to ``…/<submission>/submission.<extension>`` byte for byte,
+  ``file_url`` follows it and the old key is deleted after the commit; a key
+  of today, ``upload.<extension>``, carries no name and stays.
 * **The work** — the file's bytes, test answers, reviews, verdicts, quotes,
   explanations, stage outputs — stays, tied to the student row, which is now a
   marker without personal data (``deleted_at`` set); only the old file name in
@@ -44,6 +47,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import unicodedata
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
@@ -71,9 +75,10 @@ from course_supporter.billing.refunds import refund_amount
 from course_supporter.homework.submission_core import (
     ALLOWED_HOMEWORK_EXTENSIONS,
     TEST_ANSWERS_FILENAME,
+    homework_upload_key,
 )
 from course_supporter.jobs.job_type import JOB_SUBJECT_TYPE, JobType
-from course_supporter.remark_kinds import CommentAuthor
+from course_supporter.remark_kinds import COMMENT_MAX_CHARS, CommentAuthor
 from course_supporter.storage.orm import (
     ActionCostEstimate,
     BillingAccount,
@@ -97,6 +102,7 @@ from course_supporter.storage.orm import (
     Tenant,
 )
 from course_supporter.student_deletion.file_names import NameReplacer, name_replacer
+from course_supporter.student_deletion.reply_texts import blank_replies
 
 if TYPE_CHECKING:
     from redis.asyncio import Redis
@@ -110,6 +116,17 @@ DELETED_TEXT: Final = "[deleted at the student's request]"
 
 NEUTRAL_STEM: Final = "submission"
 """The stem of a renamed submission file: ``submission.<extension>``."""
+
+PLATFORM_NAMES: Final = frozenset(
+    {TEST_ANSWERS_FILENAME}
+    | {
+        PurePosixPath(homework_upload_key("t", "s", f"x{extension}")).name
+        for extension in (*ALLOWED_HOMEWORK_EXTENSIONS, ".tar.gz", "")
+    }
+)
+"""The names the platform itself stores files under: ``upload.<extension>``
+and a test's ``answers.json``. They say nothing about the student and can
+stand in anyone's text, so they are neither renamed nor replaced."""
 
 UNUSABLE_PASSWORD_HASH: Final = "!deleted"  # noqa: S105 - a marker, no secret
 """Not an argon2 hash: :func:`.auth.student_passwords.verify_password` answers
@@ -217,9 +234,14 @@ class _Rename:
     submission_id: uuid.UUID
     old_key: str
     new_key: str
+    """``old_key`` itself when the key carries no name: the object stays."""
     old_names: frozenset[str]
-    """The file's old names: the original and the key's last part."""
+    """The file's old names: the original, its last part, the old key's one."""
     new_name: str
+
+    @property
+    def moves(self) -> bool:
+        return self.new_key != self.old_key
 
 
 @dataclass(frozen=True, slots=True)
@@ -234,13 +256,14 @@ class _Place:
 
 @dataclass(frozen=True, slots=True)
 class _NameChange:
-    """One row whose texts name the old file: its new values, and how many
-    occurrences each column had."""
+    """One row whose texts name the old file or repeat the student's replies:
+    its new values, and how many occurrences of the name each column had."""
 
     model: Any
     row_id: uuid.UUID
     values: dict[Any, Any]
     occurrences: dict[str, int]
+    replies: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -262,7 +285,6 @@ _NAME_TARGETS: Final = (
             HomeworkSubmission.review_markdown,
             HomeworkSubmission.sanity_result,
             HomeworkSubmission.safety_result,
-            HomeworkSubmission.snapshot_manifest,
             HomeworkSubmission.attempt_receipt,
             HomeworkSubmission.error_message,
         ),
@@ -317,7 +339,8 @@ _NAME_TARGETS: Final = (
     ),
 )
 """Every place, besides the stored file and ``file_url`` / ``original_filename``,
-where the old file name can stand (доповнення 1, step 3 of the inventory)."""
+where the old file name can stand (addendum 1, step 3 of the inventory). Not
+``snapshot_manifest``: its paths are files inside the archive, the work's."""
 
 
 @dataclass(slots=True)
@@ -334,6 +357,11 @@ class _Context:
     batches: list[BatchRefund]
     same_email_elsewhere: list[tuple[uuid.UUID, uuid.UUID]]
     redis_keys: list[str]
+
+    @property
+    def moves(self) -> list[_Rename]:
+        """The renames whose stored object moves to a new key."""
+        return [r for r in self.renames if r.moves]
 
 
 # ── The file name ──────────────────────────────────────────────────────
@@ -355,16 +383,17 @@ def neutral_key(key: str, original_filename: str | None) -> tuple[str, str] | No
     """The neutral key and name for a submission's stored file, or None when
     the key carries no name of the student's.
 
-    ``homework/<tenant>/<id>/<the file's name>`` becomes
-    ``homework/<tenant>/<id>/submission.<extension>``. A test's answers are
-    stored under the platform's own name (``answers.json``) and keep it.
+    A key from before #777, ``homework/<tenant>/<id>/<the file's name>``,
+    becomes ``homework/<tenant>/<id>/submission.<extension>``. A key under one
+    of :data:`PLATFORM_NAMES` is neutral already and stays.
     """
     name = PurePosixPath(key).name
-    if original_filename == TEST_ANSWERS_FILENAME and name == TEST_ANSWERS_FILENAME:
-        return None
     new_name = neutral_name(original_filename or name)
     parts = key.split("/", 3)
-    if len(parts) == 4 and parts[0] == "homework":
+    in_folder = len(parts) == 4 and parts[0] == "homework"
+    if (parts[3] if in_folder else name) in PLATFORM_NAMES:
+        return None
+    if in_folder:
         new_key = "/".join([*parts[:3], new_name])
     else:
         new_key = str(PurePosixPath(key).parent / new_name)
@@ -556,19 +585,23 @@ def _renames(s3: S3Client, submissions: list[HomeworkSubmission]) -> list[_Renam
                 f"submission {submission.id}: its file is not in this storage; "
                 "nothing changed"
             )
-        renamed = neutral_key(key, submission.original_filename)
-        if renamed is None:
+        original = submission.original_filename
+        stored = PurePosixPath(key).name
+        new_name = neutral_name(original or stored)
+        renamed = neutral_key(key, original)
+        old_names = {original, PurePosixPath(original).name} if original else set()
+        if renamed is not None:
+            old_names.add(stored)
+        old_names -= {new_name, *PLATFORM_NAMES}
+        if renamed is None and not old_names:
             continue
-        old_names = {PurePosixPath(key).name}
-        if submission.original_filename:
-            old_names.add(submission.original_filename)
         renames.append(
             _Rename(
                 submission_id=submission.id,
                 old_key=key,
-                new_key=renamed[0],
+                new_key=key if renamed is None else renamed[0],
                 old_names=frozenset(old_names),
-                new_name=renamed[1],
+                new_name=new_name,
             )
         )
     return renames
@@ -625,13 +658,21 @@ def _places(
         ),
         _Place(
             "homework_submissions",
-            "student_note",
+            "student_note, webhook_url",
             HomeworkSubmission,
             (
                 HomeworkSubmission.student_id == sid,
-                HomeworkSubmission.student_note.isnot(None),
+                or_(
+                    HomeworkSubmission.student_note.isnot(None),
+                    HomeworkSubmission.webhook_url.isnot(None),
+                ),
             ),
-            {HomeworkSubmission.student_note: None},
+            # The caller's address may name the student, and finished work is
+            # not delivered again.
+            {
+                HomeworkSubmission.student_note: None,
+                HomeworkSubmission.webhook_url: None,
+            },
         ),
         _Place(
             "remark_comments",
@@ -748,30 +789,66 @@ async def _student_job_ids(
     return sorted(set(by_subject) | named)
 
 
+def _project_files(submission: HomeworkSubmission) -> set[str]:
+    """The files inside the submission's project archive, by path and by bare
+    name, in the form the archive's reader gives them (NFKC)."""
+    manifest = submission.snapshot_manifest or {}
+    paths = [
+        PurePosixPath(entry["path"])
+        for part in ("included", "excluded")
+        for entry in manifest.get(part) or ()
+    ]
+    return {str(path) for path in paths} | {path.name for path in paths}
+
+
+def _by_names(
+    submissions: list[HomeworkSubmission], renames: list[_Rename]
+) -> list[tuple[NameReplacer, list[HomeworkSubmission]]]:
+    """The submissions, grouped by the old names replaced in their rows.
+
+    All the student's old names, since a later review may name an earlier
+    attempt's file — but in a project's rows not another submission's name
+    that is also a file of the project: there ``main.py`` is the work.
+    """
+    mapping = {old: r.new_name for r in renames for old in r.old_names}
+    own = {r.submission_id: r.old_names for r in renames}
+    groups: dict[frozenset[str], list[HomeworkSubmission]] = {}
+    for submission in submissions:
+        files = _project_files(submission)
+        names = frozenset(
+            old
+            for old in mapping
+            if old in own.get(submission.id, ())
+            or unicodedata.normalize("NFKC", old) not in files
+        )
+        groups.setdefault(names, []).append(submission)
+    return [
+        (name_replacer({old: mapping[old] for old in names}), group)
+        for names, group in groups.items()
+    ]
+
+
 async def _scan_names(
     session: AsyncSession,
     submissions: list[HomeworkSubmission],
     renames: list[_Rename],
 ) -> list[_NameChange]:
-    """Every row of the student's that names an old file, with its new values.
-
-    One replacer for all the student's renames: a later review may name an
-    earlier attempt's file.
-    """
-    replacer = name_replacer({old: r.new_name for r in renames for old in r.old_names})
-    if replacer.pattern is None:
-        return []
-    subs = [s.id for s in submissions]
-    jobs = await _student_job_ids(session, submissions)
+    """Every row of the student's that names an old file, and every review
+    that repeats the student's replies, with its new values."""
     changes: list[_NameChange] = []
-    for target in _NAME_TARGETS:
-        rows = await session.execute(
-            select(target.model.id, *target.columns).where(*target.scope(subs, jobs))
-        )
-        for row in rows.tuples():
-            change = _name_change(target, row, replacer)
-            if change is not None:
-                changes.append(change)
+    for replacer, group in _by_names(submissions, renames):
+        subs = [s.id for s in group]
+        jobs = await _student_job_ids(session, group)
+        for target in _NAME_TARGETS:
+            rows = await session.execute(
+                select(target.model.id, *target.columns).where(
+                    *target.scope(subs, jobs)
+                )
+            )
+            for row in rows.tuples():
+                change = _name_change(target, row, replacer)
+                if change is not None:
+                    changes.append(change)
     named_jobs = [c.row_id for c in changes if c.model is Job]
     if named_jobs and await _scalar_count(
         session, Job.id.in_(named_jobs), Job.deleted_at.isnot(None)
@@ -787,19 +864,36 @@ async def _scan_names(
 def _name_change(
     target: _NameTarget, row: tuple[Any, ...], replacer: NameReplacer
 ) -> _NameChange | None:
-    row_id, *values = row
+    row_id, *stored = row
+    values = dict(zip(target.columns, stored, strict=True))
     new_values: dict[Any, Any] = {}
     occurrences: dict[str, int] = {}
-    for column, value in zip(target.columns, values, strict=True):
+    replies = 0
+    if target.model is HomeworkSubmission:
+        review, markdown = (
+            HomeworkSubmission.review_result,
+            HomeworkSubmission.review_markdown,
+        )
+        # Before the names: the review holds the reply as the student wrote it.
+        blanked, text_, replies = blank_replies(
+            values[review], values[markdown], DELETED_TEXT
+        )
+        if replies:
+            new_values = {review: blanked, markdown: text_}
+            values |= new_values
+    for column, value in values.items():
         if value is None:
             continue
         rewritten, found = replacer.value(value)
         if found:
+            if column is RemarkComment.body:
+                # The new name can be longer than the old one.
+                rewritten = rewritten[:COMMENT_MAX_CHARS]
             new_values[column] = rewritten
             occurrences[column.key] = found
     if not new_values:
         return None
-    return _NameChange(target.model, row_id, new_values, occurrences)
+    return _NameChange(target.model, row_id, new_values, occurrences, replies)
 
 
 def _name_places(changes: list[_NameChange]) -> list[PlaceCount]:
@@ -821,26 +915,29 @@ def _name_places(changes: list[_NameChange]) -> list[PlaceCount]:
 def _report_places(
     counted: list[tuple[_Place, int]],
     *,
-    renamed: int,
+    renames: list[_Rename],
     name_changes: list[_NameChange],
     accounts: int,
     rules: int,
     counters: int,
 ) -> list[PlaceCount]:
     places = [PlaceCount(p.place, p.fields, n) for p, n in counted]
+    moved = sum(1 for r in renames if r.moves)
     at = next(i for i, p in enumerate(places) if p.place == "students")
     places[at:at] = [
         PlaceCount(
             "homework_submissions",
-            "original_filename, file_url (file renamed)",
-            renamed,
+            "review_result, review_markdown (the student's replies)",
+            sum(1 for c in name_changes if c.replies),
         ),
+        PlaceCount("homework_submissions", "original_filename", len(renames)),
+        PlaceCount("homework_submissions", "file_url (file renamed)", moved),
         *_name_places(name_changes),
     ]
     places += [
         PlaceCount("billing_accounts", "closed and anonymized", accounts),
         PlaceCount("billing_payment_rules", "student rules ended", rules),
-        PlaceCount("storage", "objects renamed", renamed),
+        PlaceCount("storage", "objects renamed", moved),
         PlaceCount("redis", "rate-limit counters deleted", counters),
     ]
     return places
@@ -871,13 +968,13 @@ async def _rename_rows(
     session: AsyncSession, s3: S3Client, renames: list[_Rename]
 ) -> None:
     for rename in renames:
+        values = {"original_filename": rename.new_name}
+        if rename.moves:
+            values["file_url"] = s3.get_object_url(rename.new_key)
         await session.execute(
             update(HomeworkSubmission)
             .where(HomeworkSubmission.id == rename.submission_id)
-            .values(
-                file_url=s3.get_object_url(rename.new_key),
-                original_filename=rename.new_name,
-            )
+            .values(**values)
             .execution_options(synchronize_session=False)
         )
 
@@ -1007,7 +1104,7 @@ async def delete_student(
             anonymized = await anonymize_student_accounts(
                 session, student_id, actor=actor, now=now
             )
-            await _copy_files(s3, context.renames, copied)
+            await _copy_files(s3, context.moves, copied)
     except BaseException:
         # Undo the copies; their names are neutral, so one left behind
         # reveals nothing.
@@ -1030,7 +1127,7 @@ async def delete_student(
         same_email_elsewhere=context.same_email_elsewhere,
     )
 
-    failed = await _delete_old_objects(s3, context.renames)
+    failed = await _delete_old_objects(s3, context.moves)
     if failed:
         report.failed_steps.append("storage")
         logger.error(
@@ -1053,7 +1150,7 @@ async def delete_student(
 
     report.places = _report_places(
         written,
-        renamed=len(context.renames),
+        renames=context.renames,
         name_changes=context.name_changes,
         accounts=len(anonymized.account_ids),
         rules=len(anonymized.ended_rule_ids),
@@ -1099,7 +1196,7 @@ async def _dry_run(
         dry_run=True,
         places=_report_places(
             counted,
-            renamed=len(context.renames),
+            renames=context.renames,
             name_changes=context.name_changes,
             accounts=len(context.account_ids),
             rules=context.student_rules,

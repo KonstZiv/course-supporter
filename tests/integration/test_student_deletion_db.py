@@ -43,7 +43,10 @@ from course_supporter.billing.kinds import (
     RuleScope,
 )
 from course_supporter.config import RateLimit, get_settings
+from course_supporter.homework.review_assembler import assemble_review
 from course_supporter.jobs.job_type import JobType
+from course_supporter.models.review_structure import Reply, ReviewStructureV1
+from course_supporter.remark_kinds import COMMENT_MAX_CHARS
 from course_supporter.storage.orm import (
     AuthoredDocument,
     BillingAccount,
@@ -1268,3 +1271,161 @@ async def test_finish_storage_removes_an_old_key_left_behind(
     assert (done.removed, done.failed_submission_ids) == (2, [])
     assert await _storage_hits(s3_client, seeded) == []
     assert await s3_client.get_object(seeded.snapshot_key) == b"snapshot"
+
+
+# ── What stayed after the deletion (completeness, part 1) ─────────────────
+
+
+@dataclass
+class Bench:
+    """The seeded world with the few steps the tests below repeat."""
+
+    factory: async_sessionmaker[AsyncSession]
+    s3: S3Client
+    redis: ArqRedis
+    seeded: Seeded
+
+    async def change(self, model: Any, where: Any, **values: Any) -> None:
+        async with self.factory() as session:
+            await session.execute(update(model).where(where).values(**values))
+            await session.commit()
+
+    async def submission(self, submission_id: uuid.UUID, **values: Any) -> Any:
+        """The submission as stored, after ``values`` are written to it."""
+        if values:
+            where = HomeworkSubmission.id == submission_id
+            await self.change(HomeworkSubmission, where, **values)
+        async with self.factory() as session:
+            return await session.get(HomeworkSubmission, submission_id)
+
+    async def run(self, *, dry_run: bool = False) -> DeletionReport:
+        return await _run(
+            self.factory, self.s3, self.redis, self.seeded, dry_run=dry_run
+        )
+
+    async def hits(self) -> dict[str, int]:
+        return await _db_hits(self.factory, self.seeded.needles)
+
+
+@pytest.fixture()
+def bench(
+    session_factory: async_sessionmaker[AsyncSession],
+    s3_client: S3Client,
+    arq_redis: ArqRedis,
+    seeded: Seeded,
+) -> Bench:
+    return Bench(session_factory, s3_client, arq_redis, seeded)
+
+
+async def test_i_the_students_replies_leave_the_later_review(bench: Bench) -> None:
+    """The later review repeats an answered reply word for word, twice."""
+    surname, later = bench.seeded.surname, bench.seeded.test_sub
+    said = f"Why is this wrong? — {surname}\nI ran {surname}_dz3.py"
+    review = ReviewStructureV1(
+        schema_version="1",
+        language="ukr",
+        mentor_voice="Good work.",
+        replies=[
+            Reply(kind="question", said=said, answer="An empty list is allowed."),
+            Reply(kind="comment", said="ok", answer="It is ok now."),
+            Reply(kind="comment", said="ok", answer="It is ok now."),
+        ],
+    )
+    await bench.submission(
+        later,
+        review_result=review.model_dump(mode="json"),
+        review_markdown=assemble_review(review),
+    )
+
+    dry = await bench.run(dry_run=True)
+    await bench.run()
+
+    for reply in review.replies:
+        reply.said = DELETED_TEXT
+    stored = await bench.submission(later)
+    assert stored.review_result == review.model_dump(mode="json")
+    # Every other word of the review, "ok" in the answers included, stays.
+    assert stored.review_markdown == assemble_review(review)
+    assert await bench.hits() == {}
+    place = "review_result, review_markdown (the student's replies)"
+    assert [p.rows for p in dry.places if p.fields == place] == [1]
+
+
+async def test_i_the_submissions_webhook_address_goes(bench: Bench) -> None:
+    """On a submission with no comment, so the comment is not what clears it."""
+    url = f"https://school.example/hook?student={bench.seeded.login}"
+    await bench.submission(bench.seeded.project_sub, webhook_url=url)
+
+    await bench.run()
+
+    assert (await bench.submission(bench.seeded.project_sub)).webhook_url is None
+    assert await bench.hits() == {}
+
+
+async def test_i_a_common_name_does_not_touch_another_project(bench: Bench) -> None:
+    """The student once uploaded ``main.py``; a project of theirs has a file
+    of that name inside. The project's rows keep it, and still lose the
+    upload names that are not files of the project."""
+    seeded = bench.seeded
+    key = f"homework/{seeded.world.tenant_a}/{uuid.uuid4()}/main.py"
+    await _upload(bench.s3, key, b"print()")
+    await bench.submission(
+        seeded.test_sub,
+        original_filename="main.py",
+        file_url=bench.s3.get_object_url(key),
+        review_markdown="*файл main.py:3*",
+    )
+    kept = {
+        "snapshot_manifest": {
+            "included": [{"path": "main.py"}, {"path": "src/util.py"}],
+            "excluded": [{"path": "node_modules/"}],
+        },
+        "review_result": {"position": {"kind": "file", "value": "main.py:3"}},
+    }
+    markdown = f"*файл main.py:3*, not {seeded.surname}_dz3.py"
+    await bench.submission(seeded.project_sub, review_markdown=markdown, **kept)
+
+    await bench.run()
+
+    project = await bench.submission(seeded.project_sub)
+    assert {name: getattr(project, name) for name in kept} == kept
+    assert project.review_markdown == "*файл main.py:3*, not submission.py"
+    own = await bench.submission(seeded.test_sub)
+    assert own.review_markdown == "*файл submission.py:3*"
+
+
+async def test_i_a_long_mentor_answer_does_not_stop_the_deletion(bench: Bench) -> None:
+    mentors = (RemarkComment.student_id == bench.seeded.student_id) & (
+        RemarkComment.author == "mentor"
+    )
+    await bench.submission(bench.seeded.file_sub, original_filename="a.py")
+    long = "see a.py ".ljust(COMMENT_MAX_CHARS, "x")
+    await bench.change(RemarkComment, mentors, body=long)
+
+    await bench.run()
+
+    async with bench.factory() as session:
+        body = await session.scalar(select(RemarkComment.body).where(mentors))
+    assert body == "see submission.py ".ljust(COMMENT_MAX_CHARS, "x")
+
+
+async def test_i_a_generated_key_stays_and_the_name_still_goes(bench: Bench) -> None:
+    """A key of today (``upload.py``) carries no name: the object is not
+    copied, while ``original_filename`` and the texts lose the name."""
+    file_sub = bench.seeded.file_sub
+    old_key = bench.seeded.old_keys[file_sub]
+    key = f"{old_key.rsplit('/', 1)[0]}/upload.py"
+    await bench.s3.copy_object(old_key, key)
+    await bench.s3.delete_object(old_key)
+    other = {"reason": "upload.py is a file of someone's text"}
+    url = bench.s3.get_object_url(key)
+    await bench.submission(file_sub, file_url=url, sanity_result=other)
+
+    report = await bench.run()
+
+    stored = await bench.submission(file_sub)
+    assert (stored.file_url, stored.original_filename) == (url, "submission.py")
+    assert stored.sanity_result == other
+    assert report.rows("storage") == 1  # the project's old key alone
+    assert await bench.s3.get_object(key) == bench.seeded.contents[file_sub]
+    assert await bench.hits() == {}

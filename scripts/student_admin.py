@@ -26,9 +26,11 @@ No money is returned here, and no file's content changes: before the deletion
 support offers the student a refund of the unused units through the payment
 provider; ``--dry-run`` prints, batch by batch, the unused units and the sum.
 
-Exit status: 0 on success; 1 refused (the message says why; nothing written);
-2 usage error; 3 the deletion is committed but an after-commit step (storage or
-Redis) failed after its retries — see the ERROR line, run ``finish-storage``.
+Exit status: 0 on success; 1 refused (the message says why; nothing written)
+or a database error (its type alone is printed: the text can hold personal
+data); 2 usage error; 3 the deletion is committed but an after-commit step
+(storage or Redis) failed after its retries — see the ERROR line, run
+``finish-storage``.
 """
 
 from __future__ import annotations
@@ -41,6 +43,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from redis.asyncio import Redis
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from course_supporter.config import get_settings
@@ -128,7 +131,7 @@ async def _infrastructure(
     *, with_redis: bool
 ) -> AsyncIterator[tuple[async_sessionmaker[AsyncSession], S3Client, Redis | None]]:
     settings = get_settings()
-    engine = create_async_engine(settings.database_url)
+    engine = create_async_engine(settings.database_url, hide_parameters=True)
     redis: Redis | None = Redis.from_url(settings.redis_url) if with_redis else None
     try:
         async with S3Client(
@@ -205,6 +208,10 @@ def main(argv: list[str] | None = None) -> int:
         out, code = asyncio.run(run(args))
     except DeletionRefusedError as exc:
         sys.stderr.write(f"refused: {exc}\n")
+        return EXIT_REFUSED
+    except SQLAlchemyError as exc:
+        # Not the text and no traceback: PostgreSQL's DETAIL quotes the row.
+        sys.stderr.write(f"failed: database error {type(exc).__name__}\n")
         return EXIT_REFUSED
     sys.stdout.write(out + "\n")
     return code

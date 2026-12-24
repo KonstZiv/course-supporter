@@ -958,9 +958,19 @@ async def _run_path(
                 # stage — refused work on to paid ones and a review (xm7).
                 await _write_the_end(hw_repo, submission_id, outcome)
             await save_checkpoint(session, job_id, checkpoint, current_stage=stage_name)
-            await port.account_stage_cost(
-                context, await _stage_cost(session, job_id, stage_name)
-            )
+            try:
+                await port.account_stage_cost(
+                    context, await _stage_cost(session, job_id, stage_name)
+                )
+            except Exception:
+                if outcome.carry_on:
+                    raise
+                # The submission has ended, so the failure handler would
+                # neither fail it nor release its reserve: go on to the
+                # settlement, which ends the reserve.
+                log.warning(
+                    "path_stage_cost_not_accounted", stage=stage_name, exc_info=True
+                )
             if not outcome.carry_on:
                 log.info(
                     "path_ended_by_stage",

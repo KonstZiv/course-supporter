@@ -28,18 +28,21 @@ from unittest.mock import patch
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from course_supporter.billing.kinds import ReservationState
 from course_supporter.funds_port import SubmissionContext, SubmissionOutcome
 from course_supporter.homework import path_runner
 from course_supporter.homework.path_checkpoint import PathCheckpoint, StageState
 from course_supporter.homework.path_config import PathConfig, SubmissionState
 from course_supporter.homework.path_stages import CRITERIA_EVALUATION
 from course_supporter.storage.job_repository import JobRepository
+from tests.integration import test_funds_reentry_db as funds_reentry
 from tests.integration import test_path_e2e_stages_db as e2e
 from tests.integration.test_path_e2e_stages_db import (
     _answers,
     _BuilderDouble,
     _checkpoint,
     _config,
+    _job,
     _PortDouble,
     _RouterDouble,
     _run,
@@ -49,6 +52,7 @@ from tests.integration.test_path_e2e_stages_db import (
 pytestmark = pytest.mark.requires_db
 
 seed = e2e.seed  # the walk's world: one ``task`` submission and its queued job
+journal = funds_reentry.journal  # the same, with charging on and a balance to fill
 
 _PATH = ["safety", "attempt_classifier", CRITERIA_EVALUATION]
 
@@ -244,6 +248,74 @@ class TestAWorkerThatDiesAsAStageEndsThePath:
         assert builder.built == 0
         submission = await _submission(session_factory, seed["submission_id"])
         assert submission.status == ended_as
+
+
+class TestACostThatCannotBeReadAfterTheEnd:
+    """The end is recorded before the stage's cost is accounted. A cost that
+    cannot be read must not leave the student's reserve to the stale release:
+    the failure handler releases it for a submission it failed, and one that
+    has ended is not failed any more."""
+
+    @pytest.mark.parametrize(("ended_as", "content", "ran"), _ENDED_BY_A_STAGE)
+    async def test_the_reserve_does_not_stay_held(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        journal: dict[str, Any],
+        walk: Callable[..., Any],
+        monkeypatch: pytest.MonkeyPatch,
+        ended_as: str,
+        content: dict[str, str],
+        ran: list[str],
+    ) -> None:
+        await funds_reentry._buy(session_factory, journal["student_account"], 10_000)
+        real = path_runner._stage_cost
+
+        async def _unreadable(
+            session: AsyncSession, job_id: uuid.UUID, stage_name: str
+        ) -> float:
+            if stage_name == ran[-1]:
+                raise ConnectionError("the register did not answer")
+            return await real(session, job_id, stage_name)
+
+        monkeypatch.setattr(path_runner, "_stage_cost", _unreadable)
+        router = _router(session_factory, content)
+
+        await walk(router, journal["port"], _BuilderDouble())
+
+        submission = await _submission(session_factory, journal["submission_id"])
+        held = await funds_reentry._reservation(
+            session_factory, journal["submission_id"]
+        )
+        assert held.state != ReservationState.ACTIVE.value
+        assert submission.status == ended_as
+        assert router.calls == ran
+        # Settled as any end by a stage is: at the fact of the stages that ran.
+        await funds_reentry._ended_completed(session_factory, journal["submission_id"])
+
+    async def test_a_stage_that_carries_on_still_fails_the_run(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        journal: dict[str, Any],
+        walk: Callable[..., Any],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """As before: the submission has not ended, so the handler ends it."""
+        await funds_reentry._buy(session_factory, journal["student_account"], 10_000)
+
+        async def _unreadable(*_args: Any) -> float:
+            raise ConnectionError("the register did not answer")
+
+        monkeypatch.setattr(path_runner, "_stage_cost", _unreadable)
+        router = _router(session_factory, {})
+
+        await walk(router, journal["port"], _BuilderDouble())
+
+        job = await _job(session_factory, journal["job_id"])
+        assert job.status == "failed"
+        assert router.calls == ["safety"]
+        submission = await _submission(session_factory, journal["submission_id"])
+        assert submission.status == "failed"
+        await funds_reentry._ended_failed(session_factory, journal["submission_id"])
 
 
 class TestWhatStaysAsItWas:

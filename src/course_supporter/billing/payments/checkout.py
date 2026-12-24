@@ -159,6 +159,7 @@ def purchase_closed(
     none yet — an account that does not exist is not marked. ``marked_only``:
     as :func:`is_test_purchase`. ``sales_open`` False
     (``BILLING_SALES_OPEN``): closed to everyone, marked or not.
+    A closed ``account`` buys nothing, marked or not.
     """
     if provider is None or not sales_open:
         return PurchaseClosed.PAYMENT_UNAVAILABLE

@@ -1954,12 +1954,22 @@ async def test_k_a_stuck_submission_with_a_job_refuses_the_run(
     assert await _untouched(bench.factory, bench.s3, seeded) == before
 
 
+@pytest.mark.parametrize("bare_404", [False, True], ids=["NoSuchKey", "404"])
 async def test_k_a_file_the_storage_does_not_have_stops_nothing(
-    bench: Bench, monkeypatch: pytest.MonkeyPatch
+    bench: Bench, monkeypatch: pytest.MonkeyPatch, bare_404: bool
 ) -> None:
+    """The storage here answers ``NoSuchKey``; another may answer a bare 404."""
     seeded = bench.seeded
     lost = seeded.old_keys[seeded.file_sub]
     await bench.s3.delete_object(lost)
+    copy_object = bench.s3.copy_object
+
+    async def _copy(source_key: str, dest_key: str) -> None:
+        if bare_404 and source_key == lost:
+            raise _storage_error("404", 404)
+        await copy_object(source_key, dest_key)
+
+    monkeypatch.setattr(bench.s3, "copy_object", _copy)
     deleted: list[str] = []
     delete_object = bench.s3.delete_object
 

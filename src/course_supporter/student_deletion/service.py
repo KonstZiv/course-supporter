@@ -100,7 +100,6 @@ from course_supporter.storage.orm import (
     BillingReservation,
     BillingTestBatch,
     ExternalServiceCall,
-    HomeworkStatus,
     HomeworkSubmission,
     Job,
     PortalSignup,
@@ -117,9 +116,11 @@ from course_supporter.storage.orm import (
 )
 from course_supporter.student_deletion.file_names import NameReplacer, name_replacer
 from course_supporter.student_deletion.holds import (
-    cancel_held,
+    FINISHED_STATUSES,
+    IdleSubmissions,
+    cancel_idle,
     fresh,
-    held_submissions,
+    idle_submissions,
     open_checkouts,
 )
 from course_supporter.student_deletion.leftovers import find_leftovers
@@ -153,18 +154,6 @@ UNUSABLE_PASSWORD_HASH: Final = "!deleted"  # noqa: S105 - a marker, no secret
 """Not an argon2 hash: :func:`.auth.student_passwords.verify_password` answers
 False for every password."""
 
-FINISHED_STATUSES: Final = frozenset(
-    {
-        HomeworkStatus.COMPLETED.value,
-        HomeworkStatus.DELIVERED.value,
-        HomeworkStatus.REJECTED.value,
-        HomeworkStatus.MISMATCH.value,
-        HomeworkStatus.FAILED.value,
-    }
-)
-"""A submission in any other status refuses the deletion, unless it is held
-with no job in flight: those the run ends itself (:mod:`.holds`)."""
-
 EMAIL_COUNTERS: Final = ("login_by_email_email",)
 """Rate-limit counters keyed by an e-mail (``api/routes/portal_join.py``)."""
 
@@ -173,6 +162,10 @@ STUDENT_COUNTERS: Final = ("join_course_student",)
 
 RETRY_DELAYS_S: tuple[float, ...] = (1.0, 3.0, 9.0)
 """Pauses between the attempts of an after-commit step (len + 1 attempts)."""
+
+NO_SUCH_OBJECT: Final = frozenset({"NoSuchKey", "404"})
+"""The storage's answers that say the object is not there. Another 404,
+``NoSuchBucket``, is a wrong setting and says nothing about the object."""
 
 _DELETED: Final = "deleted"
 """``PlaceCount.fields`` of a place whose rows are deleted."""
@@ -251,6 +244,8 @@ class DeletionReport:
     e-mail is one of this student's."""
     held_submissions: int = 0
     """Held submissions the run ends, their reserves released."""
+    stuck_submissions: int = 0
+    """The same for those stuck in an intermediate status."""
     checkouts: list[datetime] = field(default_factory=list)
     """When each checkout that no purchase answered was opened."""
     fresh_checkouts: int = 0
@@ -258,6 +253,9 @@ class DeletionReport:
     unconfirmed_signups: int = 0
     """Pending signup requests under an address of the student's that they
     never confirmed: left as they are."""
+    missing_files: list[uuid.UUID] = field(default_factory=list)
+    """Submissions whose file the storage does not have: nothing was copied,
+    ``file_url`` names the neutral key all the same. Known after a real run."""
     redis_checked: bool = True
     failed_steps: list[str] = field(default_factory=list)
     """After-commit steps that failed after every retry: ``storage``, ``redis``."""
@@ -398,7 +396,7 @@ class _Context:
     name_changes: list[_NameChange]
     account_ids: list[uuid.UUID]
     student_rules: int
-    held: list[uuid.UUID]
+    idle: IdleSubmissions
     unfinished: int
     reserves: int
     checkouts: list[datetime]
@@ -818,16 +816,17 @@ async def _gather(
     student: Student,
     now: datetime,
     *,
-    held: list[uuid.UUID],
+    idle: IdleSubmissions,
     lock: bool,
 ) -> _Context:
     """Everything the run writes, and what the dry run reports, read once.
 
-    ``held`` — the held submissions, already ended in a real run; they and
+    ``idle`` — the idle submissions, already ended in a real run; they and
     their reserves refuse nothing. ``lock`` holds the student's accounts until
     the transaction ends, so that none of their units or checkouts changes
     meanwhile. A checkout the provider is being asked for right now has no row
-    yet and is not seen: its row comes after the commit, on a closed account.
+    yet and is not seen; it waits for this lock and is then refused
+    (``billing.payments.checkout.start_checkout``).
     """
     sid = student.id
     addresses, confirmed = await _addresses_of(session, sid)
@@ -849,7 +848,8 @@ async def _gather(
     if lock:
         for account_id in account_ids:
             await lock_account(session, account_id)
-    held_keys = [review_key(submission_id) for submission_id in held]
+    idle_ids = idle.ids
+    idle_keys = [review_key(submission_id) for submission_id in idle_ids]
     return _Context(
         tenant_id=tenant_id,
         student=student,
@@ -869,11 +869,11 @@ async def _gather(
             BillingPaymentRule.scope == RuleScope.STUDENT.value,
             BillingPaymentRule.student_id == sid,
         ),
-        held=held,
+        idle=idle,
         unfinished=sum(
             1
             for s in submissions
-            if s.status not in FINISHED_STATUSES and s.id not in held
+            if s.status not in FINISHED_STATUSES and s.id not in idle_ids
         ),
         reserves=await _scalar_count(
             session,
@@ -881,7 +881,7 @@ async def _gather(
             BillingReservation.state == ReservationState.ACTIVE.value,
             or_(
                 BillingReservation.action_kind != ActionKind.REVIEW.value,
-                BillingReservation.action_key.not_in(held_keys),
+                BillingReservation.action_key.not_in(idle_keys),
             ),
         ),
         checkouts=await open_checkouts(session, account_ids),
@@ -1046,13 +1046,16 @@ def _report_places(
     *,
     renames: list[_Rename],
     name_changes: list[_NameChange],
+    objects: int,
     accounts: int,
     rules: int,
     counters: int,
-    held: int,
+    cancelled: int,
 ) -> list[PlaceCount]:
     places = [
-        PlaceCount("homework_submissions", "status, error_message (cancelled)", held),
+        PlaceCount(
+            "homework_submissions", "status, error_message (cancelled)", cancelled
+        ),
         *(PlaceCount(p.place, p.fields, n) for p, n in counted),
     ]
     moved = sum(1 for r in renames if r.moves)
@@ -1070,7 +1073,7 @@ def _report_places(
     places += [
         PlaceCount("billing_accounts", "closed and anonymized", accounts),
         PlaceCount("billing_payment_rules", "student rules ended", rules),
-        PlaceCount("storage", "objects renamed", moved),
+        PlaceCount("storage", "objects renamed", objects),
         PlaceCount("redis", "rate-limit counters deleted", counters),
     ]
     return places
@@ -1133,12 +1136,22 @@ def _sha256(data: bytes) -> str:
 
 async def _copy_files(
     s3: S3Client, renames: list[_Rename], copied: list[_Rename]
-) -> None:
+) -> list[uuid.UUID]:
     """Copy each file to its neutral key and check the copy byte for byte;
-    ``copied`` collects what was written, for the caller's undo."""
+    ``copied`` collects what was written, for the caller's undo. The answer is
+    the submissions whose file the storage says it does not have: there is
+    nothing to copy, and a file lost long ago must not stop the deletion
+    (the operator's decision of 24.12, option A)."""
+    missing: list[uuid.UUID] = []
     for rename in renames:
         try:
-            await s3.copy_object(rename.old_key, rename.new_key)
+            try:
+                await s3.copy_object(rename.old_key, rename.new_key)
+            except ClientError as exc:
+                if exc.response.get("Error", {}).get("Code") not in NO_SUCH_OBJECT:
+                    raise
+                missing.append(rename.submission_id)
+                continue
             copied.append(rename)
             original = await s3.get_object(rename.old_key, log_key=False)
             copy = await s3.get_object(rename.new_key)
@@ -1152,6 +1165,7 @@ async def _copy_files(
                 f"submission {rename.submission_id}: the copy of its file "
                 "differs from the original; nothing changed"
             )
+    return missing
 
 
 async def _retrying(step: str, op: Callable[[], Awaitable[object]]) -> bool:
@@ -1280,10 +1294,10 @@ async def delete_student(
             tenant_id = await resolve_tenant(session, tenant)
             student = await _load_student(session, tenant_id, student_id, lock=True)
             await _refuse_deleted(session, s3, student)
-            held = await held_submissions(session, student_id, lock=True)
-            await cancel_held(session, held, now)
+            idle = await idle_submissions(session, student_id, now, lock=True)
+            await cancel_idle(session, idle.ids, now)
             context = await _gather(
-                session, s3, tenant_id, student, now, held=held, lock=True
+                session, s3, tenant_id, student, now, idle=idle, lock=True
             )
             _refuse_under_way(context, now)
             written = await _write(session, context, now)
@@ -1292,7 +1306,7 @@ async def delete_student(
             anonymized = await anonymize_student_accounts(
                 session, student_id, actor=actor, now=now
             )
-            await _copy_files(s3, context.moves, copied)
+            missing = await _copy_files(s3, context.moves, copied)
             committing = True
     except BaseException as exc:
         if not copied and not committing:
@@ -1332,12 +1346,22 @@ async def delete_student(
         active_reserves=0,
         batches=context.batches,
         same_email_elsewhere=context.same_email_elsewhere,
-        held_submissions=len(context.held),
+        held_submissions=len(context.idle.held),
+        stuck_submissions=len(context.idle.stuck),
         checkouts=context.checkouts,
         unconfirmed_signups=context.unconfirmed_signups,
+        missing_files=missing,
     )
+    if missing:
+        logger.warning(
+            "student_deletion_file_not_found",
+            student_id=str(student_id),
+            submission_ids=[str(i) for i in missing],
+        )
 
-    failed = await _delete_old_objects(s3, context.moves)
+    # Not the key of a missing file: should its object come back, it is the
+    # only copy of the work.
+    failed = await _delete_old_objects(s3, copied)
     if failed:
         report.failed_steps.append("storage")
         logger.error(
@@ -1362,10 +1386,11 @@ async def delete_student(
         written,
         renames=context.renames,
         name_changes=context.name_changes,
+        objects=len(copied),
         accounts=len(anonymized.account_ids),
         rules=len(anonymized.ended_rule_ids),
         counters=counters,
-        held=len(context.held),
+        cancelled=len(context.idle.ids),
     )
     logger.info(
         "student_deleted",
@@ -1386,7 +1411,8 @@ def _refuse_under_way(context: _Context, now: datetime) -> None:
         raise DeletionRefusedError(
             f"student {student_id} has {context.unfinished} unfinished "
             f"submission(s) and {context.reserves} active reserve(s); "
-            "run again once they have finished; nothing changed"
+            "run again once they have finished (one that no job goes on with is "
+            "cancelled by the run an hour after its last change); nothing changed"
         )
     if recent := fresh(context.checkouts, now):
         raise DeletionRefusedError(
@@ -1410,9 +1436,9 @@ async def _dry_run(
         tenant_id = await resolve_tenant(session, tenant)
         student = await _load_student(session, tenant_id, student_id, lock=False)
         await _refuse_deleted(session, s3, student)
-        held = await held_submissions(session, student_id, lock=False)
+        idle = await idle_submissions(session, student_id, now, lock=False)
         context = await _gather(
-            session, s3, tenant_id, student, now, held=held, lock=False
+            session, s3, tenant_id, student, now, idle=idle, lock=False
         )
         counted = [(p, await _count(session, p)) for p in context.places]
     counters, checked = 0, redis is not None
@@ -1429,16 +1455,18 @@ async def _dry_run(
             counted,
             renames=context.renames,
             name_changes=context.name_changes,
+            objects=len(context.moves),
             accounts=len(context.account_ids),
             rules=context.student_rules,
             counters=counters,
-            held=len(context.held),
+            cancelled=len(context.idle.ids),
         ),
         unfinished_submissions=context.unfinished,
         active_reserves=context.reserves,
         batches=context.batches,
         same_email_elsewhere=context.same_email_elsewhere,
-        held_submissions=len(context.held),
+        held_submissions=len(context.idle.held),
+        stuck_submissions=len(context.idle.stuck),
         checkouts=context.checkouts,
         fresh_checkouts=len(fresh(context.checkouts, now)),
         unconfirmed_signups=context.unconfirmed_signups,

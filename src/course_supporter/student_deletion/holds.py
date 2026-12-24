@@ -1,12 +1,17 @@
-"""What stands in a deletion's way: held submissions, checkouts under way.
+"""What stands in a deletion's way: idle submissions, checkouts under way.
 
 * **Held submissions** — a review that waits (for units, for the task's
   criteria list, for a ceiling to be raised — frozen in ``received``) and has
   no job in flight. Nothing but a continuation would ever end it, and a
   continuation needs a live payer, so the deletion ends it itself
-  (:func:`cancel_held`, the operator's decision of 23.12, option A):
+  (:func:`cancel_idle`, the operator's decision of 23.12, option A):
   ``rejected`` with :data:`CANCELLED_REASON`, its reserve released the way a
   failed review's is, nothing charged.
+* **Stuck submissions** — in an intermediate status (``safety_ok``,
+  ``sanity_ok``, ``reviewing``) with no job in flight and no change for
+  :data:`STUCK_AFTER`: the worker died, and nothing will ever end them. They
+  are cancelled the same way (the operator's decision of 24.12, option A). One
+  that changed later refuses the deletion.
 * **Open checkouts** — a payment page the student opened and no purchase
   answered (:func:`open_checkouts`). While one is fresh
   (:data:`CHECKOUT_WAIT`), a payment may still arrive, and it would arrive at a
@@ -16,6 +21,7 @@
 from __future__ import annotations
 
 import uuid
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Final
 
@@ -35,6 +41,18 @@ from course_supporter.storage.orm import (
     Job,
 )
 
+FINISHED_STATUSES: Final = frozenset(
+    {
+        HomeworkStatus.COMPLETED.value,
+        HomeworkStatus.DELIVERED.value,
+        HomeworkStatus.REJECTED.value,
+        HomeworkStatus.MISMATCH.value,
+        HomeworkStatus.FAILED.value,
+    }
+)
+"""A submission in any other status refuses the deletion, unless it is idle:
+those the run ends itself."""
+
 HELD_STATUSES: Final = (
     HomeworkStatus.AWAITING_FUNDS.value,
     HomeworkStatus.AWAITING_CRITERIA.value,
@@ -42,28 +60,50 @@ HELD_STATUSES: Final = (
 )
 """The statuses a submission waits in; it is held when no job goes on with it."""
 
+STUCK_AFTER: Final = timedelta(hours=1)
+"""How long a submission in an intermediate status has not changed when nobody
+goes on with it."""
+
 CANCELLED_REASON: Final = "cancelled_account_deleted"
-"""``error_message`` of a held submission the deletion ended (``rejected``)."""
+"""``error_message`` of an idle submission the deletion ended (``rejected``)."""
 
 CHECKOUT_WAIT: Final = timedelta(hours=24)
 """How long a payment for an opened checkout may be on its way."""
 
 
-async def held_submissions(
-    session: AsyncSession, student_id: uuid.UUID, *, lock: bool
-) -> list[uuid.UUID]:
-    """The student's held submissions, oldest first.
+@dataclass(frozen=True, slots=True)
+class IdleSubmissions:
+    """The unfinished submissions no job goes on with, oldest first."""
 
-    ``lock`` keeps them held until the transaction ends: a continuation links
+    held: list[uuid.UUID] = field(default_factory=list)
+    stuck: list[uuid.UUID] = field(default_factory=list)
+
+    @property
+    def ids(self) -> list[uuid.UUID]:
+        """Both: what the deletion cancels."""
+        return [*self.held, *self.stuck]
+
+
+async def idle_submissions(
+    session: AsyncSession, student_id: uuid.UUID, now: datetime, *, lock: bool
+) -> IdleSubmissions:
+    """The student's held and stuck submissions (module docstring).
+
+    ``lock`` keeps them idle until the transaction ends: a continuation links
     its new job to the submission's row (``create_homework_job``), so it has
     either done so before this read, and the job is seen, or waits — and its
     run then finds the submission ended and leaves it.
     """
     stmt = (
-        select(HomeworkSubmission.id, HomeworkSubmission.job_id)
+        select(
+            HomeworkSubmission.id,
+            HomeworkSubmission.job_id,
+            HomeworkSubmission.status,
+            HomeworkSubmission.updated_at,
+        )
         .where(
             HomeworkSubmission.student_id == student_id,
-            HomeworkSubmission.status.in_(HELD_STATUSES),
+            HomeworkSubmission.status.not_in(FINISHED_STATUSES),
             HomeworkSubmission.deleted_at.is_(None),
         )
         .order_by(HomeworkSubmission.created_at, HomeworkSubmission.id)
@@ -86,23 +126,35 @@ async def held_submissions(
     ).all()
     jobs = {job.id for job in in_flight}
     subjects = {job.subject_id for job in in_flight}
-    return [r.id for r in rows if r.id not in subjects and r.job_id not in jobs]
+    free = [r for r in rows if r.id not in subjects and r.job_id not in jobs]
+    return IdleSubmissions(
+        held=[r.id for r in free if r.status in HELD_STATUSES],
+        stuck=[
+            r.id
+            for r in free
+            if r.status not in HELD_STATUSES and now - r.updated_at >= STUCK_AFTER
+        ],
+    )
 
 
-async def cancel_held(
+async def cancel_idle(
     session: AsyncSession, submission_ids: list[uuid.UUID], now: datetime
 ) -> None:
-    """End the held submissions: ``rejected``, their reserves released.
+    """End the idle submissions: ``rejected``, their reserves released.
 
     Not ``failed``: that status leads back to ``received``, and a continuation
     that read the held submissions before the deletion would send the work of a
-    deleted student to a review. ``rejected`` leads nowhere. A hold reaches it
-    through ``received``, the one way on the status table has for it.
+    deleted student to a review. ``rejected`` leads nowhere. The status table
+    has one way to it, through ``received``: a hold goes there straight, a
+    stuck submission through ``failed``.
     """
     repository = HomeworkRepository(session)
     for submission_id in submission_ids:
         submission = await repository.get_by_id(submission_id)
-        if submission is not None and submission.status != HomeworkStatus.RECEIVED:
+        status = submission.status if submission is not None else None
+        if status not in HELD_STATUSES:
+            await repository.update_status(submission_id, HomeworkStatus.FAILED.value)
+        if status != HomeworkStatus.RECEIVED:
             await repository.update_status(submission_id, HomeworkStatus.RECEIVED.value)
         await repository.update_status(
             submission_id,

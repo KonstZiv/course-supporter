@@ -88,6 +88,11 @@ def render(report: DeletionReport) -> str:
                 f"{report.held_submissions} held submission(s) to be cancelled "
                 "(status rejected), their reserves released, nothing charged"
             )
+        if report.stuck_submissions:
+            lines.append(
+                f"{report.stuck_submissions} stuck submission(s) to be cancelled the "
+                "same way: no job goes on with them, no change for an hour"
+            )
         lines.append(
             f"in progress: {report.unfinished_submissions} unfinished "
             f"submission(s), {report.active_reserves} active reserve(s)"
@@ -135,6 +140,10 @@ def render(report: DeletionReport) -> str:
         )
     else:
         lines.append("same confirmed e-mail in other tenants: none")
+    lines.extend(
+        f"submission file not found: {str(submission_id)[:8]}"
+        for submission_id in report.missing_files
+    )
     if report.failed_steps:
         lines.append(
             "FAILED after the commit: "

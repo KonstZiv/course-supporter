@@ -20,7 +20,7 @@ import contextlib
 import hashlib
 import json
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -29,6 +29,7 @@ import psycopg
 import pytest
 import structlog
 from arq.connections import ArqRedis
+from botocore.exceptions import ClientError, EndpointConnectionError
 from scripts import student_admin
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.exc import DBAPIError
@@ -47,6 +48,14 @@ from course_supporter.billing.kinds import (
     ReservationState,
     RuleScope,
 )
+from course_supporter.billing.payments.catalog import Catalog, Package
+from course_supporter.billing.payments.checkout import (
+    PaymentUnavailableError,
+    start_checkout,
+)
+from course_supporter.billing.payments.fake import FakeProvider
+from course_supporter.billing.payments.port import Checkout, CheckoutRequest
+from course_supporter.billing.payments.registry import ProviderRegistry
 from course_supporter.config import RateLimit, get_settings
 from course_supporter.homework.path_continuation import start_continuation_job
 from course_supporter.homework.review_assembler import assemble_review
@@ -1225,14 +1234,42 @@ async def test_h_an_active_reserve_refuses_the_run(
     assert student is not None and student.deleted_at is not None
 
 
+def _storage_error(code: str, status: int) -> ClientError:
+    response: Any = {
+        "Error": {"Code": code},
+        "ResponseMetadata": {"HTTPStatusCode": status},
+    }
+    return ClientError(response, "CopyObject")
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        _storage_error("AccessDenied", 403),
+        _storage_error("ServiceUnavailable", 503),
+        # Also a 404, but of the whole bucket: a wrong setting, not a lost file.
+        _storage_error("NoSuchBucket", 404),
+        EndpointConnectionError(endpoint_url="http://storage"),
+    ],
+    ids=["access", "5xx", "bucket", "network"],
+)
 async def test_h_a_copy_that_fails_changes_nothing(
     session_factory: async_sessionmaker[AsyncSession],
     s3_client: S3Client,
     arq_redis: ArqRedis,
     seeded: Seeded,
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
 ) -> None:
-    # The archive's object is gone: its copy fails after the file's succeeded.
-    await s3_client.delete_object(seeded.old_keys[seeded.project_sub])
+    # The archive's copy fails after the file's succeeded.
+    copy_object = s3_client.copy_object
+
+    async def _copy(source_key: str, dest_key: str) -> None:
+        if source_key == seeded.old_keys[seeded.project_sub]:
+            raise error
+        await copy_object(source_key, dest_key)
+
+    monkeypatch.setattr(s3_client, "copy_object", _copy)
     tables = await _table_counts(session_factory)
 
     with pytest.raises(DeletionRefusedError, match="could not be copied"):
@@ -1841,6 +1878,191 @@ async def test_j_a_held_submission_with_a_job_refuses_the_run(bench: Bench) -> N
     assert await _untouched(bench.factory, bench.s3, seeded) == before
     held = await bench.submission(seeded.file_sub)
     assert held.status == "awaiting_criteria"
+
+
+async def _stick(bench: Bench, status: str, age: timedelta) -> None:
+    """The project submission in an intermediate ``status`` that nothing goes
+    on with, its units reserved, last changed ``age`` ago."""
+    await _hold(bench, status)
+    changed = datetime.now(UTC) - age
+    await bench.submission(bench.seeded.project_sub, updated_at=changed)
+
+
+@pytest.mark.parametrize("status", ["safety_ok", "sanity_ok", "reviewing"])
+async def test_k_a_long_stuck_submission_is_cancelled(
+    bench: Bench, status: str
+) -> None:
+    seeded = bench.seeded
+    await _stick(bench, status, timedelta(hours=1, minutes=1))
+
+    dry = await bench.run(dry_run=True)
+    await bench.run()
+
+    assert (dry.stuck_submissions, dry.held_submissions) == (1, 0)
+    assert (dry.unfinished_submissions, dry.active_reserves) == (0, 0)
+    assert "1 stuck submission(s) to be cancelled" in student_admin.render(dry)
+    stuck = await bench.submission(seeded.project_sub)
+    assert (stuck.status, stuck.error_message) == (
+        "rejected",
+        "cancelled_account_deleted",
+    )
+    async with bench.factory() as session:
+        reserved = BillingReservation.action_key == str(seeded.project_sub)
+        states = await session.execute(select(BillingReservation.state).where(reserved))
+        moved = await session.execute(
+            select(BillingMovement.kind).where(
+                BillingMovement.action_key == str(seeded.project_sub)
+            )
+        )
+        assert states.scalar_one() == ReservationState.RELEASED.value
+        assert MovementKind.DEBIT.value not in set(moved.scalars())
+    assert await _deleted(bench)
+    await _works_are_whole(bench)
+
+
+async def test_k_a_submission_changed_within_the_hour_refuses_the_run(
+    bench: Bench,
+) -> None:
+    await _stick(bench, "reviewing", timedelta(minutes=58))
+    before = await _untouched(bench.factory, bench.s3, bench.seeded)
+
+    dry = await bench.run(dry_run=True)
+    assert (dry.stuck_submissions, dry.unfinished_submissions) == (0, 1)
+    with pytest.raises(DeletionRefusedError, match="1 unfinished submission"):
+        await bench.run()
+
+    assert await _untouched(bench.factory, bench.s3, bench.seeded) == before
+    fresh = await bench.submission(bench.seeded.project_sub)
+    assert fresh.status == "reviewing"
+
+
+@pytest.mark.parametrize("job_status", ["queued", "active"])
+async def test_k_a_stuck_submission_with_a_job_refuses_the_run(
+    bench: Bench, job_status: str
+) -> None:
+    seeded = bench.seeded
+    long_ago = datetime.now(UTC) - timedelta(days=2)
+    await bench.submission(seeded.file_sub, status="reviewing", updated_at=long_ago)
+    await bench.change(Job, Job.id == seeded.job_id, status=job_status)
+    before = await _untouched(bench.factory, bench.s3, seeded)
+
+    dry = await bench.run(dry_run=True)
+    assert (dry.stuck_submissions, dry.unfinished_submissions) == (0, 1)
+    with pytest.raises(DeletionRefusedError, match="1 unfinished submission"):
+        await bench.run()
+
+    assert await _untouched(bench.factory, bench.s3, seeded) == before
+
+
+async def test_k_a_file_the_storage_does_not_have_stops_nothing(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seeded = bench.seeded
+    lost = seeded.old_keys[seeded.file_sub]
+    await bench.s3.delete_object(lost)
+    deleted: list[str] = []
+    delete_object = bench.s3.delete_object
+
+    async def _delete(key: str, **kwargs: Any) -> None:
+        deleted.append(key)
+        await delete_object(key, **kwargs)
+
+    monkeypatch.setattr(bench.s3, "delete_object", _delete)
+    report = await bench.run()
+
+    assert await _deleted(bench)
+    assert report.failed_steps == []
+    assert report.missing_files == [seeded.file_sub]
+    out = student_admin.render(report)
+    assert f"submission file not found: {str(seeded.file_sub)[:8]}\n" in out + "\n"
+    assert report.rows("storage") == 1  # the project's archive alone
+    stored = await bench.submission(seeded.file_sub)
+    folder = lost.rsplit("/", 1)[0]
+    assert bench.s3.extract_key(stored.file_url) == f"{folder}/submission.py"
+    assert stored.original_filename == "submission.py"
+    assert await bench.hits() == {}
+    # Nobody deletes the old key: should the object come back, it is the work.
+    assert lost not in deleted
+    archive = await bench.submission(seeded.project_sub)
+    key = bench.s3.extract_key(archive.file_url)
+    assert key is not None
+    assert await bench.s3.get_object(key) == seeded.contents[seeded.project_sub]
+
+
+class _AsksFirst(FakeProvider):
+    """The fake provider; ``meanwhile`` runs while it is being asked."""
+
+    def __init__(self, meanwhile: Callable[[], Awaitable[object]]) -> None:
+        super().__init__()
+        self._meanwhile = meanwhile
+
+    async def create_checkout(self, request: CheckoutRequest) -> Checkout:
+        await self._meanwhile()
+        return await super().create_checkout(request)
+
+
+async def _buy(bench: Bench, provider: FakeProvider, account: BillingAccount) -> None:
+    starter = Package(id="starter", units=10, prices_minor={"EUR": 100}, active=True)
+    async with bench.factory() as session:
+        await start_checkout(
+            session,
+            registry=ProviderRegistry([provider]),
+            catalog=Catalog(
+                packages=(starter,), providers={provider.name: {"starter": "x"}}
+            ),
+            account=account,
+            package_id="starter",
+            provider_name=None,
+            language="ukr",
+            return_page="https://campus.example/billing",
+        )
+        await session.commit()
+
+
+async def _account_of(bench: Bench) -> BillingAccount:
+    where = BillingAccount.id == bench.seeded.account_id
+    await bench.change(BillingAccount, where, test_purchase_allowed=True)
+    async with bench.factory() as session:
+        account = await session.get(BillingAccount, bench.seeded.account_id)
+    assert account is not None
+    return account
+
+
+async def _checkouts_of(bench: Bench) -> int:
+    async with bench.factory() as session:
+        own = BillingCheckout.account_id == bench.seeded.account_id
+        found = await session.execute(select(func.count()).where(own))
+    return found.scalar_one()
+
+
+async def test_k_no_checkout_opens_on_an_account_closed_by_the_deletion(
+    bench: Bench,
+) -> None:
+    await _account_of(bench)
+    await bench.run()
+    async with bench.factory() as session:
+        account = await session.get(BillingAccount, bench.seeded.account_id)
+    assert account is not None and account.test_purchase_allowed
+    provider = FakeProvider()
+
+    with pytest.raises(PaymentUnavailableError):
+        await _buy(bench, provider, account)
+
+    assert provider.checkouts == {}  # the provider was not asked
+    assert await _checkouts_of(bench) == 0
+
+
+async def test_k_an_account_closed_while_the_provider_is_asked_gets_no_checkout(
+    bench: Bench,
+) -> None:
+    """The page's address never reaches the payer, so nothing is paid."""
+    account = await _account_of(bench)
+
+    with pytest.raises(PaymentUnavailableError):
+        await _buy(bench, _AsksFirst(bench.run), account)
+
+    assert await _deleted(bench)
+    assert await _checkouts_of(bench) == 0
 
 
 async def _open_checkout(bench: Bench, age: timedelta) -> datetime:

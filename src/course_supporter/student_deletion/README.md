@@ -177,6 +177,11 @@ same confirmed e-mail in other tenants: none
    - завдання подач (`jobs`: `input_params`, `result_data`, `stage_progress`,
      `error_message`) і помилки в їхніх рядках реєстру
      (`external_service_calls.error_message`); оцінки вартості подач (`action_cost_estimates`).
+     Коментар і репліки студента не пишуться в `input_params` (лише `submission_id`),
+     `result_data` (порожній) і `stage_progress` (стадії та їхні стани) — замок
+     `tests/integration/test_student_deletion_jobs_db.py`, тож затирати там нічого.
+     `error_message` — текст винятку: помилка бази може повторити в ньому записане значення,
+     разом із реплікою чи коментарем, і видалення цього не затирає.
 
    Структуроване значення (`quote_file`, місце `назва:рядки`) і вільний текст — одним
    правилом: назва ціла й окремо (не частина довшого слова: `a.py` у `data.py` не
@@ -286,6 +291,7 @@ same confirmed e-mail in other tenants: none
 | `homework_submissions.student_note`, `webhook_url`; `remark_comments.body` (лише студента), `student_feedback.text` | особисте поза роботою | NULL / маркер |
 | репліки студента в пізніших рецензіях: `review_result.replies[].said`, той самий текст у `review_markdown` | особисте поза роботою | маркер |
 | `external_service_calls.input_text`, `output_text` викликів для подач студента | особисте поза роботою (коментар, репліки дослівно) | маркер |
+| `jobs` подач: `input_params` (`submission_id`), `result_data` (порожній), `stage_progress` (стадії та їхні стани) | коментаря й реплік не отримують | без змін, крім старої назви файла (нижче) |
 | `homework_submissions.original_filename` | особисте поза роботою (ім'я файлу) | нейтральне `submission.<розширення>` |
 | `homework_submissions.file_url`, ключ об'єкта — старий, з іменем файлу | особисте поза роботою (ім'я файлу) | `…/submission.<розширення>`, об'єкт скопійовано байт у байт |
 | `homework_submissions.file_url`, ключ об'єкта — згенерований `…/upload.<розширення>` (з #777), `…/answers.json` | назва платформи | без змін |

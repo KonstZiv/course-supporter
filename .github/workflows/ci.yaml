@@ -230,6 +230,33 @@ jobs:
 
           $EDGE run --rm -T nginx nginx -t
 
+      # nginx -t cannot see where a request goes. A stand-in for netdata answers
+      # with the URI that reached it, and the running stack is asked through it.
+      - name: Netdata route
+        run: |
+          set -euo pipefail
+          export NETDATA_HTPASSWD_FILE="$RUNNER_TEMP/netdata.htpasswd"
+          printf 'ci:%s\n' "$(openssl passwd -apr1 ci-only)" > "$NETDATA_HTPASSWD_FILE"
+          printf 'server { listen 19999; location / { return 200 "$request_uri"; } }\n' \
+            > "$RUNNER_TEMP/netdata-stub.conf"
+          docker run -d --name netdata --network shared-net \
+            -v "$RUNNER_TEMP/netdata-stub.conf:/etc/nginx/conf.d/default.conf:ro" \
+            "$($EDGE config --images nginx)"
+          $EDGE up -d nginx
+
+          ask() {
+            curl -sS -k --retry 10 --retry-delay 1 --retry-all-errors \
+              --resolve api.pythoncourse.me:443:127.0.0.1 "$@"
+          }
+          for path in "" "api/v1/info" "api/v1/data?chart=system.cpu"; do
+            got="$(ask -u ci:ci-only "https://api.pythoncourse.me/netdata/$path")"
+            echo "/netdata/$path -> $got"
+            [ "$got" = "/$path" ]
+          done
+          code="$(ask -o /dev/null -w '%{http_code}' https://api.pythoncourse.me/netdata/api/v1/info)"
+          echo "without a password -> $code"
+          [ "$code" = 401 ]
+
   test:
     name: Tests
     needs: changes

@@ -8,7 +8,7 @@ keywords:
   - what to do
   - signing in
   - handing in work
-last_updated: 2026-12-04
+last_updated: 2026-12-24
 ---
 
 # If something goes wrong
@@ -88,7 +88,6 @@ Find in the tables what you see on the screen: the next column says what to do, 
 |---|---|---|
 | "The checkout page did not open…" | Try again in a minute. If it happens again, write to us | [Units and paying for a review](index.md#units) |
 | You paid for a package, but no units were added | Wait: if the units do not appear within an hour, write to us | [Units and paying for a review](index.md#units) |
-| "The actual cost (…) exceeded the reserve (…)…" | Nothing to do: the review is complete, and the platform covers the rest of the cost | — |
 | There is no "Units" item in the menu | The author of the course pays for reviewing your work — you do not need to buy units | [Units and paying for a review](index.md#units) |
 | Some of your units are gone | A package is valid for six months from the day of purchase; the portal reminds you in advance about units that will soon expire. What happened to your units is shown on the "Units" page | [Units and paying for a review](index.md#units) |
 

@@ -7,9 +7,11 @@ does and does not do is in ``README.md`` next to this file.
 from course_supporter.student_deletion.service import (
     DELETED_TEXT,
     BatchRefund,
+    CommitStateUnknownError,
     DeletionRefusedError,
     DeletionReport,
     PlaceCount,
+    RunProgress,
     StorageCleanup,
     delete_student,
     finish_storage,
@@ -20,9 +22,11 @@ from course_supporter.student_deletion.service import (
 __all__ = [
     "DELETED_TEXT",
     "BatchRefund",
+    "CommitStateUnknownError",
     "DeletionRefusedError",
     "DeletionReport",
     "PlaceCount",
+    "RunProgress",
     "StorageCleanup",
     "delete_student",
     "finish_storage",

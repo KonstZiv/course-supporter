@@ -31,6 +31,7 @@ from course_supporter.api.deps import (
     get_s3_client,
     get_session,
 )
+from course_supporter.api.routes._attachment import attachment_disposition
 from course_supporter.api.schemas import PortalMediaResponse
 from course_supporter.auth.context import StudentContext
 from course_supporter.material_visibility import role_visible_to_student
@@ -176,11 +177,13 @@ async def get_portal_material(
             # R3/R7 (task-code-materials): code is download-only — the
             # presigned URL is signed with an attachment disposition so
             # the browser never renders it in-page (single file and
-            # archive alike). The filename rides the header when known.
-            filename = (material.filename or key.rsplit("/", 1)[-1]).replace('"', "")
+            # archive alike). The filename rides the header when known;
+            # attachment_disposition cleans and encodes it.
             url = await s3.generate_presigned_get_url(
                 key,
-                content_disposition=f'attachment; filename="{filename}"',
+                content_disposition=attachment_disposition(
+                    material.filename or key.rsplit("/", 1)[-1], fallback="material"
+                ),
             )
             return PortalMediaResponse(kind="file", url=url)
         # Text materials (source_type == "text") get a charset-bearing

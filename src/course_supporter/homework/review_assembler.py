@@ -48,6 +48,7 @@ Everything asked for is there.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 
 from course_supporter.models.review_structure import (
@@ -65,6 +66,9 @@ from course_supporter.models.review_structure import (
 from course_supporter.phrasebook import phrases_for
 
 __all__ = ["assemble_review"]
+
+_LINE_BREAK = re.compile(r"\r\n|\n|\r")
+_MARKUP = re.compile(r"[\\`*_\[\]<>|~&]")
 
 
 class MissingPhraseError(KeyError):
@@ -277,9 +281,23 @@ def _score_line(test: TestSection, phrases: Mapping[str, str], language: str) ->
     return _fill(_phrase(phrases, "test.score", language), str(test.score))
 
 
+def _literal(text: str) -> str:
+    """Text that markdown shows as it was written, on one line.
+
+    A line break becomes a space, and the characters of emphasis, code, links,
+    tags, tables, strikethrough and entities (``&lt;``) get a backslash before
+    them. Nothing else is touched.
+    """
+    return _MARKUP.sub(r"\\\g<0>", _LINE_BREAK.sub(" ", text))
+
+
 def _option(option: TestOption) -> str:
-    """An option as the student saw it in the test: its label, then its text."""
-    return f"{option.label}) {option.text}".rstrip()
+    """An option as the student saw it in the test: its label, then its text.
+
+    The text is the author's literal text, not markup, so it is escaped: the
+    review's markdown must not change it (``__init__`` stays ``__init__``).
+    """
+    return f"{option.label}) {_literal(option.text)}".rstrip()
 
 
 def _test_section(

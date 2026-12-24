@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import tempfile
 from collections.abc import AsyncIterator, Collection
 from pathlib import Path, PurePosixPath
@@ -29,6 +30,10 @@ DOWNLOAD_CHUNK_SIZE = 64 * 1024  # 64 KB
 # one constant covers every media kind). A session outliving the TTL → page
 # reload re-issues a fresh link; seamless in-player refresh is DD-6-B.
 PRESIGNED_GET_TTL_SEC = 300 * 60  # 18000 s
+
+
+_SIGNED_QUERY = re.compile(r"\?[^?]*(?:X-Amz-Signature|AWSAccessKeyId)=.*\Z", re.DOTALL)
+"""The query of a presigned link (SigV4 or the older SigV2)."""
 
 
 def sanitize_s3_key(filename: str) -> str:
@@ -284,6 +289,11 @@ class S3Client:
         Supports both path-style (``endpoint/bucket/key``) and
         virtual-host style (``bucket.endpoint/key``) URLs.
 
+        The inverse of :meth:`get_object_url`, which writes the key as it is:
+        everything after the bucket is the key, ``#``, ``?`` and ``;``
+        included (a file name may hold them). Only the query of a presigned
+        link is not part of it.
+
         Args:
             url: Potential S3 URL.
 
@@ -291,21 +301,21 @@ class S3Client:
             Object key if the URL belongs to this client's endpoint/bucket,
             ``None`` otherwise.
         """
-        parsed = urlparse(url)
-        endpoint_parsed = urlparse(self._endpoint_url)
+        scheme, _, address = url.partition("://")
+        host, _, path = address.partition("/")
+        if not scheme or not host:
+            return None
+        path = _SIGNED_QUERY.sub("", path.lstrip("/"))
+        endpoint_host = urlparse(self._endpoint_url).netloc
 
         # Path-style: endpoint/bucket/key (MinIO, B2 path-style)
-        if parsed.netloc == endpoint_parsed.netloc:
-            path = parsed.path.lstrip("/")
-            bucket_prefix = f"{self._bucket}/"
-            if path.startswith(bucket_prefix):
-                return path[len(bucket_prefix) :]
+        bucket_prefix = f"{self._bucket}/"
+        if host == endpoint_host and path.startswith(bucket_prefix):
+            return path.removeprefix(bucket_prefix)
 
         # Virtual-host style: bucket.endpoint/key (AWS, B2 virtual-host)
-        vhost = f"{self._bucket}.{endpoint_parsed.netloc}"
-        if parsed.netloc == vhost:
-            key = parsed.path.lstrip("/")
-            return key if key else None
+        if host == f"{self._bucket}.{endpoint_host}":
+            return path or None
 
         return None
 

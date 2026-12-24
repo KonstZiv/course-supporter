@@ -25,12 +25,15 @@ What is erased, what is kept (step 1 of Б-2, ``README.md`` beside this file):
   ``upload.<extension>``, carries no name and stays, and so does the key that
   is also the project's snapshot. The recorded input and output of the calls
   made for the submissions can repeat the student's comment and replies:
-  both become :data:`DELETED_TEXT`.
+  both become :data:`DELETED_TEXT`. So do the texts that can repeat them
+  besides (:data:`_TRACE_TEXTS`): the error texts of the submissions and of
+  their jobs, and the reasons the safety and sanity checks gave. A submission
+  the run itself ends keeps the platform's reason for that.
 * **The work** — the file's bytes, test answers, reviews, verdicts, quotes,
   explanations — stays, tied to the student row, which is now a
-  marker without personal data (``deleted_at`` set); only the old file name in
-  them is replaced. Submission rows keep counting for the author's statistics
-  and for billing.
+  marker without personal data (``deleted_at`` set); of them only the old file
+  name and the student's replies, where a review repeats them, are replaced.
+  Submission rows keep counting for the author's statistics and for billing.
 * **Legal evidence** — consents and the billing audit log (opaque ids only)
   are not touched. The student's billing accounts are closed and anonymized
   by :func:`.billing.accounts.anonymize_student_accounts` in the same
@@ -60,7 +63,7 @@ import asyncio
 import hashlib
 import unicodedata
 import uuid
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
@@ -303,14 +306,16 @@ class _Place:
 
 @dataclass(frozen=True, slots=True)
 class _NameChange:
-    """One row whose texts name the old file or repeat the student's replies:
-    its new values, and how many occurrences of the name each column had."""
+    """One row whose texts name the old file or can repeat the student's words:
+    its new values, how many occurrences of the name each column had, and which
+    columns of :data:`_TRACE_TEXTS` are blanked."""
 
     model: Any
     row_id: uuid.UUID
     values: dict[Any, Any]
     occurrences: dict[str, int]
     replies: int = 0
+    blanked: frozenset[Any] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -385,6 +390,19 @@ _NAME_TARGETS: Final = (
 """Every place, besides the stored file and ``file_url`` / ``original_filename``,
 where the old file name can stand (addendum 1, step 3 of the inventory). Not
 ``snapshot_manifest``: its paths are files inside the archive, the work's."""
+
+_TRACE_TEXTS: Final[dict[Any, str | None]] = {
+    HomeworkSubmission.error_message: None,
+    HomeworkSubmission.safety_result: "reasoning",
+    HomeworkSubmission.sanity_result: "reason",
+    Job.error_message: None,
+}
+"""The texts of the internal traces that can repeat the student's words: an
+error text carries the values of the statement that failed, and a check gives
+its reason in the model's words. A column with None becomes
+:data:`DELETED_TEXT` whole; in a JSON column only the named key does, so the
+verdicts, codes and numbers stay. Each column is one of
+:data:`_NAME_TARGETS`, which finds the rows."""
 
 
 @dataclass(slots=True)
@@ -861,7 +879,7 @@ async def _gather(
             now,
         ),
         renames=renames,
-        name_changes=await _scan_names(session, submissions, renames),
+        name_changes=await _scan_names(session, submissions, renames, idle_ids),
         account_ids=account_ids,
         student_rules=await _scalar_count(
             session,
@@ -961,9 +979,14 @@ async def _scan_names(
     session: AsyncSession,
     submissions: list[HomeworkSubmission],
     renames: list[_Rename],
+    cancelled: list[uuid.UUID],
 ) -> list[_NameChange]:
-    """Every row of the student's that names an old file, and every review
-    that repeats the student's replies, with its new values."""
+    """Every row of the student's that names an old file, repeats their replies
+    or has a text of :data:`_TRACE_TEXTS`, with its new values.
+
+    ``cancelled`` — the submissions the run ends: their error text is the
+    platform's own reason for that, and stays.
+    """
     changes: list[_NameChange] = []
     for replacer, group in _by_names(submissions, renames):
         subs = [s.id for s in group]
@@ -975,7 +998,7 @@ async def _scan_names(
                 )
             )
             for row in rows.tuples():
-                change = _name_change(target, row, replacer)
+                change = _name_change(target, row, replacer, cancelled)
                 if change is not None:
                     changes.append(change)
     named_jobs = [c.row_id for c in changes if c.model is Job]
@@ -984,15 +1007,36 @@ async def _scan_names(
     ):
         # The soft-delete trigger would refuse the rewrite.
         raise DeletionRefusedError(
-            "a soft-deleted job of the student's submissions names the file; "
-            "nothing changed"
+            "a soft-deleted job of the student's submissions names the file "
+            "or holds an error text; nothing changed"
         )
     return changes
 
 
+def _blank_traces(values: dict[Any, Any], *, keep_error: bool) -> dict[Any, Any]:
+    """The new values of the columns of :data:`_TRACE_TEXTS` among ``values``
+    that still hold a text; ``keep_error`` leaves the error text as it is."""
+    blanked: dict[Any, Any] = {}
+    for column, value in values.items():
+        if value is None or column not in _TRACE_TEXTS:
+            continue
+        key = _TRACE_TEXTS[column]
+        if key is None:
+            if not keep_error and value != DELETED_TEXT:
+                blanked[column] = DELETED_TEXT
+        elif isinstance(value, dict) and value.get(key) not in (None, DELETED_TEXT):
+            blanked[column] = {**value, key: DELETED_TEXT}
+    return blanked
+
+
 def _name_change(
-    target: _NameTarget, row: tuple[Any, ...], replacer: NameReplacer
+    target: _NameTarget,
+    row: tuple[Any, ...],
+    replacer: NameReplacer,
+    cancelled: Collection[uuid.UUID] = (),
 ) -> _NameChange | None:
+    """The new values of one row of ``target``, or None when nothing changes:
+    the student's words blanked first, then the old file name replaced."""
     row_id, *stored = row
     values = dict(zip(target.columns, stored, strict=True))
     new_values: dict[Any, Any] = {}
@@ -1010,6 +1054,13 @@ def _name_change(
         if replies:
             new_values = {review: blanked, markdown: text_}
             values |= new_values
+    # Before the names too: a blanked text has no name left to replace.
+    traces = _blank_traces(
+        values,
+        keep_error=target.model is HomeworkSubmission and row_id in cancelled,
+    )
+    new_values |= traces
+    values |= traces
     for column, value in values.items():
         if value is None:
             continue
@@ -1022,7 +1073,9 @@ def _name_change(
             occurrences[column.key] = found
     if not new_values:
         return None
-    return _NameChange(target.model, row_id, new_values, occurrences, replies)
+    return _NameChange(
+        target.model, row_id, new_values, occurrences, replies, frozenset(traces)
+    )
 
 
 def _name_places(changes: list[_NameChange]) -> list[PlaceCount]:
@@ -1039,6 +1092,19 @@ def _name_places(changes: list[_NameChange]) -> list[PlaceCount]:
         for (table, column), n in totals.items()
         if n
     ]
+
+
+def _trace_places(changes: list[_NameChange]) -> list[PlaceCount]:
+    """Rows whose text of the traces is blanked, by table and column; a column
+    with none is left out."""
+    places: list[PlaceCount] = []
+    for column, key in _TRACE_TEXTS.items():
+        rows = sum(1 for change in changes if column in change.blanked)
+        if rows:
+            name = column.key if key is None else f"{column.key}.{key}"
+            table = column.class_.__tablename__
+            places.append(PlaceCount(table, f"{name} (text blanked)", rows))
+    return places
 
 
 def _report_places(
@@ -1068,6 +1134,7 @@ def _report_places(
         ),
         PlaceCount("homework_submissions", "original_filename", len(renames)),
         PlaceCount("homework_submissions", "file_url (file renamed)", moved),
+        *_trace_places(name_changes),
         *_name_places(name_changes),
     ]
     places += [

@@ -1460,15 +1460,15 @@ async def test_i_a_generated_key_stays_and_the_name_still_goes(bench: Bench) -> 
     key = f"{old_key.rsplit('/', 1)[0]}/upload.py"
     await bench.s3.copy_object(old_key, key)
     await bench.s3.delete_object(old_key)
-    other = {"reason": "upload.py is a file of someone's text"}
+    other = {"source": "normalizer", "reason": "upload.py is a file of someone's text"}
     url = bench.s3.get_object_url(key)
-    await bench.submission(file_sub, file_url=url, sanity_result=other)
+    await bench.submission(file_sub, file_url=url, safety_result=other)
 
     report = await bench.run()
 
     stored = await bench.submission(file_sub)
     assert (stored.file_url, stored.original_filename) == (url, "submission.py")
-    assert stored.sanity_result == other
+    assert stored.safety_result == other
     assert report.rows("storage") == 1  # the project's old key alone
     assert await bench.s3.get_object(key) == bench.seeded.contents[file_sub]
     assert await bench.hits() == {}
@@ -2172,3 +2172,155 @@ async def test_j_the_recorded_calls_lose_the_students_words(bench: Bench) -> Non
         await session.execute(delete(Job).where(Job.id == job.id))
         await session.commit()
     assert dry.rows("external_service_calls") == 1
+
+
+# ── The internal traces and error texts (follow-up of 24.12) ──────────────
+
+_WORDS = "I am Ivan Petrenko"
+_ERROR = f"DBAPIError: boom [parameters: {{'body': '{_WORDS}'}}]"
+
+
+def _safety(source: str) -> dict[str, Any]:
+    """A Stage 2 refusal that repeats the comment; ``source`` names a file."""
+    return {
+        "source": "stage2",
+        "is_safe": False,
+        "violations": ["off_topic"],
+        "confidence": 0.9,
+        "reasoning": f"The comment says: {_WORDS}",
+        "flags": [
+            {"source": source, "where": "name", "line": None, "category": "zero_width"}
+        ],
+    }
+
+
+def _sanity() -> dict[str, Any]:
+    return {"verdict": "mismatch", "confidence": 0.8, "reason": f"Says {_WORDS}"}
+
+
+def _rows(report: DeletionReport, place: str, fields: str) -> list[int]:
+    return [p.rows for p in report.places if (p.place, p.fields) == (place, fields)]
+
+
+async def test_l_the_error_text_of_a_submission_goes(bench: Bench) -> None:
+    sid = bench.seeded.file_sub
+    await bench.submission(sid, status="failed", error_message=_ERROR)
+
+    dry = await bench.run(dry_run=True)
+    await bench.run()
+
+    row = await bench.submission(sid)
+    assert (row.status, row.error_message) == ("failed", DELETED_TEXT)
+    assert (await bench.submission(bench.seeded.project_sub)).error_message is None
+    place = ("homework_submissions", "error_message (text blanked)")
+    assert _rows(dry, *place) == [1]
+
+
+async def test_l_the_error_text_of_a_job_goes(bench: Bench) -> None:
+    jobs = Job.id == bench.seeded.job_id
+    await bench.change(Job, jobs, error_message=_ERROR)
+
+    dry = await bench.run(dry_run=True)
+    await bench.run()
+
+    async with bench.factory() as session:
+        job = await session.get(Job, bench.seeded.job_id)
+    assert job is not None
+    assert job.error_message == DELETED_TEXT
+    assert job.input_params == {"submission_id": str(bench.seeded.file_sub)}
+    assert _rows(dry, "jobs", "error_message (text blanked)") == [1]
+
+
+async def test_l_the_reasons_of_the_checks_go_and_the_verdicts_stay(
+    bench: Bench,
+) -> None:
+    """The reason is blanked by its key; the rest of the trace stays, but for
+    the old file name, which the same rewrite replaces."""
+    seeded = bench.seeded
+    sid = seeded.file_sub
+    name = f"{seeded.surname}_dz3.py"
+    await bench.submission(sid, safety_result=_safety(name), sanity_result=_sanity())
+
+    dry = await bench.run(dry_run=True)
+    await bench.run()
+
+    row = await bench.submission(sid)
+    assert row.safety_result == _safety("submission.py") | {"reasoning": DELETED_TEXT}
+    assert row.sanity_result == _sanity() | {"reason": DELETED_TEXT}
+    for column in ("safety_result.reasoning", "sanity_result.reason"):
+        place = ("homework_submissions", f"{column} (text blanked)")
+        assert _rows(dry, *place) == [1]
+
+
+async def test_l_a_trace_the_platform_wrote_keeps_its_words(bench: Bench) -> None:
+    """A normalizer's refusal has a ``reason`` of the platform's own."""
+    sid = bench.seeded.file_sub
+    refusal = {"source": "normalizer", "reason": "no_changes", "category": "no_changes"}
+    await bench.submission(sid, safety_result=refusal)
+
+    await bench.run()
+
+    assert (await bench.submission(sid)).safety_result == refusal
+
+
+async def test_l_a_cancelled_submission_keeps_the_platforms_reason(
+    bench: Bench,
+) -> None:
+    """The reason the run itself writes is a code, not the student's words."""
+    sid = bench.seeded.project_sub
+    await _hold(bench, "awaiting_funds")
+    await bench.submission(sid, error_message="insufficient_funds")
+
+    dry = await bench.run(dry_run=True)
+    await bench.run()
+
+    row = await bench.submission(sid)
+    assert row.error_message == "cancelled_account_deleted"
+    assert _rows(dry, "homework_submissions", "error_message (text blanked)") == []
+
+
+async def test_l_another_students_traces_stay(bench: Bench) -> None:
+    seeded = bench.seeded
+    own = await bench.submission(seeded.file_sub)
+    traces: dict[str, Any] = {
+        "error_message": _ERROR,
+        "safety_result": _safety("main.py"),
+        "sanity_result": _sanity(),
+    }
+    async with bench.factory() as session:
+        student = Student(tenant_id=seeded.world.tenant_a, external_id="other")
+        session.add(student)
+        await session.flush()
+        theirs = HomeworkSubmission(
+            tenant_id=seeded.world.tenant_a,
+            student_id=student.id,
+            course_node_id=own.course_node_id,
+            node_id=own.node_id,
+            authored_document_id=own.authored_document_id,
+            file_url=own.file_url,
+            file_type="text/plain",
+            status="rejected",
+            **traces,
+        )
+        session.add(theirs)
+        await session.flush()
+        job = Job(
+            tenant_id=seeded.world.tenant_a,
+            job_type=JobType.HOMEWORK_PROCESSING.value,
+            subject_type="homework_submission",
+            subject_id=theirs.id,
+            error_message=_ERROR,
+        )
+        session.add(job)
+        await session.commit()
+
+    await bench.run()
+
+    async with bench.factory() as session:
+        kept = await session.get(HomeworkSubmission, theirs.id)
+        its_job = await session.get(Job, job.id)
+        assert kept is not None and its_job is not None
+        assert {column: getattr(kept, column) for column in traces} == traces
+        assert its_job.error_message == _ERROR
+        await session.delete(its_job)
+        await session.commit()

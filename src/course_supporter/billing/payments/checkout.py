@@ -52,9 +52,17 @@ Sales closed (``BILLING_SALES_OPEN`` off, operator 2026-12-18, "A"):
     provider out of ``BILLING_PROVIDERS`` instead loses those events (its
     webhook answers 404).
 
+A closed account (its owner is deleted, ``billing.accounts``):
+    nothing is sold to it — :func:`purchase_closed` answers
+    ``payment_unavailable``. The owner may be deleted while the provider is
+    being asked, so :func:`start_checkout` looks again under the account's
+    lock before it records the checkout: the payer then never gets the
+    page's address. The webhook is not guarded (Б-2).
+
 Refusals:
     :class:`PaymentUnavailableError` (503) — no provider is switched on,
-    sales are closed, or the one asked cannot sell the package;
+    sales are closed, the account is closed, or the provider asked cannot sell
+    the package;
     :class:`PurchaseNotOpenError` (403) — a test purchase and the account is
     not marked;
     :class:`CheckoutNotFoundError` (404) — no such package on sale
@@ -75,6 +83,9 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from course_supporter.billing import ledger
+from course_supporter.billing.errors import BillingConflictError, BillingNotFoundError
+from course_supporter.billing.journal import lock_account
+from course_supporter.billing.kinds import AccountStatus
 from course_supporter.billing.payments.catalog import Catalog
 from course_supporter.billing.payments.port import (
     MAX_ID_LENGTH,
@@ -91,8 +102,8 @@ log = structlog.get_logger()
 
 
 class PaymentUnavailableError(Exception):
-    """Payment is unavailable: no provider, sales closed, or no provider that
-    sells the package."""
+    """Payment is unavailable: no provider, sales closed, a closed account, or
+    no provider that sells the package."""
 
 
 class PurchaseNotOpenError(Exception):
@@ -116,8 +127,8 @@ class PurchaseClosed(StrEnum):
     """Why a purchase is closed to an account (the screens' reason codes)."""
 
     PAYMENT_UNAVAILABLE = "payment_unavailable"
-    """No payment provider is switched on, or sales are closed
-    (``BILLING_SALES_OPEN``)."""
+    """No payment provider is switched on, sales are closed
+    (``BILLING_SALES_OPEN``), or the account is closed."""
 
     PURCHASE_NOT_OPEN = "purchase_not_open"
     """A test purchase, and the account is not marked."""
@@ -148,8 +159,11 @@ def purchase_closed(
     none yet — an account that does not exist is not marked. ``marked_only``:
     as :func:`is_test_purchase`. ``sales_open`` False
     (``BILLING_SALES_OPEN``): closed to everyone, marked or not.
+    A closed ``account`` buys nothing, marked or not.
     """
     if provider is None or not sales_open:
+        return PurchaseClosed.PAYMENT_UNAVAILABLE
+    if account is not None and account.status == AccountStatus.CLOSED.value:
         return PurchaseClosed.PAYMENT_UNAVAILABLE
     if is_test_purchase(provider, marked_only=marked_only) and not (
         account is not None and account.test_purchase_allowed
@@ -193,9 +207,10 @@ async def start_checkout(
     ``provider_name`` None picks the default provider (the first switched
     on); ``language`` is ISO 639-3 or None; ``return_page`` is the billing
     page the payer comes back to (:func:`return_urls`). ``account`` is read
-    as loaded (its id, its mark): nothing is queried, so no transaction is
-    open while the provider is asked. The checkout's row is added and flushed
-    afterwards; the caller commits.
+    as loaded (its id, its status, its mark): nothing is queried, so no
+    transaction is open while the provider is asked. Afterwards the account is
+    locked and read again, and the checkout's row is added and flushed; the
+    caller commits.
 
     The checkout's row keeps whether it is a test purchase
     (:func:`is_test_purchase` now); its purchase is marked by that, whatever
@@ -203,7 +218,8 @@ async def start_checkout(
 
     Raises:
         PaymentUnavailableError: no provider is switched on, sales are
-            closed, or the provider cannot sell this package.
+            closed, the account is closed (before the provider is asked, or
+            meanwhile), or the provider cannot sell this package.
         PurchaseNotOpenError: a test purchase, and the account is not
             marked.
         CheckoutNotFoundError: no such package on sale; the named provider
@@ -235,6 +251,8 @@ async def start_checkout(
             f"accounts only; account {account.id} is not marked"
         )
         raise PurchaseNotOpenError(msg)
+    if closed is not None:
+        raise PaymentUnavailableError(f"account {account.id} is closed")
     package = catalog.package(package_id)
     if package is None or not package.active:
         raise PackageNotOnSaleError(f"package {package_id!r} is not on sale")
@@ -259,6 +277,16 @@ async def start_checkout(
     if not 0 < len(checkout.checkout_id) <= MAX_ID_LENGTH:
         msg = f"{provider.name} answered a checkout id of {len(checkout.checkout_id)}"
         raise PaymentProviderError(msg)
+    try:
+        await lock_account(session, account.id, active=True)
+    except (BillingConflictError, BillingNotFoundError) as exc:
+        log.warning(
+            "billing_checkout_on_closed_account",
+            provider=provider.name,
+            account_id=str(account.id),
+            checkout_id=checkout.checkout_id,
+        )
+        raise PaymentUnavailableError(str(exc)) from exc
     session.add(
         BillingCheckout(
             id=checkout_ref,

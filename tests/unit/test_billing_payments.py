@@ -405,10 +405,16 @@ def _account(*, marked: bool = True) -> BillingAccount:
 
 
 class _Session:
-    """What the checkout service asks of a session: add a row, flush."""
+    """What the checkout service asks of a session: the account under its
+    lock, in ``status``; add a row, flush."""
 
-    def __init__(self) -> None:
+    def __init__(self, status: str = "active") -> None:
         self.added: list[Any] = []
+        self._status = status
+
+    async def execute(self, _: Any) -> Any:
+        locked = BillingAccount(id=ACCOUNT, kind="student", status=self._status)
+        return SimpleNamespace(scalar_one_or_none=lambda: locked)
 
     def add(self, row: Any) -> None:
         self.added.append(row)
@@ -618,6 +624,34 @@ async def test_sales_closed_open_no_checkout() -> None:
         await _start(ProviderRegistry([fake], sales_open=False), session=session)
     assert fake.checkouts == {}  # the provider was not asked
     assert session.added == []
+
+
+async def test_a_closed_account_opens_no_checkout() -> None:
+    fake, session = FakeProvider(), _Session()
+    account = _account()
+    account.status = "closed"
+    with pytest.raises(PaymentUnavailableError, match="is closed"):
+        await _start(ProviderRegistry([fake]), account=account, session=session)
+    assert fake.checkouts == {}  # the provider was not asked
+    assert session.added == []
+
+
+async def test_an_account_closed_while_the_provider_is_asked_opens_none() -> None:
+    session = _Session(status="closed")
+    with pytest.raises(PaymentUnavailableError, match="is closed"):
+        await _start(ProviderRegistry([FakeProvider()]), session=session)
+    assert session.added == []
+
+
+@pytest.mark.parametrize("provider", [TEST, LIVE], ids=["test", "live"])
+@pytest.mark.parametrize("marked", [False, True])
+def test_a_closed_account_sees_the_purchase_closed(provider: Any, marked: bool) -> None:
+    account = _account(marked=marked)
+    account.status = "closed"
+    assert (
+        purchase_closed(provider, account, marked_only=False, sales_open=True)
+        is PurchaseClosed.PAYMENT_UNAVAILABLE
+    )
 
 
 class _Opens:

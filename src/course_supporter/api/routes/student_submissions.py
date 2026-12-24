@@ -27,11 +27,9 @@ The investigation trace — ``safety_result``, ``sanity_result``, the raw
 
 from __future__ import annotations
 
-import re
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Annotated, Final
-from urllib.parse import quote
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
@@ -39,6 +37,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from course_supporter.api.deps import get_s3_client, get_session
+from course_supporter.api.routes._attachment import attachment_disposition
 from course_supporter.api.routes._feedback_shared import (
     remark_comments,
     to_remark_threads,
@@ -132,8 +131,6 @@ FILE_LINK_TTL_SEC: Final = 15 * 60
 """How long the download link of a submitted file works: 15 minutes."""
 
 _UNCONFIRMED: Final = "unconfirmed"
-_FILENAME_UNSAFE = re.compile(r'[\x00-\x1f\x7f"\\;]')
-_NON_ASCII = re.compile(r"[^\x20-\x7e]")
 
 
 # ── Routes ──────────────────────────────────────────────────────────────────
@@ -311,8 +308,8 @@ async def get_student_submission_file(
     url = await s3.generate_presigned_get_url(
         key,
         expires_in=FILE_LINK_TTL_SEC,
-        content_disposition=_attachment(
-            submission.original_filename or key.rsplit("/", 1)[-1]
+        content_disposition=attachment_disposition(
+            submission.original_filename or key.rsplit("/", 1)[-1], fallback="work"
         ),
     )
     # Who asked for which work, and nothing that opens it: no link, no key.
@@ -636,17 +633,4 @@ def _pass_rule(
         required = None
     return AuthorPassRule(
         basis=rule.basis, threshold=rule.threshold, required_musts=required
-    )
-
-
-def _attachment(filename: str) -> str:
-    """A ``Content-Disposition: attachment`` value for the student's file name.
-
-    An ASCII fallback beside the percent-encoded UTF-8 name (RFC 6266), with the
-    characters that could end the quoted value or add a header taken out.
-    """
-    clean = _FILENAME_UNSAFE.sub("", filename).strip() or "work"
-    fallback = _NON_ASCII.sub("_", clean)
-    return (
-        f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{quote(clean, safe='')}"
     )

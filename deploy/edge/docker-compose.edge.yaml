@@ -1,0 +1,88 @@
+# cs-edge: the public nginx of the server and the certbot that renews its
+# certificates. It is its own small stack, so that neither a deploy of Course
+# Supporter nor another project on the server restarts the entry point of every
+# site.
+#
+# deploy.yml does not touch this stack: it is started and updated by hand, see
+# README.md next to this file.
+#
+#   docker compose -p cs-edge --env-file deploy/edge/.env.edge \
+#     -f deploy/edge/docker-compose.edge.yaml up -d
+name: cs-edge
+
+services:
+  nginx:
+    # Same version and digest as the shared nginx this stack replaces.
+    image: nginx:1.27.5-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      # Single files, not directories, on purpose. `git pull` (every deploy runs
+      # it) replaces a changed file with a new inode, and the running container
+      # keeps the old one: the daily reload after certbot then cannot put a
+      # config nobody has checked on the server into service. A config change is
+      # applied by recreating the container (README, "Зміна конфігу").
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ../nginx/course-supporter.conf:/etc/nginx/cs-edge/course-supporter.conf:ro
+      - ../nginx/restoran-service.conf:/etc/nginx/cs-edge/restoran-service.conf:ro
+      # The operator creates this file outside the git checkout. Without
+      # create_host_path: false a wrong path would become an empty directory,
+      # and /netdata/ would answer 500 instead of the stack refusing to start.
+      - type: bind
+        source: ${NETDATA_HTPASSWD_FILE:?set it in deploy/edge/.env.edge, see .env.edge.example}
+        target: /etc/nginx/.htpasswd_netdata
+        read_only: true
+        bind:
+          create_host_path: false
+      - letsencrypt:/etc/letsencrypt:ro
+      - acme-webroot:/var/www/html:ro
+      # Used by restoran-service.conf (location /static/ and /media/).
+      - fest-static:/app/fest-static:ro
+      - fest-media:/app/fest-media:ro
+    networks:
+      - shared-net
+    healthcheck:
+      # nginx itself answers here (301 to https), so an app that is down does
+      # not make the entry point look broken.
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    logging:
+      # This container is rarely recreated, and Docker's default log has no
+      # size limit.
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  certbot:
+    image: certbot/certbot:v5.10.0@sha256:c5698da859429ccee0fcc299a8000368198222d1f9e789ab6e388b491e8ce06d
+    # A one-off command, run by renew-certs.sh; the profile keeps it out of `up`.
+    profiles: ["renew"]
+    volumes:
+      - letsencrypt:/etc/letsencrypt
+      - acme-webroot:/var/www/html
+    networks:
+      - shared-net
+
+networks:
+  # Created by hand on the server, shared with course-supporter-app, netdata and
+  # fest-web. The app trusts X-Forwarded-For only from this network
+  # (FORWARDED_ALLOW_IPS), so nginx must reach it from here.
+  shared-net:
+    external: true
+    name: shared-net
+
+volumes:
+  letsencrypt:
+  acme-webroot:
+  # Owned by the ukrainiada-fest-menu stack.
+  fest-static:
+    external: true
+    name: ukrainiada-fest-menu_static
+  fest-media:
+    external: true
+    name: ukrainiada-fest-menu_media

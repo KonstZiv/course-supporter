@@ -436,6 +436,18 @@ class DocumentSegmentRepository:
 
         return segments
 
+    async def has_active(self, document_summary_id: uuid.UUID) -> bool:
+        """Whether the summary has at least one segment not soft-deleted."""
+        stmt = (
+            select(DocumentSegment.id)
+            .where(
+                DocumentSegment.document_summary_id == document_summary_id,
+                DocumentSegment.deleted_at.is_(None),
+            )
+            .limit(1)
+        )
+        return (await self._session.execute(stmt)).scalar_one_or_none() is not None
+
     async def search_by_concepts(
         self,
         *,

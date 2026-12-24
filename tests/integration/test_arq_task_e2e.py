@@ -12,12 +12,14 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from structlog.testing import capture_logs
 
 from course_supporter.api.tasks import arq_ingest_material
 from course_supporter.models.source import SourceType
@@ -32,6 +34,7 @@ pytestmark = pytest.mark.requires_db
 
 _FACTORY = "course_supporter.api.tasks.create_processors"
 _HEAVY = "course_supporter.api.tasks.create_heavy_steps"
+_ORPHAN_EVENT = "ingestion_orphan_summary_detected"
 
 
 def _build_ctx(
@@ -461,11 +464,38 @@ class TestReprocessKeepsWhatWasThere:
         processor.process_detail = AsyncMock(
             return_value=[drafts[0], drafts[1].model_copy(update={"end_pos": 9999})]
         )
-        second = await _run_ingest(session_factory, committed_seeds, processors)
+        with capture_logs() as logs:
+            second = await _run_ingest(session_factory, committed_seeds, processors)
 
         assert second == "failed"
         after = await _active_ids(session_factory, committed_seeds["material_id"])
         assert after == before
+        # The previous summary is whole, so it is not reported as an orphan.
+        assert _ORPHAN_EVENT not in [e["event"] for e in logs]
+
+    async def test_summary_without_active_segments_is_reported(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        committed_seeds: dict[str, uuid.UUID],
+    ) -> None:
+        await _run_ingest(session_factory, committed_seeds, _mock_processors())
+        left = await _active_ids(session_factory, committed_seeds["material_id"])
+        async with session_factory() as session:
+            await session.execute(
+                update(DocumentSegment)
+                .where(DocumentSegment.id.in_(left.segments))
+                .values(deleted_at=datetime.now(UTC))
+            )
+            await session.commit()
+
+        with capture_logs() as logs:
+            second = await _run_ingest(
+                session_factory, committed_seeds, _failing_processors()
+            )
+
+        assert second == "failed"
+        reported = [e["summary_id"] for e in logs if e["event"] == _ORPHAN_EVENT]
+        assert reported == [str(left.summaries[0])]
 
     async def test_successful_reprocess_replaces_both(
         self,
@@ -535,6 +565,38 @@ class TestReprocessKeepsWhatWasThere:
         await _run_ingest(session_factory, committed_seeds, processors)
 
         assert seen == ["extracting_structure", "creating_segments"]
+
+    async def test_failed_stage_marker_does_not_fail_the_processing(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        committed_seeds: dict[str, uuid.UUID],
+    ) -> None:
+        """The marker is best-effort: its failed write is logged, not raised."""
+        real = JobRepository.update_stage
+
+        async def _update_stage(
+            self: JobRepository, job_id: uuid.UUID, stage_name: str
+        ) -> None:
+            # The two markers written in their own session; "checking_safety"
+            # belongs to the body's transaction and stays real.
+            if stage_name in {"extracting_structure", "creating_segments"}:
+                raise RuntimeError("connection lost")
+            await real(self, job_id, stage_name)
+
+        with (
+            patch.object(JobRepository, "update_stage", _update_stage),
+            capture_logs() as logs,
+        ):
+            status = await _run_ingest(
+                session_factory, committed_seeds, _mock_processors()
+            )
+
+        assert status == "complete"
+        stored = await _active_ids(session_factory, committed_seeds["material_id"])
+        assert len(stored.segments) == 2
+        assert [
+            e["stage"] for e in logs if e["event"] == "stage_marker_write_failed"
+        ] == ["extracting_structure", "creating_segments"]
 
 
 @dataclass(frozen=True)

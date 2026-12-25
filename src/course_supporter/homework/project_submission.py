@@ -563,8 +563,8 @@ def _screen_snapshot(
     empty manifest when there is no base: every file is the student's.
 
     Raises:
-        SecurityRejectedError: ``SUSPICIOUS_UNICODE`` from a name or from a
-            text of the student's.
+        SecurityRejectedError: ``SUSPICIOUS_FILE_NAME`` from a name,
+            ``SUSPICIOUS_UNICODE`` from a text of the student's.
     """
     result = _SnapshotScreen()
     not_opened: list[NotOpenedEntry] = []

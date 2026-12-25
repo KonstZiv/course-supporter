@@ -489,11 +489,13 @@ _SECRET_FILE_NAME_GLOBS: Final[tuple[str, ...]] = (
 )
 _SECRET_FILE_NAME_EXCEPTIONS: Final[frozenset[str]] = frozenset({".env.example"})
 
-# What a browser or a file manager adds to the name of a copy, before the
-# extension: ``(1)``, ``-1``, `` 2``, `` - Copy``, `` — копія (2)``, ``(copy)``.
-# The bounds keep the search linear in a name an archive may make 64 KB long.
+# What a browser, a cloud disk or a file manager adds to the name of a copy:
+# ``Copy of `` in front, or before the extension ``(1)``, ``-1``, `` 2``,
+# `` - Copy``, `` — копія (2)``, ``(copy)``. The bounds keep the search linear
+# in a name an archive may make 64 KB long.
 _COPY_MARK: Final[re.Pattern[str]] = re.compile(
-    r"(?:(?:[\s_\u2013\u2014-]{1,3}\(?|\()(?:copy|копія|копия)\)?)?"
+    r"^(?:copy(?:\s?\(\d{1,3}\))?\sof|копія|копия)\s"
+    r"|(?:(?:[\s_\u2013\u2014-]{1,3}\(?|\()(?:copy|копія|копия)\)?)?"
     r"(?:\s?\(\d{1,3}\)|[\s_-]\d{1,3})?"
     r"(?=(?:\.[^.]*)?$)"
 )

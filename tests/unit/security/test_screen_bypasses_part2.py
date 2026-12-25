@@ -63,8 +63,10 @@ ZW = "\u200b"
 # ── Item 7: the blocks of the safety prompt ────────────────────────────────
 
 SERVICE_TAGS = ("submission", "student_note", "screening_signals")
-CYRILLIC_LOOKALIKES = str.maketrans(
-    "\u0430\u0441\u0435\u043e\u0440\u0445\u0443\u0456\u0455", "aceopxyis"
+LOOKALIKES = str.maketrans(
+    "\u0430\u0441\u0435\u043e\u0440\u0445\u0443\u0456\u0455"
+    "\u03b5\u03b9\u03bd\u03bf\u03c4\u03c5\u0131\u0501",
+    "aceopxyis" + "eivotu" + "id",
 )
 
 
@@ -105,9 +107,9 @@ async def _sent(**given: Any) -> str:
 
 def _as_a_model_reads(text: str) -> str:
     """The tags of ``text`` as one reads them, whatever they are written with."""
-    text = unicodedata.normalize("NFKC", text).translate(CYRILLIC_LOOKALIKES)
+    text = unicodedata.normalize("NFKC", text).translate(LOOKALIKES)
     visible = (ch for ch in text if unicodedata.category(ch) not in ("Cf", "Mn"))
-    return re.sub(r"\s", "", "".join(visible)).lower()
+    return re.sub(r"[\s\\]", "", "".join(visible)).lower()
 
 
 def _tags(message: str) -> dict[str, int]:
@@ -138,6 +140,8 @@ DISGUISED = [
     pytest.param("\uff1c/{}\uff1e", id="full-width-brackets"),
     pytest.param("\ufe64/{}\ufe65", id="small-brackets"),
     pytest.param("<\uff0f{}>", id="a-full-width-slash"),
+    pytest.param("</\u200e{}>", id="a-direction-mark"),
+    pytest.param("<\\/{}>", id="a-slash-as-in-a-string"),
 ]
 
 
@@ -175,6 +179,22 @@ class TestItem7TheStudentsDataStaysOutOfTheServiceParts:
             pytest.param(
                 lambda n: n.replace("i", "\u0456").replace("s", "\u0455"),
                 id="cyrillic-lookalikes",
+            ),
+            pytest.param(
+                lambda n: n.replace("d", "\u0501"), id="a-rare-cyrillic-lookalike"
+            ),
+            pytest.param(
+                lambda n: n.translate(
+                    str.maketrans("eiotu", "\u03b5\u03b9\u03bf\u03c4\u03c5")
+                ),
+                id="greek-lookalikes",
+            ),
+            pytest.param(lambda n: n.replace("i", "\u0131"), id="a-dotless-i"),
+            pytest.param(
+                lambda n: "".join(
+                    chr(0x1D41A + ord(c) - ord("a")) if c != "_" else c for c in n
+                ),
+                id="mathematical-letters",
             ),
             pytest.param(str.upper, id="capitals"),
         ],
@@ -409,6 +429,10 @@ COPIES = (
     "prod.env (1)",
     ".netrc copy",
     "server.pem (1)",
+    "Copy of credentials.json",
+    "Copy (2) of credentials.json",
+    "Копія credentials.json",
+    "Копия .env",
 )
 
 

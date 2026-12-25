@@ -55,6 +55,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from functools import lru_cache
@@ -118,17 +119,30 @@ _UNSEEN = (
     "\ufe00-\ufe0f\ufeff"
 )
 
-# Characters that look like those a prompt marks its blocks with, one for one:
-# the full-width forms of ASCII, the small ``<``, the Cyrillic letters that
-# look Latin.
-_LOOKALIKES: dict[int, int] = {
-    **{0xFF01 + shift: 0x21 + shift for shift in range(94)},
-    0xFE64: ord("<"),
-    **str.maketrans(
-        "\u0430\u0441\u0435\u043e\u0440\u0445\u0443\u0456\u0455"
-        "\u0410\u0412\u0421\u0415\u041d\u0406\u041a\u041c\u041e\u0420\u0405\u0422\u0425\u0423",
-        "aceopxyis" + "abcehikmopstxy",
-    ),
+# Letters of other alphabets that look Latin.
+_LOOK_LATIN = str.maketrans(
+    # Cyrillic, small and capital.
+    "\u0430\u0441\u0435\u043e\u0440\u0445\u0443\u0456\u0455"
+    "\u043a\u043c\u043f\u0442\u0458\u04bb\u04cf\u0501"
+    "\u0410\u0412\u0421\u0415\u041d\u0406\u041a\u041c\u041e\u0420\u0405\u0422\u0425\u0423"
+    # Greek, small and capital.
+    "\u03b1\u03b5\u03b7\u03b9\u03ba\u03bd\u03bf\u03c1\u03c4\u03c5\u03c7"
+    "\u0391\u0392\u0395\u0397\u0399\u039a\u039c\u039d\u039f\u03a1\u03a4\u03a5\u03a7",
+    "aceopxyis" + "kmntjhld" + "abcehikmopstxy" + "aenikvoptux" + "abehikmnoptyx",
+)
+
+
+def _as_ascii(char: str) -> str:
+    return unicodedata.normalize("NFKC", char).translate(_LOOK_LATIN)
+
+
+# Every character that is read as one of ASCII, one for one: the letters above
+# and the forms Unicode itself calls the same (full-width, small, mathematical,
+# circled). They live in the first two planes.
+_LOOKALIKES: dict[int, str] = {
+    code: read
+    for code in range(0x80, 0x20000)
+    if len(read := _as_ascii(chr(code))) == 1 and read.isascii()
 }
 
 
@@ -167,7 +181,7 @@ def lock_slots(text: str, slots: frozenset[str]) -> str:
 @lru_cache(maxsize=64)
 def _slot_pattern(slots: frozenset[str]) -> re.Pattern[str]:
     names = "|".join(as_read(name) for name in sorted(slots))
-    return re.compile(rf"<[\s/{_UNSEEN}]*(?:{names})(?![\w-])", re.IGNORECASE)
+    return re.compile(rf"<[\s/\\{_UNSEEN}]*(?:{names})(?![\w-])", re.IGNORECASE)
 
 
 def _finalizer(slots: frozenset[str]) -> Callable[[Any], Any]:

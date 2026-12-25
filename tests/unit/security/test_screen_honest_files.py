@@ -275,6 +275,8 @@ class TestTemplatesAreNotSecrets:
             "my credentials 2.json",
             "package (1).json",
             "copy.json",
+            "Copy of report.json",
+            "Копія.json",
             "(1).json",
             ".env.example",
             "src/test_credentials.json",

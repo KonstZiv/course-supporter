@@ -29,7 +29,9 @@ runs only when ``run_stage1`` returns successfully.
    presentation and primary-format (archive / document) overrides.
 4. **Magic / extension match** -- ``verify_extension_matches_content``
    (also rejects empty content).
-5. **Conveyor dispatch** -- the policy's ``conveyors`` table decides
+5. **The upload's own name** -- in ``signal`` mode, through the same screen
+   as a text: it reaches the models as an archive member's does.
+6. **Conveyor dispatch** -- the policy's ``conveyors`` table decides
    which of the three paths below the input takes. A context with no
    table (authored) runs the archive and text paths only.
 
@@ -45,10 +47,10 @@ runs only when ``run_stage1`` returns successfully.
    * **Text** -- charset (when strict), three-tier decode, then the
      content half below.
 
-6. **Text content checks** -- :func:`~course_supporter.security.text_screen.screen_text`
+7. **Text content checks** -- :func:`~course_supporter.security.text_screen.screen_text`
    (NFKC, single leading BOM strip, unicode, regex pre-screen), shared by
    the text, document and archive paths.
-7. **Build result** -- NFC text for storage; ``archive_entries`` for
+8. **Build result** -- NFC text for storage; ``archive_entries`` for
    what an archive yielded, ``not_opened`` for what it did not, ``flags``
    for what the signal screen noticed.
 
@@ -115,6 +117,7 @@ from course_supporter.security.policies import (
     _PROSE,
     CODE_EXTENSIONS,
     ContextPolicy,
+    Conveyor,
     ScreenMode,
     get_max_size_for_extension,
     is_secret_file_name,
@@ -195,11 +198,11 @@ class Stage1Result:
         context: Active context discriminator -- echoed for
             downstream callers that compose Stage 1 with later
             stages and want a single object to pass through.
-        flags: What the signal screen noticed in the text and, for an
-            archive, in the member names -- location and category, never
-            the fragment. Always empty in a ``strict`` context, where a
-            hit refuses instead. Stage 2 reads them as a hint; the
-            review never does (task 11, decision 2).
+        flags: What the signal screen noticed in the upload's name, in the
+            text and, for an archive, in the member names -- location and
+            category, never the text. Always empty in a ``strict``
+            context, where a hit refuses instead. Stage 2 reads them as a
+            hint; the review never does (task 11, decision 2).
     """
 
     filename: str
@@ -293,11 +296,20 @@ def run_stage1(
         verify_extension_matches_content(filename, content)
         detected_mime = detect_mime_type(content)
 
+        # The name of the upload reaches the models as a member's does, so it
+        # meets the same screen. The strict side never screened names and does
+        # not start here.
+        name_flags = (
+            _screen_name(filename, mode=policy.text_screen_mode)
+            if policy.text_screen_mode == "signal"
+            else ()
+        )
+
         conveyor = None if policy.conveyors is None else policy.conveyors.get(ext)
 
         archive_kind = archive_kind_for_filename(filename)
         if archive_kind is not None:
-            return _handle_archive_input(
+            result = _handle_archive_input(
                 languages=languages,
                 filename=filename,
                 content=content,
@@ -308,9 +320,10 @@ def run_stage1(
                 context=context,
                 skip_matcher=archive_skip_matcher,
             )
+            return replace(result, flags=(*name_flags, *result.flags))
 
         if conveyor == "document":
-            return _handle_document_input(
+            result = _handle_document_input(
                 filename=filename,
                 content=content,
                 extension=ext,
@@ -319,6 +332,7 @@ def run_stage1(
                 context=context,
                 extractor=document_extractor,
             )
+            return replace(result, flags=(*name_flags, *result.flags))
 
         nfc_text: str | None = None
         recovered_encoding: str | None = None
@@ -342,7 +356,7 @@ def run_stage1(
             archive_entries=None,
             context=context,
             recovered_encoding=recovered_encoding,
-            flags=flags,
+            flags=(*name_flags, *flags),
         )
     except SecurityRejectedError as exc:
         logger.warning(
@@ -373,6 +387,24 @@ _VERDICT_REASON: Final[dict[EntryVerdict, ErrorCategory]] = {
     EntryVerdict.FORBIDDEN_TYPE: ErrorCategory.FORBIDDEN_TYPE,
     EntryVerdict.MAGIC_MISMATCH: ErrorCategory.MAGIC_MISMATCH,
     EntryVerdict.NESTED_ARCHIVE: ErrorCategory.NESTED_ARCHIVE,
+}
+
+# Why a member of an admitted type is still not read, by the pipeline its type
+# takes on its own (``policy.conveyors``). Of the three only ``text`` is read
+# inside an archive; what this map names never reaches a model.
+_CONVEYOR_REASON: Final[dict[Conveyor, ErrorCategory]] = {
+    # A document is accepted on its own, not inside an archive. Running the
+    # extractor per member would multiply the surface (a bomb in any of N
+    # documents, N times the extraction) for a case nobody has actually
+    # submitted yet; without extraction its raw bytes decoded into the prompt
+    # would be mojibake the Mentor would try to grade. So it is named, with
+    # the action the student can take.
+    "document": ErrorCategory.FORBIDDEN_TYPE,
+    # A single compressed file (``data.csv.gz``). The archive layer calls only
+    # ``.zip``, ``.tar.gz`` and ``.tgz`` nested and hands a bare ``.gz`` on as
+    # an ordinary admitted file. To the student it is the same case with the
+    # same way out: send what is inside unpacked.
+    "archive": ErrorCategory.NESTED_ARCHIVE,
 }
 
 
@@ -511,19 +543,12 @@ def _handle_archive_input(
 
         entry_ext = extension_of(entry.arcname)
 
-        if policy.conveyors is not None and (
-            policy.conveyors.get(entry_ext) == "document"
-        ):
-            # A document is accepted on its own, not inside an archive. Running
-            # the extractor per member would multiply the surface (a bomb in
-            # any of N documents, N times the extraction) for a case nobody has
-            # actually submitted yet; without extraction its raw bytes decoded
-            # into the prompt would be mojibake the Mentor would try to grade.
-            # So it is named, with the action the student can take.
+        entry_conveyor = (policy.conveyors or {}).get(entry_ext)
+        if entry_conveyor in _CONVEYOR_REASON:
             not_opened.append(
                 NotOpenedEntry(
                     arcname=entry.arcname,
-                    reason=ErrorCategory.FORBIDDEN_TYPE,
+                    reason=_CONVEYOR_REASON[entry_conveyor],
                     size=len(entry.content),
                 )
             )
@@ -744,7 +769,7 @@ def _is_text_extension(extension: str) -> bool:
     return extension.lower() in _TEXT_EXTENSIONS
 
 
-def _screen_name(arcname: str, *, mode: ScreenMode) -> tuple[ScreenFlag, ...]:
-    """A member's name through the same screen as its text (task 11)."""
-    screened: ScreenedText = screen_text(arcname, name=arcname, mode=mode, where="name")
+def _screen_name(name: str, *, mode: ScreenMode) -> tuple[ScreenFlag, ...]:
+    """A file's name -- the upload's or a member's -- through the text screen."""
+    screened: ScreenedText = screen_text(name, name=name, mode=mode, where="name")
     return screened.flags

@@ -127,10 +127,10 @@ async def run_stage2_safety_check(
             shape and parsing are identical for both.
         screen_flags: What the signal screen of Stage 1 noticed in the
             student's text, the file names and the comment (task 11,
-            decision 2). Rendered as a separate labelled block -- location
-            and category, never the fragment -- that the classifier reads as
-            a hint and not a verdict. Never part of ``submission_text``, so
-            the review downstream never sees it.
+            decision 2). Rendered as a separate labelled block -- the quoted
+            name of the file, location and category, never its text -- that
+            the classifier reads as a hint and not a verdict. Never part of
+            ``submission_text``, so the review downstream never sees it.
         student_note: The student's comment to the submission, as stored
             (task 11, decision 10). A separate labelled block of the input:
             it is untrusted text the review's synthesis will read, so the

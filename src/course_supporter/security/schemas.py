@@ -90,10 +90,13 @@ class NotOpenedEntry(BaseModel):
 class ScreenFlag(BaseModel):
     """One thing the signal screen noticed in a student's text (task 11).
 
-    Where it is and what kind it is -- never the fragment itself: the flag
+    Where it is and what kind it is -- never a fragment of the text: the flag
     travels to Stage 2 as a hint, into the submission's trace and into the
-    log, and none of those may carry a copy of what the student wrote. The
-    reviewing model never sees it; only Stage 2 may refuse on its strength.
+    log, and none of those may carry a copy of what the student wrote. The one
+    thing of the student's in it is ``source``, a file's name kept as it is;
+    a reader that puts it into a text of the platform's has to escape it, as
+    ``text_screen.render_flags_for_stage2`` does. The reviewing model never
+    sees a flag; only Stage 2 may refuse on its strength.
 
     Attributes:
         source: The file's path inside the submission, the uploaded file's

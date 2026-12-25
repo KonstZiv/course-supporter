@@ -459,15 +459,30 @@ TEXT_FILE_NAMES: Final[frozenset[str]] = frozenset(
 )
 _TEXT_FILE_NAME_GLOBS: Final[tuple[str, ...]] = ("Dockerfile.*",)
 
-# Files that may hold a secret. They are never read, never stored in a
-# snapshot and never shown to a model -- only named, with the reason. The one
-# ``.env`` sibling that is a template by convention is read as text instead.
+# Files that may hold a secret. In a student's archive and in a project they
+# are never read, never stored in a snapshot and never shown to a model --
+# only named, with the reason. The one ``.env`` sibling that is a template by
+# convention is read as text instead. Matched against the lower-cased name.
 _SECRET_FILE_NAME_GLOBS: Final[tuple[str, ...]] = (
+    # Environment files: ``.env``, ``.env.local``, ``prod.env``, direnv's.
     ".env",
     ".env.*",
+    "*.env",
+    ".envrc",
+    # Private keys and the containers that carry them.
     "*.pem",
     "*.key",
+    "*.p12",
+    "*.pfx",
     "id_rsa*",
+    "id_ecdsa*",
+    "id_ed25519*",
+    # Logins and tokens a tool keeps under a fixed name: npm, curl and git,
+    # the Google and other cloud clients. ``credentials.json`` has an admitted
+    # extension, so its name alone is what keeps it from being read.
+    ".npmrc",
+    ".netrc",
+    "credentials.json",
 )
 _SECRET_FILE_NAME_EXCEPTIONS: Final[frozenset[str]] = frozenset({".env.example"})
 

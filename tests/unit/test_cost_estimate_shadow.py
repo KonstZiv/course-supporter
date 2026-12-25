@@ -51,6 +51,7 @@ class TestTheEstimateNeverBreaksTheAction:
             source_type=SourceType.TEXT,
             source_url=str(source),
             filename="lesson.txt",
+            language=None,
         )
         shadow.configure(MagicMock())
         try:

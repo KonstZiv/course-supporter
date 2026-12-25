@@ -29,6 +29,7 @@ from course_supporter.storage.cascade import (
     build_cascade_map,
 )
 from course_supporter.storage.content_hash import ContentHashService
+from course_supporter.storage.document_segment_repository import fit_to_column
 from course_supporter.storage.orm import AuthoredDocument, DocumentSummary
 
 
@@ -98,6 +99,10 @@ class DocumentSummaryRepository:
         Merkle hash to the root without requiring callers to remember
         the cascade step.
 
+        A ``title`` longer than its column is shortened to it
+        (:func:`~course_supporter.storage.document_segment_repository.fit_to_column`);
+        it is the only length-limited text column written here.
+
         Raises:
             ValueError: If ``authored_document_id`` does not exist.
         """
@@ -138,7 +143,7 @@ class DocumentSummaryRepository:
         summary = DocumentSummary(
             authored_document_id=authored_document_id,
             course_root_id=parent.course_root_id,
-            title=title,
+            title=fit_to_column(title, DocumentSummary.title),
             description=description,
             main_concepts=main_concepts,
             secondary_concepts=secondary_concepts,

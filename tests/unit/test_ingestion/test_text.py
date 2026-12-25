@@ -1,12 +1,19 @@
 """Tests for TextProcessor."""
 
+import hashlib
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from course_supporter.ingestion.base import UnsupportedFormatError
+from course_supporter.ingestion.base import (
+    CategorisedProcessingError,
+    UnsupportedFormatError,
+)
 from course_supporter.ingestion.text import TextProcessor
 from course_supporter.models.source import ChunkType, SourceDocument, SourceType
+from course_supporter.security.charset_recovery import MIN_RECOVERABLE_BYTES
+from course_supporter.security.exceptions import ErrorCategory
 
 
 def _make_source(
@@ -27,7 +34,7 @@ class TestMarkdownProcessing:
         """# H1 → HEADING chunk with level=1."""
         md_content = "# Title\n\nSome text\n\n## Section\n\nMore text"
 
-        with patch("pathlib.Path.read_text", return_value=md_content):
+        with patch("pathlib.Path.read_bytes", return_value=md_content.encode()):
             proc = TextProcessor()
             doc = await proc.process_raw(_make_source())
 
@@ -43,7 +50,7 @@ class TestMarkdownProcessing:
         """Text between headings → PARAGRAPH chunks."""
         md_content = "# Title\n\nParagraph one\n\n## Sub\n\nParagraph two"
 
-        with patch("pathlib.Path.read_text", return_value=md_content):
+        with patch("pathlib.Path.read_bytes", return_value=md_content.encode()):
             proc = TextProcessor()
             doc = await proc.process_raw(_make_source())
 
@@ -103,7 +110,7 @@ class TestHTMLProcessing:
         """BS4 parses headings and paragraphs."""
         html = "<html><body><h1>Title</h1><p>Text</p><h2>Sub</h2></body></html>"
 
-        with patch("pathlib.Path.read_text", return_value=html):
+        with patch("pathlib.Path.read_bytes", return_value=html.encode()):
             proc = TextProcessor()
             doc = await proc.process_raw(
                 _make_source(url="file:///p.html", filename="p.html")
@@ -120,7 +127,7 @@ class TestHTMLProcessing:
 class TestPlainTextProcessing:
     async def test_plain_text(self) -> None:
         """.txt → single PARAGRAPH chunk."""
-        with patch("pathlib.Path.read_text", return_value="Just plain text"):
+        with patch("pathlib.Path.read_bytes", return_value=b"Just plain text"):
             proc = TextProcessor()
             doc = await proc.process_raw(
                 _make_source(url="file:///f.txt", filename="f.txt")
@@ -131,7 +138,7 @@ class TestPlainTextProcessing:
 
     async def test_empty_file(self) -> None:
         """Empty content → empty chunks."""
-        with patch("pathlib.Path.read_text", return_value=""):
+        with patch("pathlib.Path.read_bytes", return_value=b""):
             proc = TextProcessor()
             doc = await proc.process_raw(
                 _make_source(url="file:///f.txt", filename="f.txt")
@@ -157,7 +164,7 @@ class TestTextProcessorValidation:
         """Chunks indexed sequentially."""
         md_content = "# H1\n\nPara\n\n## H2\n\nPara2"
 
-        with patch("pathlib.Path.read_text", return_value=md_content):
+        with patch("pathlib.Path.read_bytes", return_value=md_content.encode()):
             proc = TextProcessor()
             doc = await proc.process_raw(_make_source())
 
@@ -166,10 +173,121 @@ class TestTextProcessorValidation:
 
     async def test_source_document_type(self) -> None:
         """Output source_type is SourceType.TEXT."""
-        with patch("pathlib.Path.read_text", return_value="text"):
+        with patch("pathlib.Path.read_bytes", return_value=b"text"):
             proc = TextProcessor()
             doc = await proc.process_raw(
                 _make_source(url="file:///f.txt", filename="f.txt")
             )
 
         assert doc.source_type == SourceType.TEXT
+
+
+# Ordinary course prose, well over ``MIN_RECOVERABLE_BYTES`` in cp1251.
+_UKRAINIAN = (
+    "Функція — це іменований блок коду, який виконує одну задачу. Її можна "
+    "викликати з будь-якого місця програми, передати їй аргументи й отримати "
+    "результат. Якщо функція нічого не повертає, то її результатом є None. "
+    "Коли код повторюється у кількох місцях, його варто винести в окрему "
+    "функцію: так його легше перевірити, пояснити й змінити, бо зміна "
+    "потрібна лише в одному місці, а не в усіх, де цей код було скопійовано."
+)
+
+
+def _file_source(path: Path, *, language: str | None = "ukr") -> MagicMock:
+    """A mock AuthoredDocument whose bytes are a real file on disk."""
+    source = _make_source(url=str(path), filename=path.name)
+    source.language = language
+    return source
+
+
+class TestOldEncoding:
+    """An author's file that is not UTF-8 is read back, or refused by reason."""
+
+    async def test_txt_in_cp1251_is_read_back(self, tmp_path: Path) -> None:
+        path = tmp_path / "lecture.txt"
+        path.write_bytes(_UKRAINIAN.encode("cp1251"))
+
+        doc = await TextProcessor().process_raw(_file_source(path))
+
+        assert [c.text for c in doc.chunks] == [_UKRAINIAN]
+
+    @pytest.mark.parametrize("name", ["lecture.md", "lecture.markdown"])
+    async def test_markdown_in_cp1251_is_read_back(
+        self, tmp_path: Path, name: str
+    ) -> None:
+        path = tmp_path / name
+        path.write_bytes(f"# Функції\n\n{_UKRAINIAN}\n".encode("cp1251"))
+
+        doc = await TextProcessor().process_raw(_file_source(path))
+
+        assert [(c.chunk_type, c.text) for c in doc.chunks] == [
+            (ChunkType.HEADING, "Функції"),
+            (ChunkType.PARAGRAPH, _UKRAINIAN),
+        ]
+
+    @pytest.mark.parametrize("name", ["lecture.html", "lecture.htm"])
+    async def test_html_in_cp1251_is_read_back(self, tmp_path: Path, name: str) -> None:
+        path = tmp_path / name
+        path.write_bytes(
+            '<html><head><meta charset="windows-1251"></head><body>'
+            f"<h1>Функції</h1><p>{_UKRAINIAN}</p></body></html>".encode("cp1251")
+        )
+
+        doc = await TextProcessor().process_raw(_file_source(path))
+
+        assert [(c.chunk_type, c.text) for c in doc.chunks] == [
+            (ChunkType.HEADING, "Функції"),
+            (ChunkType.PARAGRAPH, _UKRAINIAN),
+        ]
+
+    @pytest.mark.parametrize("ext", ["txt", "md", "markdown", "html", "htm"])
+    async def test_unreadable_file_is_refused_with_its_reason(
+        self, tmp_path: Path, ext: str
+    ) -> None:
+        raw = b"".join(hashlib.sha256(bytes([i])).digest() for i in range(30))
+        assert len(raw) >= MIN_RECOVERABLE_BYTES
+        with pytest.raises(UnicodeDecodeError):
+            raw.decode("utf-8")
+        path = tmp_path / f"noise.{ext}"
+        path.write_bytes(raw)
+
+        with pytest.raises(CategorisedProcessingError) as exc_info:
+            await TextProcessor().process_raw(_file_source(path))
+
+        assert exc_info.value.category is ErrorCategory.CHARSET_VIOLATION
+
+    async def test_without_a_language_nothing_is_guessed(self, tmp_path: Path) -> None:
+        path = tmp_path / "lecture.txt"
+        path.write_bytes(_UKRAINIAN.encode("cp1251"))
+
+        with pytest.raises(CategorisedProcessingError) as exc_info:
+            await TextProcessor().process_raw(_file_source(path, language=None))
+
+        assert exc_info.value.category is ErrorCategory.CHARSET_VIOLATION
+
+    async def test_utf8_needs_no_language(self, tmp_path: Path) -> None:
+        path = tmp_path / "lecture.txt"
+        path.write_bytes(_UKRAINIAN.encode())
+
+        doc = await TextProcessor().process_raw(_file_source(path, language=None))
+
+        assert [c.text for c in doc.chunks] == [_UKRAINIAN]
+
+    @pytest.mark.parametrize("encoding", ["utf-8", "cp1251"])
+    @pytest.mark.parametrize("newline", ["\r\n", "\r"])
+    async def test_line_endings_are_normalised(
+        self, tmp_path: Path, encoding: str, newline: str
+    ) -> None:
+        """As text-mode reading did: the parser sees ``\\n`` only."""
+        text = f"# Функції\n\nПерший рядок.\nДругий рядок.\n\n## Опис\n\n{_UKRAINIAN}"
+        path = tmp_path / "lecture.md"
+        path.write_bytes(text.replace("\n", newline).encode(encoding))
+
+        doc = await TextProcessor().process_raw(_file_source(path))
+
+        assert [c.text for c in doc.chunks] == [
+            "Функції",
+            "Перший рядок.\nДругий рядок.",
+            "Опис",
+            _UKRAINIAN,
+        ]

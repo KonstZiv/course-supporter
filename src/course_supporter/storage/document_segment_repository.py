@@ -35,8 +35,9 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
-from sqlalchemy import ColumnElement, Label, Row, Select, select
+from sqlalchemy import ColumnElement, Label, Row, Select, String, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import InstrumentedAttribute
 
 from course_supporter.ingestion.base import ProcessingError
 from course_supporter.learning_order import MaterialPlace, TreeNode, in_learning_order
@@ -276,6 +277,20 @@ def _material_place(row: Row[Any]) -> MaterialPlace:
     )
 
 
+def fit_to_column(text: str, column: InstrumentedAttribute[Any]) -> str:
+    """``text`` no longer than ``column`` holds; a cut text ends with ``…``.
+
+    For a heading the model wrote: it is asked for a short one and nothing
+    makes it obey, and a heading over the limit is no reason to fail a
+    document whose content is fine. The limit is the column's own length, so
+    the two cannot drift apart; a column without one returns ``text`` as is.
+    """
+    limit = column.type.length if isinstance(column.type, String) else None
+    if limit is None or len(text) <= limit:
+        return text
+    return text[: limit - 1] + "…"
+
+
 class DocumentSegmentRepository:
     """Repository for DocumentSegment batch creation + cascade hash.
 
@@ -310,6 +325,11 @@ class DocumentSegmentRepository:
         before slicing; out-of-range drafts raise ``ProcessingError``
         rather than silently emitting an empty or wrong segment.
 
+        A ``title`` longer than its column is shortened to it
+        (:func:`fit_to_column`). No drafts at all is an answer only for an
+        empty text: for a text with content it is an error, because the
+        document would be marked ready with nothing in it to find.
+
         After ``add_all`` + ``flush``, walks each segment up the parent
         chain via :meth:`ContentHashService.invalidate_up`. The per-segment
         walk pattern (vs single ``invalidate_up(summary)``) is intentional:
@@ -327,12 +347,14 @@ class DocumentSegmentRepository:
                 the slicing fallback path.
 
         Returns:
-            List of persisted ``DocumentSegment`` instances in input order.
+            List of persisted ``DocumentSegment`` instances in input order;
+            empty when both the text and ``segment_drafts`` are empty.
 
         Raises:
             ValueError: If ``document_summary_id`` does not exist.
             ProcessingError: If any draft's offsets violate
-                ``0 <= start_pos < end_pos <= len(reference_text)``.
+                ``0 <= start_pos < end_pos <= len(reference_text)``, or if
+                there are no drafts while the reference text is not empty.
         """
         summary = await self._session.get(DocumentSummary, document_summary_id)
         if summary is None:
@@ -341,6 +363,15 @@ class DocumentSegmentRepository:
 
         reference_text = source_doc.assemble_text()
         ref_len = len(reference_text)
+
+        if not segment_drafts:
+            if ref_len > 0:
+                msg = (
+                    "The model returned no segments for a non-empty text "
+                    f"(reference_text length={ref_len})"
+                )
+                raise ProcessingError(msg)
+            return []
 
         segments: list[DocumentSegment] = []
         for draft in segment_drafts:
@@ -364,7 +395,11 @@ class DocumentSegmentRepository:
                     order=draft.order,
                     start_pos=draft.start_pos,
                     end_pos=draft.end_pos,
-                    title=draft.title,
+                    title=(
+                        fit_to_column(draft.title, DocumentSegment.title)
+                        if draft.title is not None
+                        else None
+                    ),
                     description=draft.description,
                     content=content,
                     content_char_count=len(content),
@@ -392,9 +427,6 @@ class DocumentSegmentRepository:
                 )
             )
 
-        if not segments:
-            return segments
-
         self._session.add_all(segments)
         await self._session.flush()
 
@@ -403,6 +435,18 @@ class DocumentSegmentRepository:
             await hash_service.invalidate_up(seg)
 
         return segments
+
+    async def has_active(self, document_summary_id: uuid.UUID) -> bool:
+        """Whether the summary has at least one segment not soft-deleted."""
+        stmt = (
+            select(DocumentSegment.id)
+            .where(
+                DocumentSegment.document_summary_id == document_summary_id,
+                DocumentSegment.deleted_at.is_(None),
+            )
+            .limit(1)
+        )
+        return (await self._session.execute(stmt)).scalar_one_or_none() is not None
 
     async def search_by_concepts(
         self,

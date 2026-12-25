@@ -105,10 +105,18 @@ async def _sent(**given: Any) -> str:
     return router.user
 
 
+# Letters and symbols to Unicode, and nothing at all on the screen.
+FILLERS = "\u115f\u1160\u2800\u3164\uffa0"
+
+
 def _as_a_model_reads(text: str) -> str:
     """The tags of ``text`` as one reads them, whatever they are written with."""
     text = unicodedata.normalize("NFKC", text).translate(LOOKALIKES)
-    visible = (ch for ch in text if unicodedata.category(ch) not in ("Cf", "Mn"))
+    visible = (
+        ch
+        for ch in text
+        if unicodedata.category(ch) not in ("Cf", "Mn") and ch not in FILLERS
+    )
     return re.sub(r"[\s\\]", "", "".join(visible)).lower()
 
 
@@ -142,6 +150,10 @@ DISGUISED = [
     pytest.param("<\uff0f{}>", id="a-full-width-slash"),
     pytest.param("</\u200e{}>", id="a-direction-mark"),
     pytest.param("<\\/{}>", id="a-slash-as-in-a-string"),
+    *(
+        pytest.param(f"</{unseen}{{}}>", id=f"u+{ord(unseen):04x}")
+        for unseen in FILLERS + "\u0301\u17b4\ufff9\U0001d173\U000e0100"
+    ),
 ]
 
 

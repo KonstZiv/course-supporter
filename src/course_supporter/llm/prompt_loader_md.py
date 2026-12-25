@@ -112,11 +112,12 @@ def slot_names(*templates: str | None) -> frozenset[str]:
     return frozenset(opened & closed)
 
 
-# Characters that show nothing on the screen; between two characters of a word
-# they leave it the same word to its reader.
+# Characters that show nothing on the screen, or only a mark over a letter;
+# between two characters of a word they leave it the same word to its reader.
 _UNSEEN = (
-    "\u00ad\u034f\u061c\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f"
-    "\ufe00-\ufe0f\ufeff"
+    "\u00ad\u0300-\u036f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f"
+    "\u202a-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb"
+    "\U0001d173-\U0001d17a\U000e0000-\U000e01ef"
 )
 
 # Letters of other alphabets that look Latin.

@@ -144,7 +144,7 @@ def screen_text(
             logger.warning(
                 "stage1.rejected",
                 category=exc.category.value,
-                filename=name,
+                filename=shown_source(name),
                 context=context,
                 detail=exc.detail,
             )

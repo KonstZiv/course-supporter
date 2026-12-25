@@ -129,6 +129,7 @@ from course_supporter.security.schemas import NotOpenedEntry, ScreenFlag
 from course_supporter.security.text_screen import (
     screen_member_name,
     screen_text,
+    shown_source,
 )
 
 # Extensions decoded and run through the text content pipeline (charset,
@@ -388,7 +389,7 @@ def run_stage1(
         logger.warning(
             "stage1.rejected",
             category=exc.category.value,
-            filename=filename,
+            filename=shown_source(filename),
             context=context,
             detail=exc.detail,
         )

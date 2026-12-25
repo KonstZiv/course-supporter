@@ -82,6 +82,12 @@ from course_supporter.storage.orm import (
     SubmissionCriterionVerdict,
 )
 from course_supporter.storage.s3 import S3Client
+from course_supporter.storage.student_credential_repository import (
+    StudentCredentialRepository,
+)
+from course_supporter.storage.student_credential_token_repository import (
+    StudentCredentialTokenRepository,
+)
 from course_supporter.student_deletion import (
     DELETED_TEXT,
     DeletionRefusedError,
@@ -790,6 +796,38 @@ async def test_b_no_sign_in_after_the_deletion(
         )
     assert signups == [seeded.stranger_signup]
     assert tokens.scalar_one() == 0
+
+
+async def test_b_a_recovery_link_used_meanwhile_does_not_deadlock(
+    session_factory: async_sessionmaker[AsyncSession],
+    s3_client: S3Client,
+    arq_redis: ArqRedis,
+    seeded: Seeded,
+) -> None:
+    """Both take the login first, then its tokens: the deletion waits for the
+    recovery route and goes through."""
+    waiting = text(
+        "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+        "AND datname = current_database()"
+    )
+    async with session_factory() as route, session_factory() as probe:
+        credential = await StudentCredentialRepository(route).get_by_student_id(
+            seeded.student_id, for_update=True
+        )
+        assert credential is not None
+        deletion = asyncio.create_task(
+            _run(session_factory, s3_client, arq_redis, seeded)
+        )
+        for _ in range(500):
+            if deletion.done() or await probe.scalar(waiting):
+                break
+            await probe.rollback()  # a fresh pg_stat_activity snapshot
+            await asyncio.sleep(0.02)
+        assert not deletion.done()
+        await StudentCredentialTokenRepository(route).burn_unused(credential.id)
+        await route.commit()
+    report = await asyncio.wait_for(deletion, timeout=30)
+    assert report.rows("student_credential_tokens") == 2
 
 
 # ── (в) the marker row ────────────────────────────────────────────────────

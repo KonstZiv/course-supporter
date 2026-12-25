@@ -212,7 +212,11 @@ async def revoke_access(
     tenant: PrepDep,
     session: SessionDep,
 ) -> None:
-    """Revoke a student's portal access (is_active=False). Student + history kept."""
+    """Revoke a student's portal access (is_active=False). Student + history kept.
+
+    The sessions issued before end for good: a later restore does not bring
+    them back.
+    """
     await _set_student_active(session, tenant, student_id, is_active=False)
     logger.info(
         "student_access_revoked",
@@ -249,8 +253,9 @@ async def set_student_password(
     self-service reset is primary). Mirrors revoke/restore's by-id, tenant-
     scoped form: rehashes the existing credential's ``password_hash`` (argon2id,
     same min-length policy as provisioning) and never touches ``is_active`` —
-    resetting the secret is the student's tier, not access. 404 if the student
-    is unknown to the tenant or has no credential.
+    resetting the secret is the student's tier, not access. The student's
+    sessions end and the recovery links already mailed stop working. 404 if the
+    student is unknown to the tenant or has no credential.
     """
     student = await StudentRepository(session).get_by_id(student_id)
     if student is None or student.tenant_id != tenant.tenant_id:

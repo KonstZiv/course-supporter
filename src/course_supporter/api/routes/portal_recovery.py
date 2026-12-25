@@ -3,8 +3,8 @@
 Routes
 ------
 - ``POST /portal/recovery-email``          — set / change the recovery email
-  (protected: student session). Resets confirmation, burns unused confirm
-  tokens, issues a fresh one, and mails a confirm link.
+  (protected: student session; another address than the stored one also needs
+  the current password). Issues a fresh confirm token and mails its link.
 - ``POST /portal/recovery-email/confirm``  — confirm the recovery email from
   the mailed token (public).
 - ``POST /portal/password/forgot``         — request a reset link (public).
@@ -17,13 +17,21 @@ Two-tier model: access (``is_active`` / enrollment) is the tenant's territory,
 the secret (password) is the student's. A reset rotates only the secret and
 only for an active credential — it never revives revoked access. The redemption
 gate live-checks ``is_active`` for BOTH purposes (mirror of get_current_student).
+
+A session alone does not take an account over: whoever holds the recovery
+address can set the password, so changing the address needs the password. A new
+password or address ends every session issued before it and burns the unused
+links of both purposes (``StudentCredentialRepository``); each route here locks
+the credential before it reads the address or touches a token, so a change made
+at the same moment is either seen or waits.
 """
 
 from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
-from typing import Annotated
+from enum import StrEnum
+from typing import Annotated, Final
 
 import structlog
 from arq.connections import ArqRedis
@@ -35,6 +43,7 @@ from course_supporter.api.deps import (
     get_current_student,
     get_session,
 )
+from course_supporter.api.routes.portal_auth import limit_password_attempts
 from course_supporter.api.schemas import (
     ConfirmRecoveryEmailRequest,
     ForgotPasswordRequest,
@@ -52,9 +61,14 @@ from course_supporter.auth.recovery_tokens import (
     ttl_for,
 )
 from course_supporter.auth.scopes import rate_limiter
-from course_supporter.auth.student_passwords import WeakPasswordError, hash_password
+from course_supporter.auth.student_passwords import (
+    WeakPasswordError,
+    hash_password,
+    verify_password,
+)
 from course_supporter.config import get_settings
 from course_supporter.enqueue import enqueue_email
+from course_supporter.storage.orm import StudentCredential
 from course_supporter.storage.student_credential_repository import (
     StudentCredentialRepository,
 )
@@ -80,6 +94,73 @@ _FORGOT_RATE_LIMIT = 3
 # unknown, already used, expired, or belongs to a revoked credential.
 _INVALID_TOKEN = "Invalid or expired token"  # noqa: S105 — user-facing message, not a secret
 
+# email_text id of the notice to the address that was replaced.
+_MAIL_EMAIL_CHANGED: Final = "recovery_email_changed"
+
+
+class PasswordRefusal(StrEnum):
+    """Why another recovery address was refused — the code a screen reads
+    (``detail.code``, the form of ``_join_shared``). 403, not 401: a 401 on a
+    portal route means the session is over, and here it is not."""
+
+    REQUIRED = "current_password_required"
+    """The request carries no current password."""
+
+    WRONG = "current_password_wrong"
+    """The current password does not match."""
+
+
+_REFUSAL_DETAILS: Final[dict[PasswordRefusal, str]] = {
+    PasswordRefusal.REQUIRED: (
+        "Enter your current password to set another recovery email."
+    ),
+    PasswordRefusal.WRONG: "The current password is wrong; check it and try again.",
+}
+
+
+def _password_refusal(code: PasswordRefusal) -> HTTPException:
+    return HTTPException(
+        status_code=403,
+        detail={"code": code.value, "details": _REFUSAL_DETAILS[code]},
+    )
+
+
+def _check_current_password(
+    credential: StudentCredential, password: str | None
+) -> None:
+    """Refuse unless ``password`` is the login's: the check of POST
+    /portal/login, under its limit of attempts too."""
+    if password is None:
+        raise _password_refusal(PasswordRefusal.REQUIRED)
+    limit_password_attempts(credential.tenant_id, credential.login)
+    if not verify_password(password, credential.password_hash):
+        raise _password_refusal(PasswordRefusal.WRONG)
+
+
+async def _redeem(
+    session: AsyncSession, *, raw_token: str, purpose: str
+) -> StudentCredential:
+    """Consume a mailed token; return its active credential, locked.
+
+    400 with one text for an unknown, used or expired token and for a revoked
+    credential; the token of a revoked credential is not consumed (the
+    transaction is not committed).
+    """
+    token_repo = StudentCredentialTokenRepository(session)
+    token_hash = hash_token(raw_token)
+    token = await token_repo.get_by_hash(token_hash)
+    credential = (
+        await StudentCredentialRepository(session).get_by_id(
+            token.credential_id, for_update=True
+        )
+        if token is not None
+        else None
+    )
+    redeemed = await token_repo.redeem(token_hash=token_hash, purpose=purpose)
+    if redeemed is None or credential is None or not credential.is_active:
+        raise HTTPException(status_code=400, detail=_INVALID_TOKEN)
+    return credential
+
 
 def _recovery_link(*, tenant_id: uuid.UUID, route: str, raw_token: str) -> str:
     """Build a portal recovery link ``{base}/{tenant_id}/{route}?token=...``.
@@ -91,7 +172,17 @@ def _recovery_link(*, tenant_id: uuid.UUID, route: str, raw_token: str) -> str:
     return f"{base}/{tenant_id}/{route}?token={raw_token}"
 
 
-@router.post("/portal/recovery-email", response_model=RecoveryEmailResponse)
+@router.post(
+    "/portal/recovery-email",
+    response_model=RecoveryEmailResponse,
+    responses={
+        403: {
+            "description": "Another address without the right current password; "
+            f"detail.code: {', '.join(PasswordRefusal)}"
+        },
+        429: {"description": "Too many password checks (as POST /portal/login)."},
+    },
+)
 async def set_recovery_email(
     body: RecoveryEmailRequest,
     student: StudentDep,
@@ -100,16 +191,28 @@ async def set_recovery_email(
 ) -> RecoveryEmailResponse:
     """Set / change the student's recovery email and mail a confirm link.
 
-    Changing the address resets its confirmed state and burns any outstanding
-    confirm token, so only the newest link works. The student is authenticated,
-    so a missing credential is not expected — treated as 404 defensively.
+    An address other than the stored one (the first one too) needs
+    ``current_password``; it is unconfirmed until its link is used, the
+    replaced address gets a notice if it was confirmed, and every session of
+    the student ends, this one included. The stored address again only mails a
+    new link: no password, and its confirmed state stays, since otherwise a
+    session alone could switch the student's password recovery off. The
+    student is authenticated, so a missing credential is not expected —
+    treated as 404 defensively.
     """
     cred_repo = StudentCredentialRepository(session)
-    credential = await cred_repo.set_recovery_email(
-        student.student_id, recovery_email=body.email
-    )
+    credential = await cred_repo.get_by_student_id(student.student_id, for_update=True)
     if credential is None:
         raise HTTPException(status_code=404, detail="No credential for this student")
+
+    replaced: str | None = None
+    changed = body.email != credential.recovery_email
+    if changed:
+        _check_current_password(credential, body.current_password)
+        if credential.recovery_email_confirmed_at is not None:
+            replaced = credential.recovery_email
+        await cred_repo.set_recovery_email(credential, recovery_email=body.email)
+    confirmed = credential.recovery_email_confirmed_at is not None
 
     raw_token = generate_token()
     expires_at = datetime.now(UTC) + ttl_for(PURPOSE_EMAIL_CONFIRM)
@@ -124,6 +227,15 @@ async def set_recovery_email(
     # exists when the student clicks the link.
     await session.commit()
 
+    # The notice goes first: a lost confirm link can be asked for again.
+    if replaced is not None:
+        await enqueue_email(
+            arq=arq,
+            message_id=_MAIL_EMAIL_CHANGED,
+            to=replaced,
+            context={},
+            language=student.interface_language,
+        )
     confirm_url = _recovery_link(
         tenant_id=student.tenant_id,
         route="confirm-email",
@@ -139,10 +251,14 @@ async def set_recovery_email(
         },
         language=student.interface_language,
     )
-    logger.info("portal_recovery_email_set", student_id=str(student.student_id))
+    logger.info(
+        "portal_recovery_email_set",
+        student_id=str(student.student_id),
+        changed=changed,
+    )
     return RecoveryEmailResponse(
         recovery_email=body.email,
-        recovery_email_confirmed=False,
+        recovery_email_confirmed=confirmed,
     )
 
 
@@ -155,23 +271,12 @@ async def confirm_recovery_email(
     session: SessionDep,
 ) -> None:
     """Confirm the recovery email from the mailed token (public)."""
-    token_repo = StudentCredentialTokenRepository(session)
-    credential_id = await token_repo.redeem(
-        token_hash=hash_token(body.token),
-        purpose=PURPOSE_EMAIL_CONFIRM,
+    credential = await _redeem(
+        session, raw_token=body.token, purpose=PURPOSE_EMAIL_CONFIRM
     )
-    if credential_id is None:
-        raise HTTPException(status_code=400, detail=_INVALID_TOKEN)
-
-    cred_repo = StudentCredentialRepository(session)
-    credential = await cred_repo.get_by_id(credential_id)
-    # Redemption gate: a revoked credential cannot confirm (same generic error).
-    if credential is None or not credential.is_active:
-        raise HTTPException(status_code=400, detail=_INVALID_TOKEN)
-
-    await cred_repo.confirm_recovery_email(credential_id)
+    await StudentCredentialRepository(session).confirm_recovery_email(credential.id)
     await session.commit()
-    logger.info("portal_recovery_email_confirmed", credential_id=str(credential_id))
+    logger.info("portal_recovery_email_confirmed", credential_id=str(credential.id))
 
 
 @router.post(
@@ -200,7 +305,9 @@ async def forgot_password(
         )
 
     cred_repo = StudentCredentialRepository(session)
-    credential = await cred_repo.get_active_by_tenant_login(body.tenant_id, body.login)
+    credential = await cred_repo.get_active_by_tenant_login(
+        body.tenant_id, body.login, for_update=True
+    )
     if (
         credential is None
         or credential.recovery_email is None
@@ -258,27 +365,20 @@ async def reset_password(
 
     The new password is validated + hashed BEFORE the token is redeemed, so a
     too-short password (422) does not burn the token. Redemption is single-use;
-    the credential is then live-checked for ``is_active`` — a reset rotates only
-    the secret and never revives a revoked credential.
+    the credential is live-checked for ``is_active`` — a reset rotates only the
+    secret and never revives a revoked credential. Every session issued before
+    ends, and the account's other unused links stop working.
     """
     try:
         password_hash = hash_password(body.password)
     except WeakPasswordError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    token_repo = StudentCredentialTokenRepository(session)
-    credential_id = await token_repo.redeem(
-        token_hash=hash_token(body.token),
-        purpose=PURPOSE_PASSWORD_RESET,
+    credential = await _redeem(
+        session, raw_token=body.token, purpose=PURPOSE_PASSWORD_RESET
     )
-    if credential_id is None:
-        raise HTTPException(status_code=400, detail=_INVALID_TOKEN)
-
-    cred_repo = StudentCredentialRepository(session)
-    credential = await cred_repo.get_by_id(credential_id)
-    if credential is None or not credential.is_active:
-        raise HTTPException(status_code=400, detail=_INVALID_TOKEN)
-
-    await cred_repo.set_password(credential.student_id, password_hash=password_hash)
+    await StudentCredentialRepository(session).set_password(
+        credential.student_id, password_hash=password_hash
+    )
     await session.commit()
     logger.info("portal_password_reset", student_id=str(credential.student_id))

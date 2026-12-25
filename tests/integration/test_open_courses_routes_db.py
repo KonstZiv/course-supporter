@@ -47,6 +47,7 @@ from course_supporter.storage.orm import (
     StudentEnrollment,
 )
 from tests._helpers.open_courses import (
+    PASSWORD,
     TEXT_SHA,
     FakeArq,
     World,
@@ -579,9 +580,11 @@ class TestExistingStudentJoins:
 
         await client.post(
             "/api/v1/portal/recovery-email",
-            json={"email": "vet@example.com"},
+            json={"email": "vet@example.com", "current_password": PASSWORD},
             headers=auth(token),
         )
+        # The new address ended the session.
+        token = await portal_token(client, world.tenant_a, "veteran")
         await client.post(
             "/api/v1/portal/recovery-email/confirm",
             json={"token": arq.last_token("email_confirm")},

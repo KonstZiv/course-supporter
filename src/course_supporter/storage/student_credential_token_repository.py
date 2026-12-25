@@ -37,15 +37,7 @@ class StudentCredentialTokenRepository:
         credential) guarantees only the latest link works — re-requesting a
         reset / re-confirming a changed address invalidates the previous mail.
         """
-        await self._session.execute(
-            update(StudentCredentialToken)
-            .where(
-                StudentCredentialToken.credential_id == credential_id,
-                StudentCredentialToken.purpose == purpose,
-                StudentCredentialToken.used_at.is_(None),
-            )
-            .values(used_at=func.now())
-        )
+        await self.burn_unused(credential_id, purpose=purpose)
         token = StudentCredentialToken(
             credential_id=credential_id,
             purpose=purpose,
@@ -55,6 +47,19 @@ class StudentCredentialTokenRepository:
         self._session.add(token)
         await self._session.flush()
         return token
+
+    async def burn_unused(
+        self, credential_id: uuid.UUID, *, purpose: str | None = None
+    ) -> None:
+        """Stamp ``used_at`` on the credential's unused tokens: of ``purpose``,
+        or of every purpose when none is given."""
+        stmt = update(StudentCredentialToken).where(
+            StudentCredentialToken.credential_id == credential_id,
+            StudentCredentialToken.used_at.is_(None),
+        )
+        if purpose is not None:
+            stmt = stmt.where(StudentCredentialToken.purpose == purpose)
+        await self._session.execute(stmt.values(used_at=func.now()))
 
     async def redeem(
         self,
@@ -90,7 +95,7 @@ class StudentCredentialTokenRepository:
         self,
         token_hash: str,
     ) -> StudentCredentialToken | None:
-        """Get a token by its hash (introspection / tests)."""
+        """Get a token by its hash, valid or not (``redeem`` decides)."""
         stmt = select(StudentCredentialToken).where(
             StudentCredentialToken.token_hash == token_hash,
         )

@@ -25,8 +25,10 @@ class EmailTemplate(NamedTuple):
 
 # message-id -> template by language. Supported languages: "ukr" and "eng".
 # Two ids mirror the token purposes in ``student_credential_tokens`` (R2):
-# ``password_reset`` and ``email_confirm``; ``portal_signup_confirm`` is the
-# confirm email of a self-enrollment by a course link (O-1).
+# ``password_reset`` and ``email_confirm``; ``recovery_email_changed`` is the
+# notice to a confirmed recovery address that was replaced, and
+# ``portal_signup_confirm`` is the confirm email of a self-enrollment by a
+# course link (O-1).
 _TEMPLATES: dict[str, dict[str, EmailTemplate]] = {
     "ukr": {
         "password_reset": EmailTemplate(
@@ -50,6 +52,20 @@ _TEMPLATES: dict[str, dict[str, EmailTemplate]] = {
                 "{confirm_url}\n\n"
                 "Посилання дійсне {ttl}. Якщо ви не додавали цю адресу, просто "
                 "проігноруйте цей лист.\n"
+            ),
+        ),
+        "recovery_email_changed": EmailTemplate(
+            subject="Адресу для відновлення пароля змінено",
+            body=(
+                "Вітаємо!\n\n"
+                "Адресу для відновлення пароля до вашого облікового запису на "
+                "навчальному порталі змінено на іншу. На цю адресу листи для "
+                "відновлення пароля більше не надходитимуть, а надіслані "
+                "раніше посилання вже не діють.\n\n"
+                "Якщо адресу змінили ви, нічого робити не потрібно. Якщо це "
+                "були не ви, негайно зверніться до автора курсу: він може "
+                "задати вам новий пароль, а ви після входу поверніть свою "
+                "адресу.\n"
             ),
         ),
         "portal_signup_confirm": EmailTemplate(
@@ -94,6 +110,20 @@ _TEMPLATES: dict[str, dict[str, EmailTemplate]] = {
                 "{confirm_url}\n\n"
                 "The link is valid for {ttl}. If you did not add this address, "
                 "simply ignore this email.\n"
+            ),
+        ),
+        "recovery_email_changed": EmailTemplate(
+            subject="Your password recovery address was changed",
+            body=(
+                "Hello!\n\n"
+                "The password recovery address of your account on the learning "
+                "portal was changed to another one. Password recovery emails "
+                "will no longer come to this address, and the links sent "
+                "earlier no longer work.\n\n"
+                "If you changed the address, there is nothing you need to do. "
+                "If it was not you, contact the author of your course right "
+                "away: they can set a new password for you; then sign in and "
+                "set your own address again.\n"
             ),
         ),
         "portal_signup_confirm": EmailTemplate(

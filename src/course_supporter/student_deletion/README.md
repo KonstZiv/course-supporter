@@ -49,8 +49,8 @@ docker exec -it course-supporter-app python -m scripts.student_admin delete \
 student 01a2…  tenant 01a2…  dry run: nothing written
 would change:
   homework_submissions               0 row(s)  [status, error_message (cancelled)]
-  student_credential_tokens          2 row(s)  [deleted]
   student_credentials                1 row(s)  [login, password_hash, is_active, recovery_email, recovery_email_confirmed_at]
+  student_credential_tokens          2 row(s)  [deleted]
   portal_signups                     2 row(s)  [deleted]
   student_enrollments                1 row(s)  [deleted]
   homework_submissions               1 row(s)  [student_note, webhook_url]

@@ -256,10 +256,14 @@ class TestMethodsAndConcepts:
 
 class TestTheFormOfAnEdit:
     def test_soft_descent_is_not_the_authors_to_send(self) -> None:
-        with pytest.raises(ValidationError, match="soft_descent"):
-            CriterionEdit.model_validate(
-                {**_edit().model_dump(mode="json"), "soft_descent": False}
-            )
+        """Sent back with the reading, it is ignored: it follows the method."""
+        sent = {**_edit().model_dump(mode="json"), "soft_descent": True}
+
+        edit = CriterionEdit.model_validate(sent)
+        [stored] = _apply([edit])
+
+        assert edit == _edit()
+        assert stored.soft_descent is False
 
     @pytest.mark.parametrize(
         ("method", "points"),

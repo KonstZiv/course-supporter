@@ -61,8 +61,10 @@ Whose mark it is (task 13b, step 3, ratified 2026-12-09):
     so what is stored is what the safeguard applies. A mark the author set
     is stored as set, with ``scope_by_author`` ``True``
     (``criteria_edit_service.apply_edit``), and neither the net nor the
-    marking's ``--remark`` touches it. ``scope_by_author`` is not stored when
-    ``None``, so a list without it is written byte for byte as before.
+    marking's ``--remark`` touches it. A ``place`` the author sends on a text
+    with a sign is theirs even when the stored mark is ``place`` already: the
+    editor warns there, so it is a choice. ``scope_by_author`` is not stored
+    when ``None``, so a list without it is written byte for byte as before.
 
 Extending:
     The form is versioned: :data:`CRITERIA_FORM_VERSION` is stored with every
@@ -176,6 +178,7 @@ WHOLE_WORK_SIGNS: Final[tuple[str, ...]] = (
     # a count
     "рівно",
     "щонайменше",
+    "щонайбільше",
     "не менше",
     "не більше",
     "exactly",
@@ -190,23 +193,37 @@ WHOLE_WORK_SIGNS: Final[tuple[str, ...]] = (
     "всі",
     "всіх",
     "будь-як",
+    "обидв",
+    "обох ",
+    "обом",
     "each",
     "every",
     "all ",
     "any ",
+    "both ",
     # an absence
     "без ",
     "немає",
     "жодн",
+    "жоден",
     "відсутн",
+    "не використ",
+    "не міст",
+    "лише ",
+    "тільки ",
     "no ",
     "none",
     "without",
     "never",
+    "does not ",
+    "doesn't",
+    "do not ",
+    "don't",
+    "only ",
     # the agreement of two places
-    "узгоджен",
-    "відповідає",
-    "збігає",
+    "узгод",
+    "відповіда",
+    "збіга",
     "consistent",
     "match",
 )
@@ -221,22 +238,46 @@ safeguard (``criteria_verdicts.item_scopes``); a ``work`` mark and a missing
 one are never narrowed, and a mark the author set (``scope_by_author``) is
 never touched. The four kinds of the composer's rule
 (``prompts/criteria_decomposition/v3.md``): a count, "each of" / "all", an
-absence, the agreement of two places — in Ukrainian and English.
+absence, the agreement of two places — in Ukrainian and English. "Only" is an
+absence: of anything else.
 
 Each sign is a word's beginning, read in lower case: it matches a word that
 starts with it, whatever its ending (``кожн`` — ``кожній``, ``кожного``), and
 never inside a word (``each`` is not in ``reach``). A sign that ends with a
 space is a whole word (``all`` — not ``allows``; ``без`` — not
-``безпечно``); one of two words matches across any whitespace. The net only
-ever widens: a sign read where none was meant costs a kept "met", never a
-wrong one.
+``безпечно``); one of two words matches across any whitespace, and an
+apostrophe is either of the two in use. Some signs are not signs beside some
+words (:data:`_NO_SIGN_BESIDE`). The net only ever widens: a sign read where
+none was meant costs a kept "met", never a wrong one.
+"""
+
+_NO_SIGN_BESIDE: Final[Mapping[str, tuple[str, str]]] = MappingProxyType(
+    {
+        "відповіда": ("", r"(?!льн|\w*\s+на\s+(?:за)?питан[нь])"),
+        "лише ": (r"(?<!\bне\s)", ""),
+        "only ": (r"(?<!\w-)", ""),
+        "does not ": ("", r"(?!\s+exist(?!\w))"),
+        "doesn't": ("", r"(?!\s+exist(?!\w))"),
+    }
+)
+"""What must not stand right before and right after a sign, by the sign.
+
+``відповіда`` is the agreement of two places («значення відповідають таблиці»),
+but before «на питання» or «на запитання» it is an answer that is there
+(DD-SP-DY) — an item of one file; «відповідальність» is another word, and so is
+"read-only". "When the key does not exist" is a condition of one function, not
+an absence from the work, and «не лише» is the opposite of "only".
 """
 
 
 def _sign_pattern(sign: str) -> str:
     """One sign as a pattern: a word's beginning, a whole word with a space."""
     body = r"\s+".join(re.escape(word) for word in sign.split())
-    return rf"(?<!\w){body}" + (r"(?!\w)" if sign.endswith(" ") else "")
+    body = body.replace("'", "['\u2019]")
+    if sign.endswith(" "):
+        body += r"(?!\w)"
+    before, after = _NO_SIGN_BESIDE.get(sign, ("", ""))
+    return rf"(?<!\w){before}{body}{after}"
 
 
 # One group a sign, so a match names the sign it is (:func:`whole_work_sign`).
@@ -568,7 +609,34 @@ class CriterionDraft(BaseModel):
         return self
 
 
-class MandatoryPointEdit(BaseModel):
+READ_ONLY_FIELDS: Final = frozenset(
+    {"whole_work_sign", "scope_by_author", "soft_descent"}
+)
+"""What the reading shows on an item and an edit does not set: the code's own.
+
+An edit that sends them is taken and the values are dropped (the coordinator's
+decision of 2026-12-16), so that a body read, changed and sent back is an edit.
+"""
+
+
+class _SentByAuthor(BaseModel):
+    """An item of the author's edit: :data:`READ_ONLY_FIELDS` dropped unread.
+
+    Dropped before the fields are read, so no value of theirs reaches the edit
+    service; any other field the form does not have is refused.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_read_only(cls, sent: object) -> object:
+        if not isinstance(sent, Mapping):
+            return sent
+        return {key: sent[key] for key in sent if key not in READ_ONLY_FIELDS}
+
+
+class MandatoryPointEdit(_SentByAuthor):
     """A mandatory point as the author sends it in an edit of a list.
 
     ``id`` names a point of the list being edited, which the edit keeps; a
@@ -578,21 +646,20 @@ class MandatoryPointEdit(BaseModel):
     ``scope`` — see :class:`CriterionEdit`.
     """
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
     id: Annotated[str, StringConstraints(pattern=POINT_ID_PATTERN)] | None = None
     text: _PointText
     scope: ItemScope | None = Field(default=None, description=_SCOPE_EDIT_DESCRIPTION)
 
 
-class CriterionEdit(BaseModel):
+class CriterionEdit(_SentByAuthor):
     """A criterion as the author sends it: the stored form, identifiers optional.
 
     The author replaces the whole list and may change every field of a
-    criterion (``TASK.md`` section 9, decision 17), except two that stay the
-    code's, as in :class:`CriterionDraft`: the identifiers of what is new and
-    ``soft_descent``, which follows ``check_method`` — so an edit that sends
-    the mark is refused as an extra field. ``id`` names a criterion of the list
+    criterion (``TASK.md`` section 9, decision 17), except what stays the
+    code's: the identifiers of what is new, ``soft_descent``, which follows
+    ``check_method``, ``scope_by_author`` and ``whole_work_sign`` — the last
+    three are taken and ignored (:data:`READ_ONLY_FIELDS`), so the reading can
+    be sent back as it is. ``id`` names a criterion of the list
     being edited, which the edit keeps; a criterion without one is new. The
     limits are the stored form's. Whether an identifier, a check method or a
     concept fits the task is decided against the task, by the author's edit
@@ -610,8 +677,6 @@ class CriterionEdit(BaseModel):
     said: a kept item (``id`` sent) keeps the mark the list being edited
     gives it, a new one has none (``criteria_edit_service.apply_edit``).
     """
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
 
     id: Annotated[str, StringConstraints(pattern=CRITERION_ID_PATTERN)] | None = None
     text: _Text

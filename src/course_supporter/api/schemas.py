@@ -1185,7 +1185,9 @@ class CriteriaOverrideRequest(BaseModel):
             "criterion without mandatory points and on each mandatory point; a "
             "criterion with points that sends its own is refused. Omitted, an "
             "item kept by its ``id`` keeps its mark in the list being edited, and "
-            "a new one has none. ``soft_descent`` is the code's and is not sent."
+            "a new one has none. ``soft_descent``, ``scope_by_author`` and "
+            "``whole_work_sign`` are the reading's: an edit may carry them back, "
+            "and they are ignored. Any other field is refused."
         ),
     )
 
@@ -1206,10 +1208,11 @@ _WHOLE_WORK_SIGN_DESCRIPTION: Final = (
     "a mandatory point): the first sign of the whole work found in its text "
     "(``each``, ``кожн``, ``at least``, ``no`` — the net's list, a word's "
     "beginning), or null when the text has none; always null on a criterion "
-    "with points. Computed on reading, never stored. For the editor: a "
-    "``place`` the author sets on an item that carries a sign is kept as set "
-    "(``scope_by_author``), and the editor warns that the text reads as the "
-    "whole work; a model's ``place`` there is stored as ``work``."
+    "with points. Computed on reading, never stored; ignored in an edit. For "
+    "the editor: a ``place`` the author sets, or leaves, on an item that "
+    "carries a sign is kept as set (``scope_by_author``), and the editor warns "
+    "that the text reads as the whole work; a model's ``place`` there is read "
+    "as ``work``."
 )
 
 

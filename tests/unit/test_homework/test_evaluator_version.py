@@ -341,6 +341,11 @@ class TestShippedFile:
         net — the verdict rules, shared, went 13 -> 14, so the project's
         version ``ev1:7ba49cf6a1fc3d42`` -> ``ev1:b543b4bd3cfb5c3b``; its
         prompts did not move.
+        Moved on purpose by xm6 (2026-12-25), rules 14 -> 15: the net of the
+        whole work reads more forms and no «відповідає на питання», and a
+        ``place`` the author leaves on a sign is theirs — the verdict rules, shared,
+        went 14 -> 15, so the project's version ``ev1:b543b4bd3cfb5c3b``
+        -> ``ev1:0cd2c718260af00c``; its prompts did not move.
         """
         shipped = load_path_config(_REPO_ROOT / "config" / "submission_paths.yaml")
         before = shipped_with_todays_mentor_for(AssignmentType.PROJECT)
@@ -349,10 +354,10 @@ class TestShippedFile:
             return evaluator_version(task_type, config, prompt_base_path=_REPO_ROOT)
 
         assert version(AssignmentType.PROJECT, before) is None
-        assert version(AssignmentType.PROJECT, shipped) == "ev1:b543b4bd3cfb5c3b"
+        assert version(AssignmentType.PROJECT, shipped) == "ev1:0cd2c718260af00c"
         for text_type in (AssignmentType.TASK, AssignmentType.SHORT_TASK):
             assert version(text_type, shipped) == version(text_type, before)
-        assert criteria_verdicts.VERDICT_RULES_VERSION == 14
+        assert criteria_verdicts.VERDICT_RULES_VERSION == 15
 
     def test_the_text_types_version_is_unchanged_by_the_traces(self) -> None:
         """Lock (2026-11-16): the call traces leave the evaluator as it was.
@@ -447,11 +452,16 @@ class TestShippedFile:
         prompt gained the line of a cut list of changes and the rule that
         "the remark was not right" is said only from a whole list, so
         ``ev1:21ff3034ba6b3e4c`` -> ``ev1:6ec81b4d766d9b36``.
+
+        Moved on purpose by xm6 (2026-12-25): the wider net of the whole work
+        and the author's ``place`` left on a sign (rules 14 -> 15), so
+        ``ev1:6ec81b4d766d9b36`` -> ``ev1:5a48cf54eb7127a7``. No prompt and no
+        first rung moved: the code's share alone.
         """
         shipped = load_path_config(_REPO_ROOT / "config" / "submission_paths.yaml")
 
         assert (
             evaluator_version(AssignmentType.TASK, shipped, prompt_base_path=_REPO_ROOT)
-            == "ev1:6ec81b4d766d9b36"
+            == "ev1:5a48cf54eb7127a7"
         )
-        assert criteria_verdicts.VERDICT_RULES_VERSION == 14
+        assert criteria_verdicts.VERDICT_RULES_VERSION == 15

@@ -107,6 +107,10 @@ from course_supporter.homework.criteria_form import (
     criteria_from_document,
     model_scope,
 )
+from course_supporter.homework.criteria_verdicts import (
+    judged_items,
+    places_read_as_work,
+)
 from course_supporter.jobs.job_type import JOB_SUBJECT_TYPE, JobType
 from course_supporter.llm.error_categories import LadderExhaustedError
 from course_supporter.llm.prompt_loader_md import load_prompt
@@ -290,22 +294,14 @@ def scopes_to_write(
 
 
 def scopes_to_normalize(criteria: Sequence[Criterion]) -> dict[str, ItemScope]:
-    """The stored marks the net reads otherwise, with the mark to write.
+    """The stored marks the safeguard reads otherwise, with the mark to write.
 
-    Each item that gets a verdict, marked ``place`` and not by the author
-    (``scope_by_author``), whose text has a sign of the whole work — with
-    ``work``, the mark the net reads there; ``normalize-scope`` writes these.
+    The items marked ``place`` that the safeguard reads as ``work`` — by its
+    own rule (``criteria_verdicts.places_read_as_work``), so what
+    ``normalize-scope`` writes is what a review applies.
     """
-    found: dict[str, ItemScope] = {}
-    for criterion in criteria:
-        judged = criterion.mandatory_points or (criterion,)
-        for item in judged:
-            if item.scope_by_author is True:
-                continue
-            netted = model_scope(item.scope, item.text)
-            if netted is not item.scope and netted is not None:
-                found[item.id] = netted
-    return found
+    widened = places_read_as_work(criteria)
+    return {item: ItemScope.WORK for item in judged_items(criteria) if item in widened}
 
 
 def read_answer(content: str, expected: Sequence[str]) -> dict[str, ItemScope]:
@@ -630,17 +626,7 @@ async def _ask_and_write(
             head, Outcome.ANSWER_REFUSED, reason, call_id=result.call_id, cost=cost
         )
 
-    async with session_factory() as session:
-        repository: TaskCriteriaListRepository | TaskCriteriaOverrideRepository = (
-            TaskCriteriaListRepository(session)
-            if unmarked.layer is CriteriaLayer.MODEL
-            else TaskCriteriaOverrideRepository(session)
-        )
-        written = await repository.write_scopes(
-            unmarked.list_id, seen=unmarked.document, marked=marked
-        )
-        await session.commit()
-    if not written:
+    if not await _write_marks(session_factory, unmarked, marked):
         reason = "the list changed while its marks were asked for"
         await _close_job(session_factory, job_id, failed=reason)
         return _skipped(
@@ -665,6 +651,25 @@ async def _ask_and_write(
         call_id=result.call_id,
         cost_usd=cost,
     )
+
+
+async def _write_marks(
+    session_factory: async_sessionmaker[AsyncSession],
+    read: UnmarkedList | _LiveList,
+    marked: list[dict[str, Any]],
+) -> bool:
+    """Write ``marked`` into the row of ``read``; ``False`` — it changed since."""
+    async with session_factory() as session:
+        repository: TaskCriteriaListRepository | TaskCriteriaOverrideRepository = (
+            TaskCriteriaListRepository(session)
+            if read.layer is CriteriaLayer.MODEL
+            else TaskCriteriaOverrideRepository(session)
+        )
+        written = await repository.write_scopes(
+            read.list_id, seen=read.document, marked=marked
+        )
+        await session.commit()
+    return written
 
 
 def _skipped(
@@ -795,21 +800,8 @@ async def normalize_scope(
         ]
     for live, fixes in found:
         if not dry_run:
-            async with session_factory() as session:
-                repository: (
-                    TaskCriteriaListRepository | TaskCriteriaOverrideRepository
-                ) = (
-                    TaskCriteriaListRepository(session)
-                    if live.layer is CriteriaLayer.MODEL
-                    else TaskCriteriaOverrideRepository(session)
-                )
-                written = await repository.write_scopes(
-                    live.list_id,
-                    seen=live.document,
-                    marked=with_scopes(live.document, fixes),
-                )
-                await session.commit()
-            if not written:
+            marked = with_scopes(live.document, fixes)
+            if not await _write_marks(session_factory, live, marked):
                 report.changed_meanwhile.append(live.list_id)
                 logger.warning(
                     "criteria_scope_normalize_skipped",

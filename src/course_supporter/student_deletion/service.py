@@ -37,8 +37,8 @@ What is erased, what is kept (step 1 of Б-2, ``README.md`` beside this file):
 * **Legal evidence** — consents and the billing audit log (opaque ids only)
   are not touched. The student's billing accounts are closed and anonymized
   by :func:`.billing.accounts.anonymize_student_accounts` in the same
-  transaction; unused units are not refunded here (``--dry-run`` shows what a
-  refund through the payment provider would be).
+  transaction; unused units are not refunded here (the command's dry run shows
+  what a refund through the payment provider would be).
 * **Enrollments** — deleted, as an author's unbind deletes them.
 
 Held submissions — waiting, with no job in flight — are ended by the run
@@ -1566,7 +1566,7 @@ async def finish_storage(
         student = await _load_student(session, tenant_id, student_id, lock=False)
         if student.deleted_at is None:
             raise DeletionRefusedError(
-                f"student {student_id} is not deleted; run delete first"
+                f"student {student_id} is not deleted; run delete --execute first"
             )
         submissions = await _submissions(session, student_id)
     found = await find_leftovers(s3, submissions)

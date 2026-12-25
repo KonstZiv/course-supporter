@@ -80,6 +80,7 @@ from course_supporter.storage.orm import (
 )
 from tests._helpers.billing_cleanup import drop_billing_of_tenant
 from tests._helpers.course_node_factory import make_root_course_node
+from tests._helpers.work_cleanup import drop_work_of_tenant
 
 pytestmark = pytest.mark.requires_db
 
@@ -116,12 +117,14 @@ _WORLDS: list[uuid.UUID] = []
 
 
 @pytest.fixture(autouse=True)
-async def _drop_billing(
+async def _drop_worlds_rows(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> AsyncGenerator[None]:
     yield
     while _WORLDS:
-        await drop_billing_of_tenant(session_factory, _WORLDS.pop())
+        tenant_id = _WORLDS.pop()
+        await drop_work_of_tenant(session_factory, tenant_id)
+        await drop_billing_of_tenant(session_factory, tenant_id)
 
 
 def switches(monkeypatch: pytest.MonkeyPatch, *, enabled: bool, marked: bool) -> None:

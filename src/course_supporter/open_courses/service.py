@@ -350,6 +350,7 @@ class Confirmed:
 
     signup: PortalSignup
     student: Student
+    credential: StudentCredential
 
 
 async def confirm_signup(
@@ -425,7 +426,7 @@ async def confirm_signup(
     signup.confirmed_at = now
     signup.student_id = student.id
     await session.flush()
-    return Confirmed(signup=signup, student=student)
+    return Confirmed(signup=signup, student=student, credential=credential)
 
 
 # ── A student with a login joins a course (R7) ──────────────────────────────

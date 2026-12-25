@@ -5,11 +5,16 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from sqlalchemy import func, select, update
+from sqlalchemy import Select, func, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from course_supporter.storage.orm import StudentCredential
+from course_supporter.storage.student_credential_token_repository import (
+    StudentCredentialTokenRepository,
+)
+
+_NEXT_VERSION = StudentCredential.session_version + 1
 
 
 class StudentCredentialRepository:
@@ -17,6 +22,15 @@ class StudentCredentialRepository:
 
     A credential is 1:1-optional with a Student; ``login`` is unique per
     tenant. Tenant isolation is enforced at the API layer.
+
+    Every change of the password, the recovery address or the access adds one
+    to ``session_version`` in the same statement or flush, which ends the
+    sessions issued before it; a change of the password or the address also
+    burns the unused recovery tokens of every purpose. Both are done here, not
+    in the routes, so that no caller can leave them out.
+
+    Lock order: the credential row first, then its tokens. A flow that decides
+    by the credential and then writes tokens reads it with ``for_update``.
     """
 
     def __init__(self, session: AsyncSession) -> None:
@@ -50,29 +64,45 @@ class StudentCredentialRepository:
         self,
         tenant_id: uuid.UUID,
         login: str,
+        *,
+        for_update: bool = False,
     ) -> StudentCredential | None:
         """Get an ACTIVE credential by (tenant_id, login) — the login lookup.
 
         Returns None for an unknown login OR a revoked (``is_active=False``)
         credential; the login route returns the same generic 401 for both so
-        existence is not leaked.
+        existence is not leaked. ``for_update`` — see :meth:`_one`.
         """
         stmt = select(StudentCredential).where(
             StudentCredential.tenant_id == tenant_id,
             StudentCredential.login == login,
             StudentCredential.is_active.is_(True),
         )
-        result = await self._session.execute(stmt)
-        return result.scalar_one_or_none()
+        return await self._one(stmt, for_update=for_update)
 
     async def get_by_student_id(
         self,
         student_id: uuid.UUID,
+        *,
+        for_update: bool = False,
     ) -> StudentCredential | None:
-        """Get a student's credential (1:1), active or not."""
+        """Get a student's credential (1:1), active or not.
+
+        ``for_update`` — see :meth:`_one`.
+        """
         stmt = select(StudentCredential).where(
             StudentCredential.student_id == student_id,
         )
+        return await self._one(stmt, for_update=for_update)
+
+    async def _one(
+        self, stmt: Select[tuple[StudentCredential]], *, for_update: bool
+    ) -> StudentCredential | None:
+        """The credential ``stmt`` finds; with ``for_update`` its row is locked
+        until the transaction ends and read afresh, over a copy the session
+        already holds."""
+        if for_update:
+            stmt = stmt.with_for_update().execution_options(populate_existing=True)
         result = await self._session.execute(stmt)
         return result.scalar_one_or_none()
 
@@ -86,12 +116,13 @@ class StudentCredentialRepository:
 
         Returns True if a credential row was updated, False if the student has
         none. Revoke (``is_active=False``) keeps the Student and history
-        (DD-6-A); existing bearer tokens are rejected on their next request.
+        (DD-6-A). Both directions end the existing sessions: a restore does
+        not bring back a token issued before the revoke.
         """
         stmt = (
             update(StudentCredential)
             .where(StudentCredential.student_id == student_id)
-            .values(is_active=is_active)
+            .values(is_active=is_active, session_version=_NEXT_VERSION)
         )
         result: CursorResult[Any] = await self._session.execute(stmt)  # type: ignore[assignment]
         await self._session.flush()
@@ -100,16 +131,17 @@ class StudentCredentialRepository:
     async def get_by_id(
         self,
         credential_id: uuid.UUID,
+        *,
+        for_update: bool = False,
     ) -> StudentCredential | None:
         """Get a credential by its own id (Phase 6 R2).
 
-        Used by the token flows, which carry the ``credential_id`` from the
-        redeemed token: the reset route loads the credential to live-check
-        ``is_active`` (the redemption gate) before rotating the secret.
+        Used by the token flows, which carry the token's ``credential_id``:
+        they load the credential to live-check ``is_active`` (the redemption
+        gate). ``for_update`` — see :meth:`_one`.
         """
         stmt = select(StudentCredential).where(StudentCredential.id == credential_id)
-        result = await self._session.execute(stmt)
-        return result.scalar_one_or_none()
+        return await self._one(stmt, for_update=for_update)
 
     async def set_password(
         self,
@@ -123,37 +155,40 @@ class StudentCredentialRepository:
         none. Backs both the author-side reset (DD-6-J, by ``student_id``) and
         the self-service reset (the route passes the token credential's
         ``student_id``). Rotating the secret never touches ``is_active`` — a
-        reset does not revive revoked access.
+        reset does not revive revoked access. Ends the existing sessions and
+        burns the unused recovery tokens (class docstring).
         """
         stmt = (
             update(StudentCredential)
             .where(StudentCredential.student_id == student_id)
-            .values(password_hash=password_hash)
+            .values(password_hash=password_hash, session_version=_NEXT_VERSION)
+            .returning(StudentCredential.id)
         )
-        result: CursorResult[Any] = await self._session.execute(stmt)  # type: ignore[assignment]
-        await self._session.flush()
-        return result.rowcount > 0
+        credential_id = (await self._session.execute(stmt)).scalar_one_or_none()
+        if credential_id is None:
+            return False
+        await StudentCredentialTokenRepository(self._session).burn_unused(credential_id)
+        return True
 
     async def set_recovery_email(
         self,
-        student_id: uuid.UUID,
+        credential: StudentCredential,
         *,
         recovery_email: str,
-    ) -> StudentCredential | None:
-        """Set / change the student-owned recovery email (Phase 6 R2).
+    ) -> None:
+        """Set another student-owned recovery email (Phase 6 R2).
 
         Changing the address resets ``recovery_email_confirmed_at`` to NULL —
-        the new address is unverified until confirmed. Returns the credential
-        (the route needs its id to issue the email-confirm token), or None if
-        the student has no credential.
+        the new address is unverified until confirmed — ends the existing
+        sessions and burns the unused recovery tokens (class docstring).
+        ``credential`` is read with ``for_update``: the caller decided by it
+        that the address is another one.
         """
-        credential = await self.get_by_student_id(student_id)
-        if credential is None:
-            return None
         credential.recovery_email = recovery_email
         credential.recovery_email_confirmed_at = None
+        credential.session_version += 1
         await self._session.flush()
-        return credential
+        await StudentCredentialTokenRepository(self._session).burn_unused(credential.id)
 
     async def confirm_recovery_email(
         self,

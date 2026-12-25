@@ -28,9 +28,9 @@ class StudentContext:
 
     Mirror of :class:`TenantContext` for the native session path. Resolved
     from the bearer token's ``student_id`` and validated against the live
-    credential (``is_active``) on every request, so access revocation is
-    immediate. The portal is tenant-scoped — ``tenant_id`` comes from the
-    credential, not a request field.
+    credential (``is_active``, ``session_version``) on every request, so
+    access revocation is immediate. The portal is tenant-scoped —
+    ``tenant_id`` comes from the credential, not a request field.
     """
 
     student_id: uuid.UUID

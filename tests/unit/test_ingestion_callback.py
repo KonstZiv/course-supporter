@@ -15,6 +15,9 @@ _ENTRY_REPO = (
 _SUMMARY_REPO = (
     "course_supporter.storage.document_summary_repository.DocumentSummaryRepository"
 )
+_SEGMENT_REPO = (
+    "course_supporter.storage.document_segment_repository.DocumentSegmentRepository"
+)
 
 
 def _mock_session_factory() -> MagicMock:
@@ -261,11 +264,12 @@ class TestOnFailureStage2Discrimination:
 class TestOnFailureOrphanSummaryObserver:
     """on_failure orphan-Summary observer (task 2.4.6, Q4 / DD-2.4-G).
 
-    Read-only: warns when a DocumentSummary was committed by Pass 2a and
-    survives a later process_detail failure. No commit-sequence change.
+    Read-only: warns when the document's active DocumentSummary has no active
+    segment. The rule against a real database is in
+    ``tests/integration/test_arq_task_e2e.py``.
     """
 
-    async def test_warns_when_committed_summary_exists(self) -> None:
+    async def test_warns_when_the_active_summary_has_no_segments(self) -> None:
         callback, _ = _make_callback()
         jid, mid, sid = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
         summary = MagicMock()
@@ -274,16 +278,19 @@ class TestOnFailureOrphanSummaryObserver:
         with (
             patch(_ENTRY_REPO) as entry_cls,
             patch(_SUMMARY_REPO) as summary_cls,
+            patch(_SEGMENT_REPO) as segment_cls,
             capture_logs() as logs,
         ):
             entry_cls.return_value.fail_processing = AsyncMock()
             summary_cls.return_value.get_by_authored_document_id = AsyncMock(
                 return_value=summary
             )
+            segment_cls.return_value.has_active = AsyncMock(return_value=False)
             await callback.on_failure(
                 job_id=jid, material_id=mid, error_message="pass 2b blew up"
             )
 
+        segment_cls.return_value.has_active.assert_awaited_once_with(sid)
         summary_cls.return_value.get_by_authored_document_id.assert_awaited_once_with(
             mid
         )
@@ -295,8 +302,33 @@ class TestOnFailureOrphanSummaryObserver:
         assert orphan_events[0]["material_id"] == str(mid)
         assert orphan_events[0]["error"] == "pass 2b blew up"
 
-    async def test_silent_when_no_committed_summary(self) -> None:
-        """Pre-Pass-2a failure (Stage 1/2, infra): no summary yet -> no warning."""
+    async def test_silent_when_the_active_summary_has_segments(self) -> None:
+        """A failed reprocess keeps the previous summary whole -> no warning."""
+        callback, _ = _make_callback()
+
+        with (
+            patch(_ENTRY_REPO) as entry_cls,
+            patch(_SUMMARY_REPO) as summary_cls,
+            patch(_SEGMENT_REPO) as segment_cls,
+            capture_logs() as logs,
+        ):
+            entry_cls.return_value.fail_processing = AsyncMock()
+            summary_cls.return_value.get_by_authored_document_id = AsyncMock(
+                return_value=MagicMock(id=uuid.uuid4())
+            )
+            segment_cls.return_value.has_active = AsyncMock(return_value=True)
+            await callback.on_failure(
+                job_id=uuid.uuid4(),
+                material_id=uuid.uuid4(),
+                error_message="pass 2b blew up",
+            )
+
+        assert not [
+            e for e in logs if e["event"] == "ingestion_orphan_summary_detected"
+        ]
+
+    async def test_silent_when_no_summary(self) -> None:
+        """First processing failed: no summary at all -> no warning."""
         callback, _ = _make_callback()
 
         with (

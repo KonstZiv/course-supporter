@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
+from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -10,6 +12,7 @@ import structlog
 
 from course_supporter.cost_estimate.hooks import shadow_parsed_document
 from course_supporter.ingestion.base import (
+    CategorisedProcessingError,
     MaterialProcessor,
     UnsupportedFormatError,
 )
@@ -25,6 +28,8 @@ from course_supporter.models.source import (
     SourceDocument,
     SourceType,
 )
+from course_supporter.security.charset_recovery import recover_text
+from course_supporter.security.exceptions import ErrorCategory
 
 if TYPE_CHECKING:
     from course_supporter.llm.stage_router import StageRouter
@@ -39,10 +44,50 @@ SUPPORTED_EXTENSIONS = {".md", ".markdown", ".docx", ".html", ".htm", ".txt"}
 _TEXT_PARAGRAPH_TYPES = frozenset({ChunkType.PARAGRAPH})
 
 
+def _read_text_file(path: Path, *, languages: Sequence[str]) -> str:
+    """The file's text, whatever encoding it was saved in.
+
+    The same recovery the upload check accepted the file with
+    (:func:`~course_supporter.security.charset_recovery.recover_text`):
+    UTF-8 is read as is, anything else only when the recovered text is
+    verified as written in one of ``languages``.
+
+    Line endings become ``\\n``, as text-mode reading makes them: the
+    heading pattern and the numbered lines of Pass 2a count on it.
+
+    Raises:
+        CategorisedProcessingError: ``CHARSET_VIOLATION`` -- the encoding
+            could not be established, so the author is told the reason.
+    """
+    raw = path.read_bytes()
+    recovered = recover_text(raw, languages=languages)
+    if not recovered.verified:
+        logger.warning(
+            "text_file_not_read",
+            size_bytes=len(raw),
+            reason=recovered.reason,
+            languages=list(languages),
+        )
+        raise CategorisedProcessingError(
+            ErrorCategory.CHARSET_VIOLATION,
+            "The file is not UTF-8 and its encoding could not be recognised; "
+            "save it as UTF-8 and upload it again",
+        )
+    if recovered.encoding != "utf-8":
+        logger.info(
+            "text_file_charset_recovered",
+            size_bytes=len(raw),
+            encoding=recovered.encoding,
+        )
+    return recovered.text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 class TextProcessor(MaterialProcessor):
     """Process text documents (MD, DOCX, HTML, TXT).
 
-    Extracts headings and paragraphs without LLM.
+    Extracts headings and paragraphs without LLM. A file in an old
+    single-byte encoding (cp1251, KOI8-U …) is read back against the
+    material's language, or refused with ``CHARSET_VIOLATION``.
     """
 
     async def process_raw(
@@ -69,14 +114,20 @@ class TextProcessor(MaterialProcessor):
             format=ext,
         )
 
-        if ext in {".md", ".markdown"}:
-            chunks = self._process_markdown(path)
-        elif ext == ".docx":
+        if ext == ".docx":
             chunks = self._process_docx(path)
-        elif ext in {".html", ".htm"}:
-            chunks = self._process_html(path)
-        else:  # .txt
-            chunks = self._process_plain_text(path)
+        else:
+            # The same languages as ``ingestion/code.py``: the material's own,
+            # inherited from the course root before processing starts.
+            languages = [source.language] if source.language else []
+            # Off the event loop: recovering a large file is seconds of CPU.
+            text = await asyncio.to_thread(_read_text_file, path, languages=languages)
+            if ext in {".md", ".markdown"}:
+                chunks = self._parse_markdown_text(text)
+            elif ext in {".html", ".htm"}:
+                chunks = self._parse_html_text(text)
+            else:  # .txt
+                chunks = self._parse_plain_text(text)
 
         logger.info(
             "text_processing_done",
@@ -95,18 +146,13 @@ class TextProcessor(MaterialProcessor):
         await shadow_parsed_document(doc, kind="text", source=source)
         return doc
 
-    def _process_markdown(self, path: Path) -> list[ContentChunk]:
-        """Parse Markdown file into heading/paragraph chunks.
+    @staticmethod
+    def _parse_markdown_text(content: str) -> list[ContentChunk]:
+        """Parse Markdown text into heading/paragraph chunks.
 
         Headings: lines starting with # (1-6 levels).
         Paragraphs: non-empty text between headings.
         """
-        content = path.read_text(encoding="utf-8")
-        return self._parse_markdown_text(content)
-
-    @staticmethod
-    def _parse_markdown_text(content: str) -> list[ContentChunk]:
-        """Parse markdown text content into chunks."""
         chunks: list[ContentChunk] = []
         heading_pattern = re.compile(r"^(#{1,6})\s+(.+)$", re.MULTILINE)
 
@@ -200,14 +246,13 @@ class TextProcessor(MaterialProcessor):
         return chunks
 
     @staticmethod
-    def _process_html(path: Path) -> list[ContentChunk]:
-        """Parse HTML file into heading/paragraph chunks.
+    def _parse_html_text(html: str) -> list[ContentChunk]:
+        """Parse HTML text into heading/paragraph chunks.
 
         Uses BeautifulSoup to extract <h1>..<h6> and <p> elements.
         """
         from bs4 import BeautifulSoup
 
-        html = path.read_text(encoding="utf-8")
         soup = BeautifulSoup(html, "html.parser")
         chunks: list[ContentChunk] = []
         idx = 0
@@ -240,9 +285,9 @@ class TextProcessor(MaterialProcessor):
         return chunks
 
     @staticmethod
-    def _process_plain_text(path: Path) -> list[ContentChunk]:
-        """Read plain text file as a single paragraph chunk."""
-        content = path.read_text(encoding="utf-8").strip()
+    def _parse_plain_text(text: str) -> list[ContentChunk]:
+        """The whole plain text as a single paragraph chunk."""
+        content = text.strip()
         if not content:
             return []
         return [

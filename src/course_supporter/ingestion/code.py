@@ -110,7 +110,10 @@ from course_supporter.security.file_type import (
     extension_of,
     verify_extension_matches_content,
 )
-from course_supporter.security.policies import AUTHORED_POLICY
+from course_supporter.security.policies import (
+    AUTHORED_POLICY,
+    is_secret_file_name,
+)
 
 if TYPE_CHECKING:
     from course_supporter.llm.stage_router import StageRouter
@@ -375,7 +378,8 @@ class CodeProcessor(MaterialProcessor):
     def _extract_zip(self, raw: bytes) -> list[tuple[str, bytes]]:
         """Classify-mode member loop (KD18 machinery, reused as-is).
 
-        INCLUDED verdicts become segments; every other verdict is
+        INCLUDED verdicts become segments, unless the name says the file
+        may hold a secret (``is_secret_file_name``); every other verdict is
         recorded for ``DocumentSummary.structure`` through the code
         contour's own reason vocabulary (:mod:`code_structure`, №19) —
         never the raw ``EntryVerdict`` value. Denylist junk is skipped
@@ -402,13 +406,23 @@ class CodeProcessor(MaterialProcessor):
             classify=True,
             skip_matcher=denylist_prefix,
         ):
-            if entry.verdict is EntryVerdict.INCLUDED:
-                included.append((entry.arcname, entry.content))
-            elif entry.verdict is EntryVerdict.DENYLIST_SKIP:
+            if entry.verdict is EntryVerdict.DENYLIST_SKIP:
                 # Collected for a post-loop collapse (mirror of the
                 # normalizer's collapse_denylist). declared_size: the
                 # entry was never read, the header value is the only one.
                 denied.append((entry.arcname, entry.declared_size))
+            elif is_secret_file_name(entry.arcname):
+                # By its name alone, whatever the extension would allow, as
+                # in a student's archive (security/stage1.py).
+                excluded.append(
+                    _excluded_row(
+                        entry.arcname,
+                        entry.declared_size,
+                        CodeStructureReason.MAY_CONTAIN_SECRETS,
+                    )
+                )
+            elif entry.verdict is EntryVerdict.INCLUDED:
+                included.append((entry.arcname, entry.content))
             else:
                 # Explicit translation of the foreign EntryVerdict into
                 # the code contour's own token — never the raw .value

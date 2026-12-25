@@ -82,6 +82,10 @@ class CodeStructureReason(StrEnum):
     # cause on the two upload surfaces, deliberately: one product vocabulary
     # for one thing that happened to the author's file.
     CHARSET_VIOLATION = "charset_violation"
+    # The name says the file may hold a secret (``.env``, ``credentials.json``;
+    # ``security/policies.is_secret_file_name``): it is never read. The same
+    # token as the security category, as above and for the same reason.
+    MAY_CONTAIN_SECRETS = "may_contain_secrets"
 
 
 # The ONLY bridge from the security layer's EntryVerdict into the code
@@ -198,6 +202,7 @@ _LLM_PHRASE: Final[dict[CodeStructureReason, str]] = {
     CodeStructureReason.CHARSET_VIOLATION: (
         "не вдалося встановити кодування — файл не прочитано"
     ),
+    CodeStructureReason.MAY_CONTAIN_SECRETS: "може містити секрети — не відкрито",
 }
 
 # Tokens that can appear on an ``excluded`` structure row. The typicality
@@ -216,6 +221,7 @@ _EXCLUDED_TOKENS: Final[frozenset[CodeStructureReason]] = frozenset(
         CodeStructureReason.MAGIC_MISMATCH,
         CodeStructureReason.NESTED_ARCHIVE,
         CodeStructureReason.CHARSET_VIOLATION,
+        CodeStructureReason.MAY_CONTAIN_SECRETS,
     }
 )
 
@@ -323,9 +329,9 @@ def _aggregate_excluded(
     Service/environment junk (denylist dirs + leaf files) collapses into a
     single line with directory and file counts; ``non_code_type`` lists
     distinct basenames (they are informative — ``.gitignore`` tells the
-    model the project uses git); ``magic_mismatch`` / ``nested_archive``
-    report a count. ``entries`` on a collapsed denylist-dir row is the
-    number of files it stands for.
+    model the project uses git); ``magic_mismatch`` / ``nested_archive`` /
+    ``may_contain_secrets`` report a count. ``entries`` on a collapsed
+    denylist-dir row is the number of files it stands for.
     """
     unexpected = sorted(
         r.value for r, rows in groups.items() if rows and r not in _EXCLUDED_TOKENS
@@ -370,6 +376,11 @@ def _aggregate_excluded(
     if nested:
         clause = _cap(describe_for_llm(CodeStructureReason.NESTED_ARCHIVE))
         lines.append(f"{clause} (шт.: {len(nested)})")
+
+    secrets = groups.get(CodeStructureReason.MAY_CONTAIN_SECRETS, ())
+    if secrets:
+        clause = _cap(describe_for_llm(CodeStructureReason.MAY_CONTAIN_SECRETS))
+        lines.append(f"{clause} (файлів: {len(secrets)})")
 
     return lines
 

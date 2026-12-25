@@ -82,6 +82,18 @@ _EMOJI_TAIL: Final[frozenset[str]] = frozenset(
 )
 
 
+# The flags written with tag characters: a black flag, the region in tag
+# letters, the end tag. The three Unicode recommends -- England, Scotland,
+# Wales -- and no other: a sequence of any letters at all would hide a message
+# behind a flag, which is what the Tag block is refused for.
+_BLACK_FLAG: Final[str] = "\U0001f3f4"
+_TAG_FLAGS: Final[tuple[str, ...]] = tuple(
+    _BLACK_FLAG + "".join(chr(_TAG_BLOCK_START + ord(c)) for c in region) + "\U000e007f"
+    for region in ("gbeng", "gbsct", "gbwls")
+)
+_TAG_FLAG_LENGTH: Final[int] = 7
+
+
 def _classify_suspicious(ch: str) -> str | None:
     """Return suspicious-class name for ``ch`` or ``None`` if benign.
 
@@ -136,12 +148,25 @@ def is_emoji_joiner(text: str, index: int) -> bool:
     return before >= 0 and _is_emoji(text[before]) and _is_emoji(text[index + 1])
 
 
+def is_flag_tag(text: str, index: int) -> bool:
+    """Is ``text[index]`` a tag character of a whole flag (:data:`_TAG_FLAGS`)?
+
+    Exempt in every mode, as :func:`is_emoji_joiner` is and for the same
+    reason: the flag of England is an emoji a person types. A tag character
+    before, after or instead of the seven of a flag is not exempt.
+    """
+    start = text.rfind(_BLACK_FLAG, max(0, index - _TAG_FLAG_LENGTH + 1), index)
+    return start != -1 and text.startswith(_TAG_FLAGS, start)
+
+
 def iter_suspicious(text: str) -> Iterator[tuple[int, str, str]]:
     """Every suspicious character of ``text`` as ``(index, class, char)``.
 
     The whole pass, not the first hit: the signal screen needs to know where
     each zero-width character sits, and whether anything harder sits behind
-    them. A U+200D joining two emoji is not yielded (:func:`is_emoji_joiner`).
+    them. What belongs to an emoji is not yielded: a U+200D joining two of
+    them (:func:`is_emoji_joiner`), the tag characters of a flag
+    (:func:`is_flag_tag`).
     """
     for index, ch in enumerate(text):
         kind = _classify_suspicious(ch)
@@ -149,22 +174,26 @@ def iter_suspicious(text: str) -> Iterator[tuple[int, str, str]]:
             continue
         if kind == ZERO_WIDTH and is_emoji_joiner(text, index):
             continue
+        if kind == "tag_character" and is_flag_tag(text, index):
+            continue
         yield index, kind, ch
 
 
-def suspicious_unicode_error(kind: str, ch: str, index: int) -> SecurityRejectedError:
+def suspicious_unicode_error(
+    kind: str,
+    ch: str,
+    index: int,
+    category: ErrorCategory = ErrorCategory.SUSPICIOUS_UNICODE,
+) -> SecurityRejectedError:
     """The refusal for one suspicious character, in the one detail format."""
-    return SecurityRejectedError(
-        ErrorCategory.SUSPICIOUS_UNICODE,
-        f"{kind} U+{ord(ch):04X} at index {index}",
-    )
+    return SecurityRejectedError(category, f"{kind} U+{ord(ch):04X} at index {index}")
 
 
 def check_text_unicode_safety(text: str) -> None:
     """Raise on the first suspicious unicode character; otherwise return.
 
-    Single forward pass with early exit; a U+200D joining two emoji is
-    exempt (:func:`is_emoji_joiner`). The caller is responsible
+    Single forward pass with early exit; what belongs to an emoji is
+    exempt (:func:`iter_suspicious`). The caller is responsible
     for passing NFKC-normalized text -- compatibility-encoded
     variants (e.g. full-width zero-width joiner) collapse to
     canonical forms that this check then catches.

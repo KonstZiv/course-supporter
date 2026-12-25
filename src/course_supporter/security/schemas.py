@@ -193,6 +193,10 @@ class Stage1RejectionResult(BaseModel):
     rejection); ``category`` is the :class:`ErrorCategory` enum
     value from the underlying ``SecurityRejectedError``; ``detail``
     is the human-readable detail string from the same exception.
+
+    ``not_opened`` names the files left closed when that is why nothing
+    remained to read (``EMPTY_DOCUMENT``), in the shape a passing verdict
+    keeps them in: the student is told which file it was and why.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -201,6 +205,7 @@ class Stage1RejectionResult(BaseModel):
     is_safe: Literal[False] = False
     category: ErrorCategory
     detail: str
+    not_opened: list[NotOpenedEntry] = Field(default_factory=list)
 
 
 # ── Audit context + Stage 2 input ─────────────────────────────────

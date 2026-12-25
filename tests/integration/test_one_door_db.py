@@ -664,7 +664,7 @@ class TestAnAgentsProjectGoesThrough:
             assert "path=Dockerfile" in text
             assert "pytest -q" in text
             assert "sk-live-do-not-leak" not in text
-            assert "=== NOT OPENED (1) ===\n.env · may_contain_secrets ·" in text
+            assert "=== NOT OPENED (1) ===\n'.env' · may_contain_secrets ·" in text
             assert "instruction_override" not in text
             assert "screening_signals" not in text
             assert "👨‍💻" in text
@@ -916,7 +916,7 @@ class TestAFileWithASecretsNameSentOnItsOwn:
 SOLUTION = b"def solve(n):\n    return n * 2\n"
 # The lesson's table, 855 bytes as on 04.11; ``csv`` is not an allowed type.
 SALES_CSV = (b"date,region,amount\n" + b"2026-10-01,north,1250.50\n" * 40)[:855]
-NOT_OPENED_BLOCK = "=== NOT OPENED (1) ===\nsales.xls · forbidden_type · 855\n"
+NOT_OPENED_BLOCK = "=== NOT OPENED (1) ===\n'sales.xls' · forbidden_type · 855\n"
 
 
 def _doors_text(raw: bytes) -> str:

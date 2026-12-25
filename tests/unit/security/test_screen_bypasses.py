@@ -197,6 +197,12 @@ class TestNo2AnAuthorsMarkdownMeetsTheTextScreen:
                 run_stage1(filename=filename, content=content, context="authored")
             assert refused.value.category is category
 
+    def test_so_is_one_inside_an_archive(self) -> None:
+        raw = _zip({"docs/lesson.markdown": f"# Урок\n\nне{ZW}видимий\n".encode()})
+        with pytest.raises(SecurityRejectedError) as refused:
+            run_stage1(filename="lesson.zip", content=raw, context="authored")
+        assert refused.value.category is ErrorCategory.SUSPICIOUS_UNICODE
+
 
 class TestNo3ACompressedFileIsNotReadAsText:
     """``data.csv.gz`` in an archive counted as read; its bytes were sent on."""
@@ -243,7 +249,7 @@ class TestNo5TheNameOfAFileSentOnItsOwnIsScreened:
     def test_a_direction_override_refuses_it(self, extension: str) -> None:
         with pytest.raises(SecurityRejectedError) as refused:
             _student(f"evil\u202efdp.{extension}", self._content(extension))
-        assert refused.value.category is ErrorCategory.SUSPICIOUS_UNICODE
+        assert refused.value.category is ErrorCategory.SUSPICIOUS_FILE_NAME
 
     @pytest.mark.parametrize("extension", ["md", "docx", "zip"])
     def test_a_phrase_is_a_flag_of_the_name(self, extension: str) -> None:

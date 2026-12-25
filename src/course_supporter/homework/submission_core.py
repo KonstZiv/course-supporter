@@ -62,6 +62,7 @@ from course_supporter.homework.test_doors import check_test_answers, stored_answ
 from course_supporter.security.exceptions import ErrorCategory, SecurityRejectedError
 from course_supporter.security.policies import HOMEWORK_POLICY
 from course_supporter.security.stage1 import archive_kind_for_filename
+from course_supporter.security.text_screen import screen_text
 from course_supporter.storage.homework_repository import HomeworkRepository
 from course_supporter.storage.project_base_repository import ProjectBaseRepository
 from course_supporter.storage.s3 import upload_file_chunks
@@ -209,6 +210,7 @@ def validate_homework_file(
     (100 MB) for a project submission — the route resolves it from ``task_type``
     and passes the same value here and to :func:`create_and_dispatch_submission`.
     The extension check is unchanged and task-agnostic, so it still fails first.
+    The name is screened right after it (:func:`_check_file_name`).
     """
     ext = file_extension(file.filename)
     if ext not in ALLOWED_HOMEWORK_EXTENSIONS:
@@ -222,6 +224,7 @@ def validate_homework_file(
                 ),
             ),
         )
+    _check_file_name(file.filename or "")
 
     if file.size is not None and file.size > max_upload_bytes:
         raise HTTPException(
@@ -230,6 +233,44 @@ def validate_homework_file(
                 ErrorCategory.SIZE_LIMIT, _too_large_details(max_upload_bytes)
             ),
         )
+
+
+def _check_file_name(filename: str) -> None:
+    """Refuse a file for its name while the student is still at the form.
+
+    The same screen the worker runs over the name (Stage 1), here so that the
+    refusal says at once that the name is what is wrong, and how to mend it.
+    A form's file name that is not UTF-8 is read byte for byte as latin-1, and
+    the bytes ``0x80``-``0x9F`` come out as control characters: that cause is
+    named apart from hidden characters.
+
+    Raises:
+        HTTPException: 422 with ``{code, details}``, the code
+            ``suspicious_file_name``.
+    """
+    try:
+        screen_text(
+            filename,
+            name=filename,
+            mode=HOMEWORK_POLICY.text_screen_mode,
+            where="name",
+            context="homework",
+        )
+    except SecurityRejectedError as exc:
+        not_utf8 = any("\x80" <= ch <= "\x9f" for ch in filename)
+        cause = (
+            "it is not in UTF-8"
+            if not_utf8
+            else "it has hidden, direction-changing or control characters"
+        )
+        raise HTTPException(
+            status_code=422,
+            detail=_door_refusal(
+                exc.category,
+                f"The name of the file, not its content, was refused: {cause}. "
+                f"Rename the file and submit again.",
+            ),
+        ) from exc
 
 
 def check_student_note(student_note: str | None) -> str | None:

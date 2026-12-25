@@ -51,12 +51,14 @@ parses; downstream business policy lives elsewhere.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
 import structlog
 from pydantic import ValidationError
 
+from course_supporter.llm.prompt_loader_md import as_read, escape_marks
 from course_supporter.security.exceptions import SafetyValidationError
 from course_supporter.security.schemas import SafetyResult, ScreenFlag
 from course_supporter.security.text_screen import render_flags_for_stage2
@@ -74,6 +76,23 @@ logger = structlog.get_logger(__name__)
 # 200 chars is enough to spot the pattern (markdown fence, leading
 # preamble, trailing prose) without bloating log records.
 _PARSE_ERROR_PREVIEW_CHARS = 200
+
+# The heading of the platform's list of unopened files (``homework/doors.py``).
+# The homework prompt tells the classifier that what stands under it is not the
+# student's, and the list itself never comes here (``DoorReading.safety_text``):
+# a heading found in the data was typed by whoever wrote the data.
+_PLATFORM_HEADING = re.compile(
+    rf"=(?=\W{{0,32}}{as_read('NOT')}\W{{1,32}}{as_read('OPENED')})", re.IGNORECASE
+)
+
+
+def _as_data(text: str) -> str:
+    """``text`` with the platform's heading, if it holds one, no heading.
+
+    The tags of the prompt's blocks are not this function's: the prompt loader
+    neutralises them in every value it renders (``prompt_loader_md.lock_slots``).
+    """
+    return escape_marks(text, _PLATFORM_HEADING, "&#61;")
 
 
 async def run_stage2_safety_check(
@@ -164,7 +183,7 @@ async def run_stage2_safety_check(
     # raise UndefinedError; the template uses ``{% if course_title %}``
     # to gate the entire course-context block on truthiness.
     render_context: dict[str, Any] = {
-        "submission_text": submission_text,
+        "submission_text": _as_data(submission_text),
         "course_title": course_context.course_title if course_context else "",
         "course_description": (
             course_context.course_description if course_context else ""
@@ -173,7 +192,7 @@ async def run_stage2_safety_check(
         "node_description": (course_context.node_description if course_context else ""),
         "outline_summary": (course_context.outline_summary if course_context else ""),
         "screening_signals": render_flags_for_stage2(screen_flags),
-        "student_note": student_note or "",
+        "student_note": _as_data(student_note or ""),
     }
 
     # Authored materials route to a higher-trust prompt (advertising /

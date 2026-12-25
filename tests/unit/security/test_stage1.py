@@ -629,6 +629,9 @@ class TestStructuredLogging:
             "magic_mismatch",
             "archive_violation",
             "suspicious_unicode",
+            # The same characters in a file's name: the way out is to rename
+            # the file, so the student is told apart.
+            "suspicious_file_name",
             "prompt_injection",
             "charset_violation",
             "archive_bomb",

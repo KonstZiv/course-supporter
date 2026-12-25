@@ -70,7 +70,7 @@ FLAG_STAGE2_LIMIT: Final[int] = 50
 """Flags shown to Stage 2; the rest is one ``… N more`` line."""
 
 SHOWN_SOURCE_LIMIT: Final[int] = 120
-"""Characters of a flag's source the hint shows; a longer one loses its middle."""
+"""Characters of a name :func:`shown_source` shows; a longer one loses its middle."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +99,7 @@ def screen_text(
     mode: ScreenMode,
     languages: Sequence[str] = (),
     where: Literal["content", "name"] = "content",
+    phrases: bool = True,
     context: Literal["authored", "homework"] | None = None,
 ) -> ScreenedText:
     """Screen one text; refuse it, or return it with what was noticed.
@@ -114,7 +115,10 @@ def screen_text(
             used only to verify a recovered encoding, and fail-closed (see
             ``charset_recovery.recover_text``). Ignored for text input.
         where: ``name`` when ``content`` is a file's name: its flags carry no
-            line.
+            line, and a character that refuses it is a refusal of the name
+            (``SUSPICIOUS_FILE_NAME``).
+        phrases: ``False`` leaves the injection phrases out: the encoding and
+            the characters are checked alone.
         context: Set by a caller that screens text which is not a file -- a
             test's fields, a comment: a refusal is then logged as
             ``run_stage1`` logs one (``stage1.rejected``). ``run_stage1``
@@ -122,11 +126,19 @@ def screen_text(
 
     Raises:
         SecurityRejectedError: ``CHARSET_VIOLATION`` (bytes that cannot be
-            read in ``languages``), ``SUSPICIOUS_UNICODE`` or, in ``strict``
-            mode only, ``PROMPT_INJECTION``.
+            read in ``languages``), ``SUSPICIOUS_UNICODE`` (in a name,
+            ``SUSPICIOUS_FILE_NAME``) or, in ``strict`` mode only,
+            ``PROMPT_INJECTION``.
     """
     try:
-        return _screen(content, name=name, mode=mode, languages=languages, where=where)
+        return _screen(
+            content,
+            name=name,
+            mode=mode,
+            languages=languages,
+            where=where,
+            phrases=phrases,
+        )
     except SecurityRejectedError as exc:
         if context is not None:
             logger.warning(
@@ -166,6 +178,7 @@ def _screen(
     mode: ScreenMode,
     languages: Sequence[str],
     where: Literal["content", "name"],
+    phrases: bool,
 ) -> ScreenedText:
     if isinstance(content, bytes):
         text, encoding = _recover(content, name=name, languages=languages)
@@ -182,18 +195,25 @@ def _screen(
     zero_width_at: list[int] = []
     for index, kind, ch in iter_suspicious(security_view):
         if kind != ZERO_WIDTH or mode == "strict":
-            raise suspicious_unicode_error(kind, ch, index)
+            raise suspicious_unicode_error(
+                kind,
+                ch,
+                index,
+                ErrorCategory.SUSPICIOUS_FILE_NAME
+                if where == "name"
+                else ErrorCategory.SUSPICIOUS_UNICODE,
+            )
         zero_width_at.append(index)
 
     searchable = _cut(security_view, zero_width_at) if zero_width_at else security_view
-    if mode == "strict":
+    if mode == "strict" and phrases:
         matched = match_text(searchable)
         if matched is not None:
             raise SecurityRejectedError(
                 ErrorCategory.PROMPT_INJECTION,
                 f"matched pattern category {matched.category!r} in {name!r}",
             )
-    hits = find_all(searchable)
+    hits = find_all(searchable) if phrases else ()
 
     # Each view's line breaks are found once, so placing every flag on its
     # line costs a binary search, not a count from the start of the text.
@@ -262,7 +282,7 @@ def render_flags_for_stage2(flags: Iterable[ScreenFlag]) -> str:
     Source, location and category; the text of a file is never quoted. The
     source is the one part a student writes -- a file's name, which may be the
     very thing flagged -- so it is shown as a quoted literal
-    (:func:`_shown_source`): it adds no line to a block the prompt calls the
+    (:func:`shown_source`): it adds no line to a block the prompt calls the
     platform's, and it cannot pose as the rest of its own line. Empty when
     there is nothing.
     """
@@ -275,11 +295,14 @@ def render_flags_for_stage2(flags: Iterable[ScreenFlag]) -> str:
 
 def _describe(flag: ScreenFlag) -> str:
     place = "file name" if flag.where == "name" else f"line {flag.line}"
-    return f"- {_shown_source(flag.source)} · {place} · {flag.category}"
+    return f"- {shown_source(flag.source)} · {place} · {flag.category}"
 
 
-def _shown_source(source: str) -> str:
-    """A flag's source on one bounded line, in quotes it cannot close.
+def shown_source(source: str) -> str:
+    """A file's name on one bounded line, in quotes it cannot close.
+
+    How a block the platform writes shows a name a student chose: the hint of
+    Stage 2 and the list of what was not opened (``homework/doors.py``).
 
     ``repr`` escapes the quote, the backslash and every character that is not
     printable: line and paragraph separators, zero-width characters. Letters

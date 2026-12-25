@@ -160,6 +160,11 @@ class TestAnAuthorsLesson:
         result = _author("lesson.markdown", LESSON_WITH_A_PHRASE.encode())
         assert result.extension == "markdown"
 
+    def test_and_so_is_one_inside_an_archive(self) -> None:
+        lesson = LESSON_WITH_A_PHRASE.encode()
+        result = _author("lesson.zip", _zip({"docs/lesson.markdown": lesson}))
+        assert _read(result) == {"docs/lesson.markdown": lesson}
+
     def test_the_same_phrase_in_an_md_lesson_is_refused_today(self) -> None:
         """Today's answer, fixed as it is, not as it should be.
 

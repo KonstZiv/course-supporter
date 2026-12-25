@@ -111,22 +111,63 @@ def slot_names(*templates: str | None) -> frozenset[str]:
     return frozenset(opened & closed)
 
 
+# Characters that show nothing on the screen; between two characters of a word
+# they leave it the same word to its reader.
+_UNSEEN = (
+    "\u00ad\u034f\u061c\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f"
+    "\ufe00-\ufe0f\ufeff"
+)
+
+# Characters that look like those a prompt marks its blocks with, one for one:
+# the full-width forms of ASCII, the small ``<``, the Cyrillic letters that
+# look Latin.
+_LOOKALIKES: dict[int, int] = {
+    **{0xFF01 + shift: 0x21 + shift for shift in range(94)},
+    0xFE64: ord("<"),
+    **str.maketrans(
+        "\u0430\u0441\u0435\u043e\u0440\u0445\u0443\u0456\u0455"
+        "\u0410\u0412\u0421\u0415\u041d\u0406\u041a\u041c\u041e\u0420\u0405\u0422\u0425\u0423",
+        "aceopxyis" + "abcehikmopstxy",
+    ),
+}
+
+
+def as_read(word: str) -> str:
+    """A pattern for ``word`` with unseen characters between its letters."""
+    return f"[{_UNSEEN}]*".join(re.escape(letter) for letter in word)
+
+
+def escape_marks(text: str, mark: re.Pattern[str], entity: str) -> str:
+    """Put ``entity`` for the first character of every ``mark`` in ``text``.
+
+    A mark is what a prompt separates its own parts from the data with: a tag,
+    a heading. It is found as a model reads it, not as it is spelled -- in
+    characters that look like its own too. Nothing else of ``text`` changes.
+    """
+    # One character for one, so a place in the view is a place in the text.
+    view = text if text.isascii() else text.translate(_LOOKALIKES)
+    pieces: list[str] = []
+    done = 0
+    for found in mark.finditer(view):
+        pieces += (text[done : found.start()], entity)
+        done = found.start() + 1
+    return "".join(pieces) + text[done:]
+
+
 def lock_slots(text: str, slots: frozenset[str]) -> str:
     """Neutralise every opening or closing tag of ``slots`` inside ``text``.
 
     ``</submission>`` becomes ``&lt;/submission>`` -- still readable, no longer
-    a tag. Case and inner whitespace are matched too (``< / Submission >``),
-    since a model reads those as the same tag.
+    a tag. Case, whitespace and unseen characters inside do not hide one, nor
+    do look-alike characters (:func:`escape_marks`).
     """
-    if not slots or "<" not in text:
-        return text
-    return _slot_pattern(slots).sub(lambda m: "&lt;" + m.group(0)[1:], text)
+    return escape_marks(text, _slot_pattern(slots), "&lt;") if slots else text
 
 
 @lru_cache(maxsize=64)
 def _slot_pattern(slots: frozenset[str]) -> re.Pattern[str]:
-    names = "|".join(re.escape(name) for name in sorted(slots))
-    return re.compile(rf"<\s*/?\s*(?:{names})(?![\w-])", re.IGNORECASE)
+    names = "|".join(as_read(name) for name in sorted(slots))
+    return re.compile(rf"<[\s/{_UNSEEN}]*(?:{names})(?![\w-])", re.IGNORECASE)
 
 
 def _finalizer(slots: frozenset[str]) -> Callable[[Any], Any]:

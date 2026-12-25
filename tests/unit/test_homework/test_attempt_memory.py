@@ -802,9 +802,9 @@ class TestTheSetting:
         number moves with it (``homework/criteria_verdicts.py``). 11 holds
         all three: it was never released before them (the operator,
         2026-11-23, 21:42). 12 (DD-SP-DQ, 2026-11-27), 13 (the safeguard
-        by the blocks of the work, task 13b, 2026-12-07) and 14 (the author's
-        mark read as set, task 13b, step 3, 2026-12-09) leave them as they
-        are."""
+        by the blocks of the work, task 13b, 2026-12-07), 14 (the author's
+        mark read as set, task 13b, step 3, 2026-12-09) and 15 (the wider net
+        of the whole work, xm6, 2026-12-25) leave them as they are."""
         config = load_path_config(_REPO_ROOT / "config" / "submission_paths.yaml")
         settings = config.attempt_memory
 
@@ -813,7 +813,7 @@ class TestTheSetting:
             settings.rewritten_share,
             settings.diff_context_lines,
             settings.max_growth,
-        ) == (14, 0.5, 1, 0.33)
+        ) == (15, 0.5, 1, 0.33)
 
 
 # ── One line of context ──

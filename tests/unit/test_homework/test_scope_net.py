@@ -6,6 +6,9 @@ section …" among them, the very case of 2026-12-04. With such a mark the rule
 by blocks would keep the "met" again. So an item marked ``place`` whose text
 has a sign of the whole work (``WHOLE_WORK_SIGNS``) is read as ``work``; the
 log line of a declined "met" says when the net, not the mark, did it.
+
+The net was widened, and made to pass «відповідає на» by, on 2026-12-25 (xm6):
+the honest examples are the locks of what it reads and what it does not.
 """
 
 from __future__ import annotations
@@ -29,6 +32,7 @@ from course_supporter.homework.criteria_form import (
     Criterion,
     ItemScope,
     has_whole_work_sign,
+    whole_work_sign,
 )
 from course_supporter.homework.criteria_list_service import CriteriaInForce
 from course_supporter.homework.criteria_verdicts import (
@@ -216,57 +220,131 @@ class TestTheSigns:
 
 # ── The honest examples (xm6, 2026-12-25) ──
 
-# (text, whether it has a sign, wrong on main). The first five are items of the
-# lists stored on prod (2026-12-10), cut at 80 characters where they end in "…".
-_HONEST: list[tuple[str, bool, bool]] = [
+# (text, the sign it has). The first five are items of the lists stored on prod
+# (2026-12-10), cut at 80 characters where they end in "…".
+_HONEST: list[tuple[str, str | None]] = [
     (
         "REFLECTION.md відповідає на питання, скільки обертів циклу зробив агент "
         "приблизн…",
-        False,
-        True,
+        None,
     ),
     (
         "REFLECTION.md відповідає на питання, чи запускав агент скрипт сам, чи "
         "довелося п…",
-        False,
-        True,
+        None,
     ),
-    ("команда `python word_stats.py sample.txt` завершується без помилок", True, False),
-    ("Відповіді FoodData Central кешуються локально.", False, False),
+    ("команда `python word_stats.py sample.txt` завершується без помилок", "без"),
+    ("Відповіді FoodData Central кешуються локально.", None),
     (
         "Система пропонує збалансоване меню на день або тиждень із наявних рецептів.",
-        False,
-        False,
+        None,
     ),
-    ("Назви функцій у README збігаються з назвами у коді", True, True),
-    ("Значення в таблиці відповідають результатам запуску скрипта", True, True),
-    ("Жоден модуль не використовує глобальних змінних", True, True),
-    ("The script does not print anything to stdout", True, True),
-    ("Функція повертає щонайбільше п'ять елементів", True, True),
-    ("Uses only the standard library", True, True),
-    ("Both tests pass", True, True),
-    ("The function returns the area of the circle", False, False),
-    ("Each of the three tasks has a Goal section", True, False),
+    ("Назви функцій у README збігаються з назвами у коді", "збіга"),
+    ("Значення в таблиці відповідають результатам запуску скрипта", "відповіда"),
+    ("Жоден модуль не використовує глобальних змінних", "жоден"),
+    ("The script does not print anything to stdout", "does not"),
+    ("Функція повертає щонайбільше п'ять елементів", "щонайбільше"),
+    ("Uses only the standard library", "only"),
+    ("Both tests pass", "both"),
+    ("The function returns the area of the circle", None),
+    ("Each of the three tasks has a Goal section", "each"),
 ]
+
+# Each sign added by xm6: a text that has it, and one that has none though a
+# word of it comes near.
+_ADDED: dict[str, tuple[str, str]] = {
+    "щонайбільше": (
+        "Щонайбільше п'ять функцій.",
+        "Функція повертає найбільше число списку.",
+    ),
+    "обидв": ("Обидва тести проходять.", "Функція обирає найкоротший шлях."),
+    "обох": ("У тексті обох задач є Goal.", "Функція обходить список задач."),
+    "обом": (
+        "Площу кола пораховано обома способами.",
+        "Обмеження описано в README.",
+    ),
+    "both": ("Both tasks have a Goal.", "The comment says why to bother with n = 0."),
+    "жоден": ("Жоден тест не падає.", "Рядок журналу має час події."),
+    "не використ": (
+        "Код не використовує print().",
+        "Функція area використовує math.pi.",
+    ),
+    "не міст": (
+        "README не містить порожніх заглушок.",
+        "README містить секцію Goal.",
+    ),
+    "лише": ("Використано лише math.", "Функція повертає залишок від ділення."),
+    "тільки": ("Імпортовано тільки math.", "Цикл робить стільки обертів, як задано."),
+    "does not": ("The code does not call print().", "The script does notify the user."),
+    "doesn't": ("The code doesn't call print().", "The README says what it does."),
+    "do not": (
+        "The functions do not print.",
+        "The callback may do nothing on an empty list.",
+    ),
+    "don't": ("The functions don't print.", "The script is done in one run."),
+    "only": ("Imports only math.", "The counter has a commonly used name."),
+    "узгод": (
+        "Назви узгоджуються між README і кодом.",
+        "Угоду про найменування описано в README.",
+    ),
+    "відповіда": (
+        "Імена в коді мають відповідати назвам у README.",
+        "Функція area має одну відповідальність.",
+    ),
+    "збіга": (
+        "Вивід скрипта має збігатися з README.",
+        "Функція повертає перший збіг.",
+    ),
+}
 
 
 class TestTheHonestExamples:
+    @pytest.mark.parametrize(("text", "sign"), _HONEST)
+    def test_the_net_reads_it_as_meant(self, text: str, sign: str | None) -> None:
+        assert whole_work_sign(text) == sign
+        assert item_scopes([_criterion("c1", text, "place")]) == {
+            "c1": PLACE if sign is None else WORK
+        }
+
+    @pytest.mark.parametrize("sign", _ADDED)
+    def test_each_added_sign_and_a_word_near_it(self, sign: str) -> None:
+        signed, near = _ADDED[sign]
+        assert whole_work_sign(signed) == sign
+        assert whole_work_sign(near) is None
+
+    def test_either_apostrophe_is_read(self) -> None:
+        assert whole_work_sign("The code doesn\u2019t call print().") == "doesn't"
+
+
+class TestAnAnswerIsNoAgreement:
+    """«Відповідати на» is an answer that is there: one place (DD-SP-DY)."""
+
     @pytest.mark.parametrize(
-        ("text", "signed"),
+        "text",
         [
-            pytest.param(
-                text,
-                signed,
-                marks=[pytest.mark.xfail(strict=True, reason="xm6")] if wrong else [],
-            )
-            for text, signed, wrong in _HONEST
+            "REFLECTION.md відповідає на питання 1.",
+            "Коментарі відповідають  на\nзапитання умови.",
+            "README має відповідати на питання умови.",
+            "Відповідає на питання 1.",
         ],
     )
-    def test_the_net_reads_it_as_meant(self, text: str, signed: bool) -> None:
-        assert has_whole_work_sign(text) is signed
-        assert item_scopes([_criterion("c1", text, "place")]) == {
-            "c1": WORK if signed else PLACE
-        }
+    def test_no_sign_in_any_form(self, text: str) -> None:
+        assert whole_work_sign(text) is None
+
+    @pytest.mark.parametrize(
+        ("text", "sign"),
+        [
+            # «на» is a whole word, not a word's beginning.
+            ("Імена відповідають назвам у README.", "відповіда"),
+            # Another agreement, or another sign, beside the answer.
+            ("Відповідає на питання 1 і відповідає шаблону.", "відповіда"),
+            ("Відповідає на питання без води.", "без"),
+            # The other verbs of agreement keep theirs.
+            ("Результати збігаються на Linux і Windows.", "збіга"),
+        ],
+    )
+    def test_the_agreement_stays_a_sign(self, text: str, sign: str) -> None:
+        assert whole_work_sign(text) == sign
 
 
 # ── The scenario of 2026-12-04, with the marks of 2026-12-07 ──

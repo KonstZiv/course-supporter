@@ -921,7 +921,6 @@ class TestWhoseScopeItIs:
         assert again.status_code == 200, again.text
         assert again.json()["author"][0]["scope_by_author"] is True
 
-    @pytest.mark.xfail(strict=True, reason="xm6: place is shown, work is applied")
     @pytest.mark.parametrize("stored_text", [_EACH, "Readable names"])
     async def test_a_place_left_on_a_sign_is_the_authors(
         self,
@@ -970,7 +969,6 @@ class TestWhoseScopeItIs:
 class TestWhatIsReadCanBeSentBack:
     """The reading's body is an edit: what it adds is taken and changes nothing."""
 
-    @pytest.mark.xfail(strict=True, reason="xm6: the reading's own fields give 422")
     async def test_the_reading_sent_back_is_stored_as_it_was(
         self,
         client: tuple[AsyncClient, Callable[[TenantContext], None]],
@@ -1016,7 +1014,7 @@ class TestWhatIsReadCanBeSentBack:
         world: dict[str, uuid.UUID],
         session_factory: async_sessionmaker[AsyncSession],
     ) -> None:
-        """Refused or ignored, a forged value is never what is stored."""
+        """Taken and ignored: what is stored and shown is the code's own."""
         points = [{**p, "scope": "work"} for p in _MODEL[1]["mandatory_points"]]
         stored = [
             {**_MODEL[0], "scope": "work"},
@@ -1034,13 +1032,14 @@ class TestWhatIsReadCanBeSentBack:
             },
         ]
 
-        await ac.put(_write(world["text_task"]), json={"criteria": sent})
+        resp = await ac.put(_write(world["text_task"]), json={"criteria": sent})
 
-        for row in await _edits(session_factory, world["text_task"]):
-            assert [
-                {k: v for k, v in criterion.items() if k != "must_by_author"}
-                for criterion in row.criteria
-            ] == stored
+        assert resp.status_code == 200, resp.text
+        [row] = await _edits(session_factory, world["text_task"])
+        assert [
+            {k: v for k, v in criterion.items() if k != "must_by_author"}
+            for criterion in row.criteria
+        ] == stored
         read = (await ac.get(_read(world["text_task"]))).json()
         assert [
             {k: v for k, v in criterion.items() if k != "must_by_author"}
@@ -1236,7 +1235,7 @@ class TestTheFormOfAnEdit:
             pytest.param([], id="no-criteria"),
             pytest.param([_new()] * 61, id="61-criteria"),
             pytest.param([_new(text="x" * 601)], id="text-601"),
-            pytest.param([{**_new(), "soft_descent": False}], id="soft-descent-sent"),
+            pytest.param([{**_new(), "weight_number": 2}], id="unknown-field"),
             pytest.param([_edited(_MODEL[0]), _edited(_MODEL[0])], id="id-twice"),
         ],
     )

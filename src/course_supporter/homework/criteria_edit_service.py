@@ -42,9 +42,10 @@ The rules:
     * Each criterion of an edit is stored with ``must_by_author``, settled
       once, when the edit is stored (:func:`mark_must_by_author`): only these
       "must" criteria make the pass strict, never the ones the model put.
-    * A ``scope`` the author changed is stored as sent, with
-      ``scope_by_author`` (task 13b, step 3): no net reads it, and the
-      marking's ``--remark`` does not ask about it (:func:`apply_edit`).
+    * A ``scope`` the author changed, or a ``place`` they leave on a text with
+      a sign of the whole work, is stored as sent, with ``scope_by_author``
+      (task 13b, step 3; xm6): no net reads it, and the marking's ``--remark``
+      does not ask about it (:func:`apply_edit`).
     * A reset soft-deletes the edit, and a replacement does the same to the
       edit it replaces: every earlier edit stays as a snapshot.
     * A test is not served: it is checked by its answer key
@@ -80,6 +81,7 @@ from course_supporter.homework.criteria_form import (
     check_methods_for,
     criteria_to_document,
     criterion_id,
+    has_whole_work_sign,
     keep_input_concepts,
     point_id,
 )
@@ -722,10 +724,13 @@ def apply_edit(
     * ``scope_by_author`` (step 3, ratified 2026-12-09): the author changed
       the mark — sent one that differs from the mark ``base`` gives the item,
       or sent one for an item ``base`` gives none (a new item included) — and
-      it is stored as sent, ``True``, never through the net. A mark sent equal
-      to the stored one, or none sent, keeps both the mark and the flag as
-      ``base`` has them: the editor sends every item's mark on every save,
-      and a save that changes no mark sets no flag (:func:`_scope`).
+      it is stored as sent, ``True``, never through the net. So is a ``place``
+      sent on an item whose text, as the edit has it, has a sign of the whole
+      work, though it equals the stored one: the editor warns on exactly these
+      items, so leaving it is a choice, and what is shown is what the safeguard
+      applies. Any other mark sent equal to the stored one, or none sent, keeps
+      both the mark and the flag as ``base`` has them: the editor sends every
+      item's mark on every save, and that alone sets no flag (:func:`_scope`).
 
     Args:
         edits: The author's criteria, in the author's order.
@@ -799,7 +804,7 @@ def apply_edit(
         points: list[MandatoryPoint] = []
         for point in edit.mandatory_points:
             if point.id is None:
-                scope, by_author = _scope(point.scope, None)
+                scope, by_author = _scope(point.scope, None, point.text)
                 points.append(
                     MandatoryPoint(
                         id=point_id(identifier, next_point),
@@ -810,7 +815,7 @@ def apply_edit(
                 )
                 next_point += 1
             else:
-                scope, by_author = _scope(point.scope, marks.get(point.id))
+                scope, by_author = _scope(point.scope, marks.get(point.id), point.text)
                 points.append(
                     MandatoryPoint(
                         id=point.id,
@@ -824,7 +829,7 @@ def apply_edit(
         scope, by_author = (
             _NO_MARK
             if points
-            else _scope(edit.scope, marks.get(edit.id) if edit.id else None)
+            else _scope(edit.scope, marks.get(edit.id) if edit.id else None, edit.text)
         )
         criteria.append(
             Criterion(
@@ -861,25 +866,33 @@ def _scopes(base: Sequence[Criterion]) -> dict[str, _Mark]:
     return marks
 
 
-def _scope(sent: ItemScope | None, kept: _Mark | None) -> _Mark:
+def _scope(sent: ItemScope | None, kept: _Mark | None, text: str) -> _Mark:
     """The mark of an item of the edit and whether the author set it.
 
     ``kept`` is the mark the list being edited gives the item, ``None`` for a
-    new item or one stored without a mark. A sent mark that differs from the
-    kept one is the author's: stored as sent, ``scope_by_author`` ``True``.
-    A sent mark equal to the kept one, or none sent, keeps the mark and the
-    flag as they are — so a new item the author does not mark has none.
+    new item or one stored without a mark; ``text`` is the item's text in the
+    edit. A sent mark that differs from the kept one is the author's: stored as
+    sent, ``scope_by_author`` ``True``. So is a ``place`` sent on a ``text``
+    with a sign of the whole work, whatever is kept: a model's ``place`` would
+    be read as ``work`` there. Any other mark equal to the kept one, or none
+    sent, keeps the mark and the flag as they are — so a new item the author
+    does not mark has none.
 
-    >>> _scope(ItemScope.PLACE, (ItemScope.WORK, None))
+    >>> _scope(ItemScope.PLACE, (ItemScope.WORK, None), "Returns the area")
     (<ItemScope.PLACE: 'place'>, True)
-    >>> _scope(ItemScope.WORK, (ItemScope.WORK, None))
-    (<ItemScope.WORK: 'work'>, None)
-    >>> _scope(None, (ItemScope.PLACE, True))
+    >>> _scope(ItemScope.PLACE, (ItemScope.PLACE, None), "Returns the area")
+    (<ItemScope.PLACE: 'place'>, None)
+    >>> _scope(ItemScope.PLACE, (ItemScope.PLACE, None), "Each task has a Goal")
     (<ItemScope.PLACE: 'place'>, True)
-    >>> _scope(ItemScope.PLACE, None)
+    >>> _scope(None, (ItemScope.PLACE, True), "Returns the area")
+    (<ItemScope.PLACE: 'place'>, True)
+    >>> _scope(ItemScope.PLACE, None, "Returns the area")
     (<ItemScope.PLACE: 'place'>, True)
     """
-    if sent is not None and (kept is None or sent is not kept[0]):
+    changed = kept is None or sent is not kept[0]
+    if sent is not None and (
+        changed or (sent is ItemScope.PLACE and has_whole_work_sign(text))
+    ):
         return sent, True
     return kept if kept is not None else _NO_MARK
 

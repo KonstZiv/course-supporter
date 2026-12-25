@@ -265,12 +265,15 @@ def test_the_premise_the_marks_are_there() -> None:
 # project's version and the rules (14) stay.
 # Moved again by the acceptance of #784 (M-53): the line of a cut list of
 # changes in v7_with_replies — before: ev1:21ff3034ba6b3e4c (never rolled out).
+# Moved on purpose by xm6 (2026-12-25): the wider net of the whole work and the
+# author's place left on a sign (rules 14 -> 15) — before: ev1:6ec81b4d766d9b36
+# for both text types, ev1:b543b4bd3cfb5c3b for the project.
 _EVALUATOR_VERSIONS_ON_MAIN = {
-    AssignmentType.SHORT_TASK: "ev1:6ec81b4d766d9b36",
-    AssignmentType.TASK: "ev1:6ec81b4d766d9b36",
-    AssignmentType.PROJECT: "ev1:b543b4bd3cfb5c3b",
+    AssignmentType.SHORT_TASK: "ev1:5a48cf54eb7127a7",
+    AssignmentType.TASK: "ev1:5a48cf54eb7127a7",
+    AssignmentType.PROJECT: "ev1:0cd2c718260af00c",
 }
-_VERDICT_RULES_VERSION_ON_MAIN = 14
+_VERDICT_RULES_VERSION_ON_MAIN = 15
 
 
 @pytest.mark.parametrize("task_type", sorted(_EVALUATOR_VERSIONS_ON_MAIN))

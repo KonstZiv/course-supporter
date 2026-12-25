@@ -265,7 +265,7 @@ quote that is a whole line of the work is found (:meth:`SubmittedWork.find`).
 # (правило оператора 2026-12-05, задача 13б, крок 2)  # noqa: RUF003
 # позначку автора запобіжник читає як поставлено, без сітки
 # (рішення оператора 2026-12-09, задача 13б, крок 3)  # noqa: RUF003
-VERDICT_RULES_VERSION: Final[int] = 14
+VERDICT_RULES_VERSION: Final[int] = 15
 """The version of the code that shapes a review's content (task 13).
 
 Raise it on ANY change of code that changes what a review says: the verdicts
@@ -332,13 +332,20 @@ each are the same file, whatever its name (``work_blocks.paired``, addendum
 operator's decision of 2026-12-09, task 13b, step 3): a mark the author set
 (``scope_by_author``) is read as set, a ``place`` on a text with a sign of
 the whole work included, and only a model's mark goes through the net
-(:func:`item_scopes`).
+(:func:`item_scopes`); 15 — the net itself and the author's word on it (xm6,
+2026-12-25): the net (``criteria_form.WHOLE_WORK_SIGNS``) also catches the
+other forms of the verbs of agreement («збігаються», «відповідають»,
+«узгоджуються»), «жоден», a negated action («не використовує», «не містить»,
+``does not``), «щонайбільше», «лише» / ``only`` and «обидва» / ``both``, and no
+longer reads «відповідає на» — an answer that is there — as an agreement
+(DD-SP-DY); a ``place`` the author leaves on a text with a sign is stored as
+theirs and read as set (``criteria_edit_service.apply_edit``).
 
 Not raised by Z-5 (the decision of 2026-12-19), on purpose: the remarks'
 states are compared on the same list only, an optional item gets no state, the
 reply stage is shown the remark the student answered whatever its state, and
 the earlier explanation that cannot be read gives no hints instead of failing
-the job — all of it changes what a review says, and the number stays 14. What
+the job — all of it changes what a review says, and the number stayed 14. What
 carries the change is the reply stage's new prompt (``v7_with_replies.md``):
 its hash moves the version of ``task`` and ``short_task``, and the version of
 ``project``, which has no reply stage of its own, stays (the precedent of
@@ -973,8 +980,9 @@ def item_scopes(criteria: Sequence[Criterion]) -> dict[str, ItemScope | None]:
 def places_read_as_work(criteria: Sequence[Criterion]) -> frozenset[str]:
     """The items marked ``place`` that :func:`item_scopes` reads as ``work``.
 
-    For the log alone: the line of a declined "met" says when the net, not the
-    mark, made the item one of the whole work.
+    The line of a declined "met" says by it when the net, not the mark, made
+    the item one of the whole work, and ``normalize-scope`` writes ``work``
+    there (``criteria_scope_marking.scopes_to_normalize``).
     """
     return frozenset(
         mark.item_id

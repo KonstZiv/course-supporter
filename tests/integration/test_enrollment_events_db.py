@@ -355,7 +355,7 @@ class TestOutlivesTheGrant:
             await client.post("/api/v1/students/enrollments", json=grant)
         ).is_success
         # The deletion on request: the grant row goes, the student stays
-        # soft-deleted (student_admin.py delete, Б-2).
+        # soft-deleted (student_admin.py delete --execute, Б-2).
         async with session_factory() as session:
             await session.execute(
                 delete(StudentEnrollment).where(StudentEnrollment.student_id == gone)

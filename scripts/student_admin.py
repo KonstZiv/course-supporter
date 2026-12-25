@@ -12,11 +12,13 @@ Usage::
     docker exec -it course-supporter-app python -m scripts.student_admin <command> ...
     uv run python -m scripts.student_admin <command> ...              # locally
 
-On production ALWAYS first ``--dry-run`` (counts and sums only); the real run
-is a separate decision of the administrator:
+``delete`` writes nothing unless ``--execute`` is given: without it the command
+is a dry run (counts and sums only), and ``--dry-run`` says the same. On
+production ALWAYS first the dry run; the real run is a separate decision of the
+administrator:
 
     delete --tenant <id|name> --student <id> --actor <who> \\
-        --reason "<ground, no personal data>" [--dry-run]
+        --reason "<ground, no personal data>" [--execute | --dry-run]
 
     finish-storage --tenant <id|name> --student <id> --actor <who>
         # after a delete whose storage step failed or never ran (exit 3, or
@@ -25,19 +27,19 @@ is a separate decision of the administrator:
 
 No money is returned here, and no file's content changes: before the deletion
 support offers the student a refund of the unused units through the payment
-provider; ``--dry-run`` prints, batch by batch, the unused units and the sum.
+provider; the dry run prints, batch by batch, the unused units and the sum.
 
 Exit status:
 
 * 0 — success;
 * 1 — refused: the message says why, and nothing is written;
-* 2 — usage error;
+* 2 — usage error (``--dry-run`` together with ``--execute`` is one);
 * 3 — the deletion IS committed but a later step failed (storage or Redis after
   the retries, or an unexpected error); for ``finish-storage`` — some objects
   are left. See the ERROR line and run ``finish-storage``;
 * 4 — an unexpected error (the database, the storage, a defect), and the
-  deletion is not known to be committed: run ``--dry-run``, which says whether
-  the student is deleted.
+  deletion is not known to be committed: run ``delete`` again without
+  ``--execute``, which says whether the student is deleted.
 
 Of an error only the type is printed: its text can hold personal data.
 """
@@ -68,6 +70,11 @@ from course_supporter.student_deletion import (
 EXIT_REFUSED = 1
 EXIT_AFTER_COMMIT_FAILED = 3
 EXIT_UNEXPECTED = 4
+
+HOW_TO_EXECUTE = (
+    "to delete, run the same command with --execute (and without --dry-run)"
+)
+"""The last line of a dry run's report."""
 
 
 # ── Output ─────────────────────────────────────────────────────────────
@@ -150,6 +157,8 @@ def render(report: DeletionReport) -> str:
             + ", ".join(report.failed_steps)
             + " (see the ERROR line; storage: run finish-storage)"
         )
+    if report.dry_run:
+        lines.append(HOW_TO_EXECUTE)
     return "\n".join(lines)
 
 
@@ -205,7 +214,7 @@ async def run(args: argparse.Namespace, progress: RunProgress) -> tuple[str, int
                 student_id=args.student,
                 actor=args.actor,
                 reason=args.reason,
-                dry_run=args.dry_run,
+                dry_run=not args.execute,
                 progress=progress,
             )
         code = EXIT_AFTER_COMMIT_FAILED if report.failed_steps else 0
@@ -236,7 +245,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Student administration CLI")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p = sub.add_parser("delete", help="delete a student's account on request")
+    # No abbreviations: ``--e`` must not be read as ``--execute``.
+    p = sub.add_parser(
+        "delete", help="delete a student's account on request", allow_abbrev=False
+    )
     p.add_argument("--tenant", required=True, help="tenant id or name")
     p.add_argument("--student", required=True, type=uuid.UUID)
     p.add_argument("--actor", required=True, help="who runs it")
@@ -245,8 +257,14 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         help="the ground, e.g. a ticket number; no e-mail address",
     )
-    p.add_argument(
-        "--dry-run", action="store_true", help="count and sum only; write nothing"
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--execute", action="store_true", help="really delete the account"
+    )
+    mode.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="count and sum only, write nothing (the same as without --execute)",
     )
 
     p = sub.add_parser(
@@ -278,7 +296,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             return EXIT_AFTER_COMMIT_FAILED
         sys.stderr.write(
-            f"failed: {error}; run delete with --dry-run to see whether the "
+            f"failed: {error}; run delete without --execute to see whether the "
             "student is deleted\n"
         )
         return EXIT_UNEXPECTED

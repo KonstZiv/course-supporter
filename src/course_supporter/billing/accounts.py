@@ -35,9 +35,9 @@ Deletion:
     starts the retention period; destroying the account after it is BIL-B.
 
     A student's account is deleted at the student's request by
-    ``scripts/student_admin.py delete`` (Б-2, ``student_deletion``), which
-    calls :func:`anonymize_student_accounts` in its own transaction. A tenant
-    has no deletion flow yet: after deleting one by hand the administrator
+    ``scripts/student_admin.py delete --execute`` (Б-2, ``student_deletion``),
+    which calls :func:`anonymize_student_accounts` in its own transaction. A
+    tenant has no deletion flow yet: after deleting one by hand the administrator
     runs ``scripts/billing_admin.py anonymize-tenant``
     (``anonymize-student`` stays for a student deleted by other means).
     Nothing else closes an active account.

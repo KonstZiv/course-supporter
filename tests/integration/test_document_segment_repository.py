@@ -1139,6 +1139,35 @@ _FILE_ROLES: dict[str, tuple[Any, bool]] = {
         {"proposal": {"files": {"a": {}}}, "decision": {"tree_digest": "d1"}},
         True,
     ),
+    # Digests compare as JSON values, not as their text.
+    "digest_number": (
+        {"proposal": {"tree_digest": 1}, "decision": {"tree_digest": 1}},
+        False,
+    ),
+    "digest_number_and_text": (
+        {"proposal": {"tree_digest": 1}, "decision": {"tree_digest": "1"}},
+        True,
+    ),
+    "digest_text_and_number": (
+        {"proposal": {"tree_digest": "1"}, "decision": {"tree_digest": 1}},
+        True,
+    ),
+    "digest_number_and_fraction": (
+        {"proposal": {"tree_digest": 1}, "decision": {"tree_digest": 1.0}},
+        False,
+    ),
+    "digest_text_and_fraction": (
+        {"proposal": {"tree_digest": "1"}, "decision": {"tree_digest": 1.0}},
+        True,
+    ),
+    "digest_null_and_missing": (
+        {"proposal": {"tree_digest": None}, "decision": {"files": {"a": "full"}}},
+        False,
+    ),
+    "digest_null_and_text": (
+        {"proposal": {"tree_digest": None}, "decision": {"tree_digest": "null"}},
+        True,
+    ),
     "neither_has_a_digest": (
         {"proposal": {"files": {"a": {}}}, "decision": {"files": {"a": "full"}}},
         False,
@@ -1234,7 +1263,6 @@ class TestSearchCandidateFilters:
             material_visibility.document_visible_to_student: (
                 portal_courses,
                 portal_materials,
-                portal_submissions,
             ),
             material_visibility.document_shown_once_ready: (portal_submissions,),
             material_visibility.state_visible_to_student: (portal_submissions,),

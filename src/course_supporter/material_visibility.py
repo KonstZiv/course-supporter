@@ -10,8 +10,8 @@ A student sees a document ⇔ all three hold:
 The rule has two forms, and no reader combines the parts by itself:
 
 * :func:`document_visible_to_student` — asked of a loaded document by the
-  course tree (``portal_courses``), the material route (``portal_materials``)
-  and the list of attempts of a student who has none (``portal_submissions``);
+  course tree (``portal_courses``) and the material route
+  (``portal_materials``);
 * :func:`document_visible_in_sql` — the same rule as a query condition, for
   the candidates of the concept search (``storage``).
 
@@ -23,6 +23,8 @@ same parts in two steps, because they answer them differently: a task hidden
 by its role or waiting for its author is a missing one, 404
 (:func:`document_shown_once_ready`); a task the student sees but whose state is
 not shown yet is answered 409, "not ready" (:func:`state_visible_to_student`).
+The list of attempts of a student who has none asks the first step only: a task
+not ready has no attempts so far, a hidden one is missing.
 
 One exception, on purpose: a student's OWN attempts on a task are returned
 (``list_portal_submissions``) without asking about the task at all. It is

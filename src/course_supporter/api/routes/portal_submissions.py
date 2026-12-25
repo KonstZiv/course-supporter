@@ -90,7 +90,6 @@ from course_supporter.homework.test_doors import (
 )
 from course_supporter.material_visibility import (
     document_shown_once_ready,
-    document_visible_to_student,
     state_visible_to_student,
 )
 from course_supporter.models.source import AssignmentType
@@ -731,7 +730,8 @@ async def list_portal_submissions(
     Visibility (Q1): the task is visible if the student OWNS at least one attempt
     on it (own history survives un-enrollment) OR is currently enrolled in its
     course. Otherwise a generic 404 — never leaking which tasks exist outside the
-    student's access. An enrolled student with no attempts gets an empty list.
+    student's access. An enrolled student with no attempts gets an empty list,
+    of a task being processed or failed too.
     Soft-deleted attempts are excluded (Q7). A methodological task is hidden
     (step A) via the enrolled-visibility gate — a document methodological from
     the start accepts no submissions, so it has no attempts and collapses to the
@@ -741,9 +741,10 @@ async def list_portal_submissions(
     route keyed on ``submission_id`` (own history is not retracted).
 
     Own attempts are history, so they do not disappear while the author
-    reprocesses the task or has yet to confirm its file split either: the
-    visibility rule (:func:`document_visible_to_student`) is asked only of a
-    student who has none.
+    reprocesses the task or has yet to confirm its file split either: only for a
+    student who has none is a task hidden from students
+    (:func:`document_shown_once_ready` — by its role, or waiting for its author)
+    a missing one.
     """
     rows = await HomeworkRepository(session).list_for_student_and_task(
         student.student_id, authored_document_id
@@ -760,9 +761,9 @@ async def list_portal_submissions(
         task_doc is None
         or task_doc.deleted_at is not None
         or task_doc.task_type is None
-        # Not shown in the tree: the enrolled-visibility branch must not reveal
+        # Hidden from students: the enrolled-visibility branch must not reveal
         # it either.
-        or not document_visible_to_student(task_doc)
+        or not document_shown_once_ready(task_doc)
     ):
         raise HTTPException(status_code=404, detail=_TASK_NOT_FOUND)
 

@@ -29,6 +29,7 @@ from sqlalchemy import (
     cast,
     func,
     inspect,
+    literal,
     not_,
     or_,
     text,
@@ -654,10 +655,10 @@ class AuthoredDocument(SoftDeleteMixin, Base):
         """``is_awaiting_author`` in SQL, branch for branch; never NULL.
 
         A block is present when it is a non-empty JSON object; a missing key, a
-        JSON null and a value of any other kind are "absent". Digests (strings)
-        compare as Python's ``!=`` does: two missing ones are equal. The two
-        forms are locked together by
-        ``test_visibility_in_sql_is_the_python_rule``.
+        JSON null and a value of any other kind are "absent". Digests compare as
+        JSON values, like Python's ``!=``; a missing one and a JSON null are both
+        ``None`` there, so both are NULL here. The two forms are locked together
+        by ``test_visibility_in_sql_is_the_python_rule``.
         """
         proposal = cls.file_roles["proposal"]
         decision = cls.file_roles["decision"]
@@ -668,13 +669,14 @@ class AuthoredDocument(SoftDeleteMixin, Base):
                 func.coalesce(cast(block, Text), "{}") != "{}",
             )
 
+        def digest(block: ColumnElement[Any]) -> ColumnElement[Any]:
+            return func.nullif(block["tree_digest"], literal(JSONB.NULL, JSONB))
+
         return and_(
             present(proposal),
             or_(
                 not_(present(decision)),
-                decision["tree_digest"].astext.is_distinct_from(
-                    proposal["tree_digest"].astext
-                ),
+                digest(decision).is_distinct_from(digest(proposal)),
             ),
         )
 

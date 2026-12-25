@@ -102,7 +102,6 @@ _NOT_READY: dict[str, dict[str, Any]] = {
     "pending": {"job_id": uuid.uuid4()},
     "error": {"error_message": "boom"},
 }
-_NOT_SHOWN = {"awaiting_author": _AWAITING_AUTHOR, **_NOT_READY}
 # Waiting for the author outranks the state: a prep re-run of such a document.
 _HIDDEN = {
     "awaiting_author": _AWAITING_AUTHOR,
@@ -698,14 +697,33 @@ class TestPortalReadList:
         assert resp.status_code == 404
         assert resp.json()["detail"] == "Task not found."
 
-    @pytest.mark.parametrize("not_shown", sorted(_NOT_SHOWN))
-    async def test_own_history_stays_while_the_task_is_not_shown(
-        self, client: AsyncClient, not_shown: str
+    @pytest.mark.parametrize(
+        ("fields", "without_own"),
+        [
+            pytest.param(_NOT_READY["pending"], (200, []), id="pending"),
+            pytest.param(_NOT_READY["error"], (200, []), id="error"),
+            pytest.param(
+                _AWAITING_AUTHOR,
+                (404, {"detail": "Task not found."}),
+                id="awaiting_author",
+            ),
+            pytest.param(
+                {"material_role": MaterialRole.METHODOLOGICAL.value},
+                (404, {"detail": "Task not found."}),
+                id="methodological",
+            ),
+        ],
+    )
+    async def test_the_list_while_the_task_is_not_shown(
+        self,
+        client: AsyncClient,
+        fields: dict[str, Any],
+        without_own: tuple[int, object],
     ) -> None:
         """Own attempts are returned whatever the author does with the task.
 
-        Without own attempts there is no history to keep, and a task the tree
-        does not show is a missing one here as well.
+        Without own attempts only a hidden task is a missing one; a task not
+        ready yet has no attempts so far, an empty list.
         """
         own = _mock_reviewed_submission()
         answers = []
@@ -723,7 +741,7 @@ class TestPortalReadList:
                 patch.object(
                     AuthoredDocumentRepository,
                     "get_by_id",
-                    return_value=_task_document(**_NOT_SHOWN[not_shown]),
+                    return_value=_task_document(**fields),
                 ),
                 patch.object(
                     StudentEnrollmentRepository, "is_enrolled", return_value=True
@@ -733,7 +751,7 @@ class TestPortalReadList:
             answers.append((resp.status_code, resp.json()))
         (with_own, items), without = answers
         assert (with_own, [item["id"] for item in items]) == (200, [str(own.id)])
-        assert without == (404, {"detail": "Task not found."})
+        assert without == without_own
 
     async def test_unknown_task_no_attempts_404(self, client: AsyncClient) -> None:
         """No attempts + unknown task → generic 404."""

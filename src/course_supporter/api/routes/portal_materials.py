@@ -34,7 +34,7 @@ from course_supporter.api.deps import (
 from course_supporter.api.routes._attachment import attachment_disposition
 from course_supporter.api.schemas import PortalMediaResponse
 from course_supporter.auth.context import StudentContext
-from course_supporter.material_visibility import role_visible_to_student
+from course_supporter.material_visibility import document_visible_to_student
 from course_supporter.models.source import SourceType
 from course_supporter.storage.authored_document_repository import (
     AuthoredDocumentRepository,
@@ -101,10 +101,12 @@ async def _resolve_enrolled_material(
     (anchor) → tenant-check root → ``is_enrolled(student, course_root_id)``.
     Course-scoped access is enrollment-gated; any failure → the same 404.
 
-    A methodological document collapses into the SAME generic 404 as a missing /
-    soft-deleted / foreign material (role allowlist, :func:`role_visible_to_student`):
-    the student cannot tell a methodological material apart from one that does
-    not exist. No new refusal text — indistinguishability is the point (rule #12).
+    A document the visibility rule hides (:func:`document_visible_to_student` —
+    methodological, being processed, failed, or a code archive whose file split
+    its author has not confirmed) collapses into the SAME generic 404 as a
+    missing / soft-deleted / foreign material: the student cannot tell it apart
+    from one that does not exist. No new refusal text — indistinguishability is
+    the point (rule #12).
 
     A test written in the system collapses into the same 404 (task 07b,
     decision 7): it is answered through its own routes, not rendered, and its
@@ -115,7 +117,7 @@ async def _resolve_enrolled_material(
     if (
         material is None
         or material.deleted_at is not None
-        or not role_visible_to_student(material.material_role)
+        or not document_visible_to_student(material)
         or material.source_type == SourceType.TEST_OBJECT.value
     ):
         raise HTTPException(status_code=404, detail=_MATERIAL_NOT_FOUND)

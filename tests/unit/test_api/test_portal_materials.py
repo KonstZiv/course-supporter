@@ -23,11 +23,12 @@ from course_supporter.api.deps import (
 )
 from course_supporter.api.routes._attachment import attachment_disposition
 from course_supporter.auth.context import StudentContext
-from course_supporter.models.source import MaterialRole
+from course_supporter.models.source import MaterialRole, MaterialState
 from course_supporter.storage.authored_document_repository import (
     AuthoredDocumentRepository,
 )
 from course_supporter.storage.course_node_repository import CourseNodeRepository
+from course_supporter.storage.orm import AuthoredDocument
 from course_supporter.storage.student_enrollment_repository import (
     StudentEnrollmentRepository,
 )
@@ -58,6 +59,10 @@ def _mock_material(
     material.course_root_id = course_root_id or uuid.uuid4()
     material.deleted_at = deleted_at
     material.material_role = material_role
+    # What the visibility rule reads beside the role: a processed document
+    # with nothing waiting for its author. Real ones: ``_code_document``.
+    material.state = MaterialState.READY
+    material.awaiting_author = False
     return material
 
 
@@ -356,6 +361,72 @@ class TestPortalMediaRoleGate:
         with get_by_id, node_by_id, enrolled:
             resp = await client.get(_url(uuid.uuid4()))
         assert resp.status_code == 200
+
+
+# A file-role proposal (№21), and an author's decision that covers it or not.
+_PROPOSAL = {
+    "files": {"app.py": {"role": "full", "reason": "source"}},
+    "tree_digest": "d1",
+    "removed": {"count": 0},
+}
+_COVERING_DECISION = {"files": {"app.py": "full"}, "tree_digest": "d1"}
+
+
+def _code_document(**fields: Any) -> AuthoredDocument:
+    """A REAL code material (not a mock): state and phase are derived on it."""
+    return AuthoredDocument(
+        id=uuid.uuid4(),
+        course_node_id=uuid.uuid4(),
+        course_root_id=uuid.uuid4(),
+        source_type="code",
+        source_url="http://localhost:9000/bucket/tenants/t/project.zip",
+        filename="project.zip",
+        material_role=MaterialRole.EDUCATIONAL.value,
+        **fields,
+    )
+
+
+class TestPortalMediaVisibilityGate:
+    """A material the course tree does not show is not handed out by its id.
+
+    Everything but the document's own processing is in order — tenant and
+    enrollment pass — so only the visibility rule can answer 404.
+    """
+
+    @pytest.mark.parametrize(
+        "fields",
+        [
+            pytest.param({"job_id": uuid.uuid4()}, id="pending"),
+            pytest.param({"error_message": "boom"}, id="error"),
+            pytest.param({"file_roles": {"proposal": _PROPOSAL}}, id="awaiting_author"),
+        ],
+    )
+    async def test_a_document_not_shown_is_404_identical_to_unknown(
+        self, client: AsyncClient, mock_s3: AsyncMock, fields: dict[str, Any]
+    ) -> None:
+        mock_s3.extract_key = MagicMock(return_value="tenants/t/project.zip")
+        get_by_id, node_by_id, enrolled = _enrolled_material(_code_document(**fields))
+        with get_by_id, node_by_id, enrolled:
+            resp = await client.get(_url(uuid.uuid4()))
+        with patch.object(AuthoredDocumentRepository, "get_by_id", return_value=None):
+            unknown = await client.get(_url(uuid.uuid4()))
+        assert resp.status_code == 404
+        assert resp.json() == unknown.json()
+        mock_s3.generate_presigned_get_url.assert_not_called()
+
+    async def test_an_archive_the_author_confirmed_is_handed_out(
+        self, client: AsyncClient, mock_s3: AsyncMock
+    ) -> None:
+        """A decision that covers the proposal: the archive is downloadable."""
+        mock_s3.extract_key = MagicMock(return_value="tenants/t/project.zip")
+        document = _code_document(
+            file_roles={"proposal": _PROPOSAL, "decision": _COVERING_DECISION}
+        )
+        get_by_id, node_by_id, enrolled = _enrolled_material(document)
+        with get_by_id, node_by_id, enrolled:
+            resp = await client.get(_url(uuid.uuid4()))
+        assert resp.status_code == 200
+        assert resp.json()["url"] == "https://signed/tenants/t/project.zip"
 
 
 class TestPortalTextCharsetOverride:

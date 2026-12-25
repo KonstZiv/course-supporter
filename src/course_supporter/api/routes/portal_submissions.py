@@ -88,7 +88,10 @@ from course_supporter.homework.test_doors import (
     refuse_a_file_for_a_test,
     refuse_a_file_for_a_written_test,
 )
-from course_supporter.material_visibility import role_visible_to_student
+from course_supporter.material_visibility import (
+    document_shown_once_ready,
+    state_visible_to_student,
+)
 from course_supporter.models.source import AssignmentType
 from course_supporter.normalizer import compute_delta, manifest_from_jsonb
 from course_supporter.storage.authored_document_repository import (
@@ -100,7 +103,12 @@ from course_supporter.storage.document_summary_repository import (
 )
 from course_supporter.storage.feedback_repository import FeedbackRepository
 from course_supporter.storage.homework_repository import HomeworkRepository
-from course_supporter.storage.orm import AuthoredDocument, HomeworkSubmission, Student
+from course_supporter.storage.orm import (
+    AuthoredDocument,
+    HomeworkSubmission,
+    Student,
+    TestVersion,
+)
 from course_supporter.storage.project_base_repository import ProjectBaseRepository
 from course_supporter.storage.s3 import S3Client
 from course_supporter.storage.student_enrollment_repository import (
@@ -126,6 +134,22 @@ _TASK_NOT_FOUND = "Task not found."
 # access gate) but no READY base exists yet — leaks nothing new, since the
 # materials descriptor already exposes the base state (KD18 P5).
 _NO_BASE_AVAILABLE = "No base is available for this task yet."
+
+# 409: the student sees the task, but it cannot be answered yet — it is being
+# processed, its processing failed, or it has no ready summary.
+_TASK_NOT_READY = (
+    "Task is not ready for submissions yet (its summary has not been generated)."
+)
+
+
+def _require_ready(task_doc: AuthoredDocument) -> None:
+    """Refuse a new answer to a task whose own processing is not over: 409.
+
+    Asked after the access gates, so only a student who may see the task learns
+    that it exists and is not ready.
+    """
+    if not state_visible_to_student(task_doc.state):
+        raise HTTPException(status_code=409, detail=_TASK_NOT_READY)
 
 
 @router.post(
@@ -175,14 +199,14 @@ async def submit_portal_homework(
 ) -> PortalSubmitResponse:
     """Submit a solution from the student's session (mode-2 in_app).
 
-    The student supplies only the task (``authored_document_id`` in the path) +
-    the file; the node-context (root course + specific node) is DERIVED from the
-    task anchor (KD15). Gates, in order: file validation → the task is a real,
-    ready, non-methodological task in the student's tenant → the student is
-    enrolled in its course (Q1) → readiness. Every access failure collapses to a
-    generic 404 (a methodological document is invisible in the tree, step A). The
-    submission funnels through the shared core with ``delivery_mode='in_app'``,
-    so no webhook fires and it terminates at ``completed`` for the read-path.
+    The student supplies only the task (``authored_document_id`` in the path) + the
+    file; the node-context (root course + specific node) is DERIVED from the task
+    anchor (KD15). Gates, in order: file validation → the task is a real task not
+    hidden from students (:func:`document_shown_once_ready`) in the student's tenant
+    → the student is enrolled in its course (Q1) → readiness (409). Every access
+    failure collapses to a generic 404. The submission funnels through the shared
+    core with ``delivery_mode='in_app'``, so no webhook fires and it terminates at
+    ``completed`` for the read-path.
     """
     # --- Resolve the task anchor early: its task_type sets the upload cap (a
     # project = 100 MB, Edit I-a) and drives the project preflight below. The
@@ -199,14 +223,14 @@ async def submit_portal_homework(
     validate_homework_file(file, max_upload_bytes=max_upload)
 
     # --- Validate the task anchor (resolved above), derive the node-context ---
-    # A methodological document is invisible in the student's tree (step A role
-    # allowlist), so the server does not accept a submission against it — same
-    # generic 404 as a non-task, no new refusal text.
+    # A document hidden from students — by its role, or until its author confirms
+    # the file split — takes no submission: same generic 404 as a non-task, no
+    # new refusal text. A state that is not ready is the readiness gate's below.
     if (
         task_doc is None
         or task_doc.deleted_at is not None
         or task_doc.task_type is None
-        or not role_visible_to_student(task_doc.material_role)
+        or not document_shown_once_ready(task_doc)
     ):
         raise HTTPException(status_code=404, detail=_TASK_NOT_FOUND)
 
@@ -232,16 +256,14 @@ async def submit_portal_homework(
     # the readiness gate, which would answer about a summary it never has. ---
     await refuse_a_file_for_a_written_test(session, task_doc)
 
-    # --- Readiness gate (KD15 §1319): the task must be ready before submit ---
+    # --- Readiness gate (KD15 §1319): the task must be ready before submit —
+    # the document itself, then its summary (one refusal for both) ---
+    _require_ready(task_doc)
     summary = await DocumentSummaryRepository(session).get_by_authored_document_id(
         authored_document_id
     )
     if summary is None or summary.status != "ready":
-        raise HTTPException(
-            status_code=409,
-            detail="Task is not ready for submissions yet "
-            "(its summary has not been generated).",
-        )
+        raise HTTPException(status_code=409, detail=_TASK_NOT_READY)
 
     # --- A test is answered with its answers, not a file (task 07, decision
     # 12) — once tests are on the new path. Before the upload, so a refused
@@ -323,8 +345,7 @@ async def get_portal_test(
     every way of failing them. The same 404 for a task that is not a published
     test written in the system (task 07b): the form is its version in force.
     """
-    task_doc = await _answerable_task(session, student, authored_document_id)
-    published = await require_published(session, task_doc)
+    _, published = await _published_test(session, student, authored_document_id)
     return structure_response(answer_sheet(published))
 
 
@@ -349,8 +370,7 @@ async def submit_portal_test(
     stores nothing; the review is read in the portal, as for a file; the same
     answers sent twice are two attempts.
     """
-    task_doc = await _answerable_task(session, student, authored_document_id)
-    published = await require_published(session, task_doc)
+    task_doc, published = await _published_test(session, student, authored_document_id)
     # A test is free while the student's balance is above 0 (BIL-E, B3).
     await _require_units(
         session,
@@ -456,18 +476,43 @@ async def _require_units(
 async def _answerable_task(
     session: AsyncSession, student: StudentContext, authored_document_id: uuid.UUID
 ) -> AuthoredDocument:
+    """The gates of a file submission: access (one 404), then readiness (409)."""
+    task_doc = await _accessible_task(session, student, authored_document_id)
+    _require_ready(task_doc)
+    return task_doc
+
+
+async def _published_test(
+    session: AsyncSession, student: StudentContext, authored_document_id: uuid.UUID
+) -> tuple[AuthoredDocument, TestVersion]:
+    """The gates of the test routes: access, a published test, readiness.
+
+    "Published" stands before readiness, so a task that is no published test
+    written in the system stays a missing one while it is being processed too:
+    none of the test routes' refusals says that it exists (task 07b).
+    """
+    task_doc = await _accessible_task(session, student, authored_document_id)
+    published = await require_published(session, task_doc)
+    _require_ready(task_doc)
+    return task_doc, published
+
+
+async def _accessible_task(
+    session: AsyncSession, student: StudentContext, authored_document_id: uuid.UUID
+) -> AuthoredDocument:
     """The access gates of a file submission, in its order, with its one 404.
 
-    A task visible to students, in the student's tenant, in a course they are
-    enrolled in; anything else is ``Task not found.``, so the portal never tells
-    which tasks exist outside the student's access.
+    A task not hidden from students (:func:`document_shown_once_ready`), in the
+    student's tenant, in a course they are enrolled in; anything else is ``Task not
+    found.``, so the portal never tells which tasks exist outside the student's
+    access.
     """
     task_doc = await AuthoredDocumentRepository(session).get_by_id(authored_document_id)
     if (
         task_doc is None
         or task_doc.deleted_at is not None
         or task_doc.task_type is None
-        or not role_visible_to_student(task_doc.material_role)
+        or not document_shown_once_ready(task_doc)
     ):
         raise HTTPException(status_code=404, detail=_TASK_NOT_FOUND)
     root_node = await CourseNodeRepository(session).get_by_id(task_doc.course_root_id)
@@ -496,24 +541,23 @@ async def get_portal_task_base(
 ) -> PortalBaseDownload:
     """Presigned GET of a project task's active base ORIGINAL (KD18 P5, KD17).
 
-    The student downloads the AUTHOR's original base archive (never the
-    normalized snapshot, KD17) to build their submission. This is the portal
-    (bearer-session) counterpart of the mode-1 API-key base route: the same
-    active-base = latest-READY resolution and original-archive presign, re-scoped
-    to the student's enrollment. Access failures — unknown task, a
-    non-project/non-task document, a methodological document (invisible in the
-    tree, step A), a foreign tenant, or not enrolled — collapse to one generic
-    404 (rule #12). A visible task with no READY base yet returns
-    a DISTINCT 404 (the descriptor already exposes the base state, so it leaks
-    nothing new).
+    The student downloads the AUTHOR's original base archive (never the normalized
+    snapshot, KD17) to build their submission. This is the portal (bearer-session)
+    counterpart of the mode-1 API-key base route: the same active-base =
+    latest-READY resolution and original-archive presign, re-scoped to the student's
+    enrollment. Access failures — unknown task, a non-project/non-task document, a
+    document hidden from students, a foreign tenant, or not enrolled — collapse to
+    one generic 404 (rule #12). A task being processed or failed is answered 409, as
+    a submission to it is. A visible task with no READY base yet returns a DISTINCT
+    404 (the descriptor already exposes the base state, so it leaks nothing new).
     """
     task_doc = await AuthoredDocumentRepository(session).get_by_id(authored_document_id)
     if (
         task_doc is None
         or task_doc.deleted_at is not None
         or task_doc.task_type != AssignmentType.PROJECT.value
-        # Methodological → invisible in the tree (step A), so no base to serve.
-        or not role_visible_to_student(task_doc.material_role)
+        # Hidden from students, so no base to serve.
+        or not document_shown_once_ready(task_doc)
     ):
         raise HTTPException(status_code=404, detail=_TASK_NOT_FOUND)
 
@@ -527,6 +571,8 @@ async def get_portal_task_base(
     )
     if not enrolled:
         raise HTTPException(status_code=404, detail=_TASK_NOT_FOUND)
+
+    _require_ready(task_doc)
 
     # Active base = latest READY (KD18); no READY version → nothing to download.
     base = await ProjectBaseRepository(session).get_latest_ready(authored_document_id)
@@ -684,7 +730,8 @@ async def list_portal_submissions(
     Visibility (Q1): the task is visible if the student OWNS at least one attempt
     on it (own history survives un-enrollment) OR is currently enrolled in its
     course. Otherwise a generic 404 — never leaking which tasks exist outside the
-    student's access. An enrolled student with no attempts gets an empty list.
+    student's access. An enrolled student with no attempts gets an empty list,
+    of a task being processed or failed too.
     Soft-deleted attempts are excluded (Q7). A methodological task is hidden
     (step A) via the enrolled-visibility gate — a document methodological from
     the start accepts no submissions, so it has no attempts and collapses to the
@@ -692,6 +739,12 @@ async def list_portal_submissions(
     switched to methodological stay listable — the own-attempts early-return
     stands ahead of the role gate, same nature as the untouched submission-detail
     route keyed on ``submission_id`` (own history is not retracted).
+
+    Own attempts are history, so they do not disappear while the author
+    reprocesses the task or has yet to confirm its file split either: only for a
+    student who has none is a task hidden from students
+    (:func:`document_shown_once_ready` — by its role, or waiting for its author)
+    a missing one.
     """
     rows = await HomeworkRepository(session).list_for_student_and_task(
         student.student_id, authored_document_id
@@ -708,9 +761,9 @@ async def list_portal_submissions(
         task_doc is None
         or task_doc.deleted_at is not None
         or task_doc.task_type is None
-        # Methodological → invisible in the tree (step A): the enrolled-visibility
-        # branch must not reveal it either.
-        or not role_visible_to_student(task_doc.material_role)
+        # Hidden from students: the enrolled-visibility branch must not reveal
+        # it either.
+        or not document_shown_once_ready(task_doc)
     ):
         raise HTTPException(status_code=404, detail=_TASK_NOT_FOUND)
 

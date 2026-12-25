@@ -21,13 +21,15 @@ from course_supporter.homework.submission_core import (
     TEST_ANSWERS_FILENAME,
     homework_upload_key,
 )
-from course_supporter.storage.orm import ExternalServiceCall
+from course_supporter.storage.orm import SubmissionCriterionVerdict
 from course_supporter.student_deletion import (
     DeletionRefusedError,
+    RunProgress,
     neutral_key,
     neutral_name,
 )
 from course_supporter.student_deletion.file_names import name_replacer
+from course_supporter.student_deletion.leftovers import submission_folder
 from course_supporter.student_deletion.service import (
     _NAME_TARGETS,
     EMAIL_COUNTERS,
@@ -101,6 +103,7 @@ def test_a_name_with_folders_is_also_known_by_its_last_part() -> None:
         deleted_at=None,
         file_url="homework/t-1/s-1/upload.py",
         original_filename="Users/x/Ivanenko.py",
+        snapshot_key=None,
     )
     s3 = SimpleNamespace(extract_key=lambda url: url)
     (rename,) = _renames(cast(Any, s3), [cast(Any, submission)])
@@ -276,7 +279,7 @@ class _FakeSession:
 
 async def test_replace_names_rewrites_plain_text_remark_place_and_json_string() -> None:
     replacer = name_replacer({"Ivanenko_dz3.py": "submission.py"})
-    target = next(t for t in _NAME_TARGETS if t.model is ExternalServiceCall)
+    target = next(t for t in _NAME_TARGETS if t.model is SubmissionCriterionVerdict)
     row_id = uuid.uuid4()
     change = _name_change(
         target,
@@ -295,11 +298,11 @@ async def test_replace_names_rewrites_plain_text_remark_place_and_json_string() 
 
     assert session.updates == [
         (
-            "external_service_calls",
+            "submission_criterion_verdicts",
             {
-                "input_text": "Review of submission.py completed.",
-                "output_text": '{"quote_file": "submission.py"}',
-                "error_message": "submission.py:12",
+                "quote_file": "Review of submission.py completed.",
+                "quote": '{"quote_file": "submission.py"}',
+                "missing": "submission.py:12",
                 "id_1": row_id,
             },
         )
@@ -313,7 +316,7 @@ async def test_replace_names_ignores_word_parts_and_archive_paths(text: str) -> 
     assert (rewritten, found) == (text, 0)
     assert rewritten is text
 
-    target = next(t for t in _NAME_TARGETS if t.model is ExternalServiceCall)
+    target = next(t for t in _NAME_TARGETS if t.model is SubmissionCriterionVerdict)
     assert _name_change(target, (uuid.uuid4(), text, None, None), replacer) is None
 
     session = _FakeSession()
@@ -328,7 +331,7 @@ async def test_replace_names_replaces_multiple_and_keeps_clean_text() -> None:
     assert clean_found == 0
     assert clean_out is clean
 
-    target = next(t for t in _NAME_TARGETS if t.model is ExternalServiceCall)
+    target = next(t for t in _NAME_TARGETS if t.model is SubmissionCriterionVerdict)
     row_id = uuid.uuid4()
     change = _name_change(
         target,
@@ -336,16 +339,16 @@ async def test_replace_names_replaces_multiple_and_keeps_clean_text() -> None:
         replacer,
     )
     assert change is not None
-    assert change.occurrences == {"input_text": 2}
+    assert change.occurrences == {"quote_file": 2}
 
     session = _FakeSession()
     await _replace_names(cast(AsyncSession, session), [change])
 
     assert session.updates == [
         (
-            "external_service_calls",
+            "submission_criterion_verdicts",
             {
-                "input_text": "First submission.py, then submission.py:12.",
+                "quote_file": "First submission.py, then submission.py:12.",
                 "id_1": row_id,
             },
         )
@@ -355,10 +358,10 @@ async def test_replace_names_replaces_multiple_and_keeps_clean_text() -> None:
 async def test_replace_names_refuses_when_row_disappeared() -> None:
     row_id = uuid.uuid4()
     change = _NameChange(
-        ExternalServiceCall,
+        SubmissionCriterionVerdict,
         row_id,
-        {ExternalServiceCall.input_text: "submission.py"},
-        {"input_text": 1},
+        {SubmissionCriterionVerdict.quote: "submission.py"},
+        {"quote": 1},
     )
     session = _FakeSession(rowcount=0)
     with pytest.raises(DeletionRefusedError, match="changed under the run"):
@@ -371,7 +374,7 @@ async def test_replace_names_refuses_when_row_disappeared() -> None:
 def test_a_database_error_prints_its_type_only(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    async def _fail(_: object) -> tuple[str, int]:
+    async def _fail(*_: object) -> tuple[str, int]:
         raise IntegrityError(
             "UPDATE remark_comments SET body=%(body)s",
             {"body": "Ivanenko"},
@@ -380,7 +383,7 @@ def test_a_database_error_prints_its_type_only(
 
     monkeypatch.setattr(student_admin, "run", _fail)
     argv = ["finish-storage", "--tenant", "t", "--actor", "x"]
-    assert student_admin.main([*argv, "--student", str(uuid.uuid4())]) == 1
+    assert student_admin.main([*argv, "--student", str(uuid.uuid4())]) == 4
     out, err = capsys.readouterr()
     assert (out, "Ivanenko" in err, "IntegrityError" in err) == ("", False, True)
 
@@ -388,3 +391,40 @@ def test_a_database_error_prints_its_type_only(
 async def test_the_commands_engine_hides_statement_parameters() -> None:
     async with student_admin._infrastructure(with_redis=False) as (factory, _, _):
         assert factory.kw["bind"].sync_engine.hide_parameters is True
+
+
+def test_a_report_that_cannot_be_printed_after_the_commit_is_code_3(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``delete ... | head``: the pipe is closed, the student is deleted."""
+
+    async def _run(_: object, progress: RunProgress) -> tuple[str, int]:
+        progress.committed = True
+        return "deleted", 0
+
+    def _closed(_: str) -> int:
+        raise BrokenPipeError
+
+    monkeypatch.setattr(student_admin, "run", _run)
+    monkeypatch.setattr(student_admin.sys.stdout, "write", _closed)
+    argv = ["finish-storage", "--tenant", "t", "--actor", "x"]
+    assert student_admin.main([*argv, "--student", str(uuid.uuid4())]) == 3
+    assert "the student IS deleted" in capsys.readouterr().err
+
+
+# ── The submission's own folder ──────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("key", "folder"),
+    [
+        ("homework/t/s/upload.py", "homework/t/s/"),
+        ("homework/t/s/a/b.py", "homework/t/s/"),
+        # Not a submission's folder: what lies beside such a key is others'.
+        ("homework/b.py", None),
+        ("homework/t/b.py", None),
+        ("courses/t/s/b.py", None),
+    ],
+)
+def test_only_a_submissions_own_folder_is_cleaned(key: str, folder: str | None) -> None:
+    assert submission_folder(key) == folder

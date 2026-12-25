@@ -149,28 +149,33 @@ class IngestionCallback:
             # visibility writes above (task 3.3c-B, Vector 2). Only
             # genuinely-secondary bookkeeping lives here.
             try:
-                # Orphan-Summary observer (task 2.4.6, Q4 / DD-2.4-G). Pass 2a
-                # commits the DocumentSummary before process_detail runs
-                # (api/tasks.py), so a later Pass 2b/2c failure leaves that
-                # summary committed under a now-ERROR document. This is a
-                # pre-existing cross-source_type window (Phase 2.1+); here we
-                # only OBSERVE it (read-only warning in this already-open
-                # failure session) so the condition is visible before task
-                # 2.4.7's Pass 2c introduces a real process_detail failure
-                # surface. Resolution (single-commit / rollback / accept) is
-                # deferred to DD-2.4-G; the orchestrator commit sequence is
-                # NOT touched.
+                # Orphan-Summary observer (task 2.4.6, Q4 / DD-2.4-G). The
+                # summary and its segments are committed together
+                # (api/tasks.py), so a failure rolls both back and an active
+                # summary found here is normally the PREVIOUS one, whole, with
+                # its segments: nothing to report. An active summary with no
+                # active segment is what that single commit rules out (or a
+                # leftover of the time before it), and only that is warned
+                # about. A material with no text of its own (code whose files are
+                # all description-only) has no segments by design and is
+                # reported too when its reprocess fails.
+                # Read-only, in this already-open failure session.
+                from course_supporter.storage.document_segment_repository import (
+                    DocumentSegmentRepository,
+                )
                 from course_supporter.storage.document_summary_repository import (
                     DocumentSummaryRepository,
                 )
 
-                orphan = await DocumentSummaryRepository(
+                summary = await DocumentSummaryRepository(
                     session
                 ).get_by_authored_document_id(material_id)
-                if orphan is not None:
+                if summary is not None and not await DocumentSegmentRepository(
+                    session
+                ).has_active(summary.id):
                     log.warning(
                         "ingestion_orphan_summary_detected",
-                        summary_id=str(orphan.id),
+                        summary_id=str(summary.id),
                         error=error_message,
                     )
 

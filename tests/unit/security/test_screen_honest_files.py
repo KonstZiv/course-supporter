@@ -66,6 +66,8 @@ HONEST_NAMES = (
     pytest.param("week-04-loops", id="hyphens"),
     pytest.param("🚀 проєкт", id="an-emoji"),
     pytest.param("👨\u200d💻 notes", id="a-composed-emoji"),
+    pytest.param("🇺🇦 розмовник", id="a-flag-of-two-letters"),
+    pytest.param("🏴\u200d☠\ufe0f пірати", id="a-black-flag-of-its-own"),
     pytest.param("завдання №4 — розв'язок", id="a-dash-and-an-apostrophe"),
     pytest.param(
         unicodedata.normalize("NFD", "мій звіт"), id="decomposed-as-macos-writes-it"
@@ -131,15 +133,29 @@ class TestAnAuthorsLesson:
         assert result.filename == filename
         assert result.flags == ()
 
+    @pytest.mark.parametrize("filename", ["lesson.md", "lesson.markdown"])
+    @pytest.mark.parametrize(
+        "content",
+        [
+            pytest.param(("\ufeff" + LESSON).encode(), id="a-leading-bom"),
+            pytest.param((LESSON + "\n👨\u200d💻 Успіхів!\n").encode(), id="an-emoji"),
+            pytest.param((LESSON * 3).encode("cp1251"), id="cp1251-of-the-course"),
+        ],
+    )
+    def test_a_lesson_as_editors_save_it_is_accepted(
+        self, filename: str, content: bytes
+    ) -> None:
+        assert _author(filename, content).filename == filename
+
     def test_the_text_of_an_md_lesson_is_what_was_sent(self) -> None:
         assert _author("lesson.md", LESSON.encode()).nfc_text == LESSON
 
     def test_a_markdown_lesson_with_an_honest_phrase_is_accepted(self) -> None:
         """Today's answer, fixed as it is: ``.markdown`` takes the phrase.
 
-        It is taken because ``.markdown`` meets no text screen at all (No. 2
-        of the review, ``test_screen_bypasses.py``). Closing that must not
-        cost the author this lesson.
+        Its encoding and its characters are checked as those of ``.md`` are;
+        its phrases are not, until the patterns stop taking this lesson for an
+        attack (No. 13 and No. 28 of the review).
         """
         result = _author("lesson.markdown", LESSON_WITH_A_PHRASE.encode())
         assert result.extension == "markdown"
@@ -211,6 +227,20 @@ class TestAFileSentOnItsOwn:
         assert _read(result) == {"main.py": CODE}
         assert result.flags == ()
 
+    @pytest.mark.parametrize(
+        ("filename", "content"),
+        [
+            ("package.json", b'{"name": "app"}\n'),
+            ("config.example.json", b'{"api_key": ""}\n'),
+            ("data (1).json", b'{"rows": []}\n'),
+            ("credentials.py", CODE),
+        ],
+    )
+    def test_a_name_that_is_no_secret_is_read(
+        self, filename: str, content: bytes
+    ) -> None:
+        assert _student(filename, content).nfc_text == content.decode()
+
 
 class TestTemplatesAreNotSecrets:
     def test_a_project_keeps_and_reads_them(self) -> None:
@@ -234,6 +264,14 @@ class TestTemplatesAreNotSecrets:
             "credentials.py",
             "credentials.md",
             "credentials.example.json",
+            "credentials.example (1).json",
+            "credentials (1).md",
+            "credentials copywriting.json",
+            "my credentials 2.json",
+            "package (1).json",
+            "copy.json",
+            "(1).json",
+            ".env.example",
             "src/test_credentials.json",
             "package.json",
             "environment.yml",

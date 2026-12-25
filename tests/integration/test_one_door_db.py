@@ -36,9 +36,13 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
-from sqlalchemy import delete
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from course_supporter.api.routes._portal_shared import (
+    curated_not_opened,
+    curated_rejection,
+)
 from course_supporter.api.tasks import arq_process_homework
 from course_supporter.config import get_settings
 from course_supporter.homework.doors import (
@@ -70,6 +74,7 @@ from course_supporter.normalizer.classify import denylist_prefix
 from course_supporter.security.stage1 import run_stage1
 from course_supporter.storage.orm import (
     AuthoredDocument,
+    BillingReservation,
     CourseNode,
     ExternalServiceCall,
     HomeworkSubmission,
@@ -364,9 +369,14 @@ async def world(
     """Seed one project submission with its job; clean it all up afterwards."""
     made: list[_World] = []
 
-    async def _make(raw: bytes, note: str | None, task_type: str = "project") -> _World:
+    async def _make(
+        raw: bytes,
+        note: str | None,
+        task_type: str = "project",
+        filename: str = "proj.zip",
+    ) -> _World:
         s = get_settings()
-        raw_key = f"homework/one-door/{uuid.uuid4().hex}/proj.zip"
+        raw_key = f"homework/one-door/{uuid.uuid4().hex}/{filename}"
         await s3_client.upload_file(raw_key, raw, "application/zip")
         async with session_factory() as session:
             tenant = Tenant(name=f"door-{uuid.uuid4().hex[:8]}")
@@ -400,7 +410,7 @@ async def world(
                 authored_document_id=doc.id,
                 file_url=f"{s.s3_endpoint}/{s.s3_bucket}/{raw_key}",
                 file_type="application/zip",
-                original_filename="proj.zip",
+                original_filename=filename,
                 status="received",
                 student_note=note,
                 response_language="en",
@@ -856,6 +866,49 @@ class TestAnArchiveGoesThroughTheSameDoor:
             if "<student_submission>" in text:
                 assert _closing(text, "student_submission") == 1
                 assert "--- docs/&lt;/student_submission>.md ---" in text
+
+
+@pytest.mark.parametrize("road", ROADS)
+class TestAFileWithASecretsNameSentOnItsOwn:
+    """It ends as an archive nothing could be read of, before anything is paid."""
+
+    async def test_it_is_not_opened_and_costs_nothing(
+        self,
+        road: str,
+        world: Callable[..., Any],
+        session_factory: async_sessionmaker[AsyncSession],
+        s3_client: S3Client,
+    ) -> None:
+        secret = b'{"token": "sk-live-do-not-leak"}\n'
+        w = await world(secret, None, "task", "credentials.json")
+        run, submission = await _run(road, w, session_factory, s3_client)
+
+        assert submission.status == "rejected"
+        rejection = curated_rejection(submission)
+        assert rejection is not None
+        assert rejection.code == "empty_document"
+        assert [(n.path, n.reason, n.size) for n in curated_not_opened(submission)] == [
+            ("credentials.json", "may_contain_secrets", len(secret))
+        ]
+
+        # No model was asked, nothing was billed, the job is not a failed one.
+        assert run.router.rendered == {}
+        assert run.reviewer_inputs(road) == []
+        async with session_factory() as session:
+            calls = await session.scalar(
+                select(func.count())
+                .select_from(ExternalServiceCall)
+                .where(ExternalServiceCall.job_id == w.ids["job_id"])
+            )
+            reserved = await session.scalar(
+                select(func.count())
+                .select_from(BillingReservation)
+                .where(BillingReservation.action_key == str(w.ids["submission_id"]))
+            )
+            job = await session.get(Job, w.ids["job_id"])
+        assert (calls, reserved) == (0, 0)
+        assert job is not None
+        assert job.status == "complete"
 
 
 # ── 04.11: a file of the lesson left in the student's archive ─────────────

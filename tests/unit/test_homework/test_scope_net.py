@@ -214,6 +214,61 @@ class TestTheSigns:
         assert all(sign == sign.lower() for sign in WHOLE_WORK_SIGNS)
 
 
+# ── The honest examples (xm6, 2026-12-25) ──
+
+# (text, whether it has a sign, wrong on main). The first five are items of the
+# lists stored on prod (2026-12-10), cut at 80 characters where they end in "…".
+_HONEST: list[tuple[str, bool, bool]] = [
+    (
+        "REFLECTION.md відповідає на питання, скільки обертів циклу зробив агент "
+        "приблизн…",
+        False,
+        True,
+    ),
+    (
+        "REFLECTION.md відповідає на питання, чи запускав агент скрипт сам, чи "
+        "довелося п…",
+        False,
+        True,
+    ),
+    ("команда `python word_stats.py sample.txt` завершується без помилок", True, False),
+    ("Відповіді FoodData Central кешуються локально.", False, False),
+    (
+        "Система пропонує збалансоване меню на день або тиждень із наявних рецептів.",
+        False,
+        False,
+    ),
+    ("Назви функцій у README збігаються з назвами у коді", True, True),
+    ("Значення в таблиці відповідають результатам запуску скрипта", True, True),
+    ("Жоден модуль не використовує глобальних змінних", True, True),
+    ("The script does not print anything to stdout", True, True),
+    ("Функція повертає щонайбільше п'ять елементів", True, True),
+    ("Uses only the standard library", True, True),
+    ("Both tests pass", True, True),
+    ("The function returns the area of the circle", False, False),
+    ("Each of the three tasks has a Goal section", True, False),
+]
+
+
+class TestTheHonestExamples:
+    @pytest.mark.parametrize(
+        ("text", "signed"),
+        [
+            pytest.param(
+                text,
+                signed,
+                marks=[pytest.mark.xfail(strict=True, reason="xm6")] if wrong else [],
+            )
+            for text, signed, wrong in _HONEST
+        ],
+    )
+    def test_the_net_reads_it_as_meant(self, text: str, signed: bool) -> None:
+        assert has_whole_work_sign(text) is signed
+        assert item_scopes([_criterion("c1", text, "place")]) == {
+            "c1": WORK if signed else PLACE
+        }
+
+
 # ── The scenario of 2026-12-04, with the marks of 2026-12-07 ──
 
 

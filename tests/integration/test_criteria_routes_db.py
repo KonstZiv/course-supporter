@@ -921,6 +921,132 @@ class TestWhoseScopeItIs:
         assert again.status_code == 200, again.text
         assert again.json()["author"][0]["scope_by_author"] is True
 
+    @pytest.mark.xfail(strict=True, reason="xm6: place is shown, work is applied")
+    @pytest.mark.parametrize("stored_text", [_EACH, "Readable names"])
+    async def test_a_place_left_on_a_sign_is_the_authors(
+        self,
+        client: tuple[AsyncClient, Callable[[TenantContext], None]],
+        world: dict[str, uuid.UUID],
+        session_factory: async_sessionmaker[AsyncSession],
+        stored_text: str,
+    ) -> None:
+        """The model's ``place`` stands on a sign — the net was widened since, or
+        the author wrote the sign into the text now — and the author leaves it."""
+        stored = [
+            {**_MODEL[0], "text": stored_text, "scope": "place"},
+            {
+                **_MODEL[1],
+                "mandatory_points": [
+                    {"id": "c2.p1", "text": stored_text, "scope": "place"},
+                    {"id": "c2.p2", "text": "a recursive call", "scope": "place"},
+                ],
+            },
+        ]
+        await _compose(session_factory, world["text_task"], stored)
+        ac, _ = client
+        points = stored[1]["mandatory_points"]
+        sent = [
+            _edited(stored[0], text=self._EACH),
+            _edited(
+                stored[1],
+                mandatory_points=[{**points[0], "text": self._EACH}, points[1]],
+            ),
+        ]
+
+        resp = await ac.put(_write(world["text_task"]), json={"criteria": sent})
+
+        assert resp.status_code == 200, resp.text
+        [first, second] = resp.json()["author"]
+        shown = {item["id"]: item["scope"] for item in second["mandatory_points"]}
+        shown["c1"] = first["scope"]
+        [row] = await _edits(session_factory, world["text_task"])
+        assert item_scopes(criteria_from_document(row.criteria)) == shown
+        assert set(shown.values()) == {"place"}
+        assert first["scope_by_author"] is True
+        flags = [point.get("scope_by_author") for point in second["mandatory_points"]]
+        assert flags == [True, None]
+
+
+class TestWhatIsReadCanBeSentBack:
+    """The reading's body is an edit: what it adds is taken and changes nothing."""
+
+    @pytest.mark.xfail(strict=True, reason="xm6: the reading's own fields give 422")
+    async def test_the_reading_sent_back_is_stored_as_it_was(
+        self,
+        client: tuple[AsyncClient, Callable[[TenantContext], None]],
+        world: dict[str, uuid.UUID],
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        by_code = {**_MODEL[2], "check_method": "code_test", "soft_descent": True}
+        marked = {**_MODEL[0], "scope": "work"}
+        await _compose(
+            session_factory,
+            world["project_task"],
+            [marked, _MODEL[1], by_code],
+            task_type="project",
+        )
+        ac, _ = client
+        # An edit with a mark of the author's, so that the reading shows the flag.
+        first = await ac.put(
+            _write(world["project_task"]),
+            json={
+                "criteria": [
+                    _edited(marked, scope="place"),
+                    _edited(_MODEL[1]),
+                    _edited(by_code),
+                ]
+            },
+        )
+        assert first.status_code == 200, first.text
+
+        read = (await ac.get(_read(world["project_task"]))).json()
+        resp = await ac.put(
+            _write(world["project_task"]),
+            json={"criteria": read["in_force"]["criteria"]},
+        )
+
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["in_force"] == read["in_force"]
+        [before, after] = await _edits(session_factory, world["project_task"])
+        assert after.criteria == before.criteria
+
+    async def test_the_codes_fields_cannot_be_forged(
+        self,
+        client: tuple[AsyncClient, Callable[[TenantContext], None]],
+        world: dict[str, uuid.UUID],
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        """Refused or ignored, a forged value is never what is stored."""
+        points = [{**p, "scope": "work"} for p in _MODEL[1]["mandatory_points"]]
+        stored = [
+            {**_MODEL[0], "scope": "work"},
+            {**_MODEL[1], "mandatory_points": points},
+        ]
+        await _compose(session_factory, world["text_task"], stored)
+        ac, _ = client
+        forged = {"scope_by_author": True, "whole_work_sign": "forged"}
+        sent = [
+            {**stored[0], **forged, "soft_descent": True},
+            {
+                **stored[1],
+                "soft_descent": True,
+                "mandatory_points": [{**point, **forged} for point in points],
+            },
+        ]
+
+        await ac.put(_write(world["text_task"]), json={"criteria": sent})
+
+        for row in await _edits(session_factory, world["text_task"]):
+            assert [
+                {k: v for k, v in criterion.items() if k != "must_by_author"}
+                for criterion in row.criteria
+            ] == stored
+        read = (await ac.get(_read(world["text_task"]))).json()
+        assert [
+            {k: v for k, v in criterion.items() if k != "must_by_author"}
+            for criterion in read["in_force"]["criteria"]
+        ] == _shown(stored, {"c2.p2": "each"})
+
 
 class TestAResetIsSoft:
     async def test_the_edit_stays_as_a_snapshot_and_the_model_is_in_force(

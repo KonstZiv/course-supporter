@@ -476,7 +476,7 @@ class TestWhatNormalizeFinds:
         """The lock of the one rule (xm6), over every kind of mark."""
         items = [
             (text, scope, by_author)
-            for text in (EACH, ONE, "README відповідає на питання 1.")
+            for text in (EACH, ONE, "Функція area повертає площу кола.")
             for scope, by_author in (
                 (None, None),
                 ("place", None),

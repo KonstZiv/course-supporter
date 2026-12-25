@@ -3,23 +3,31 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Iterator
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from arq.connections import ArqRedis
 
 import pytest
-from sqlalchemy import delete
+from sqlalchemy import create_engine, delete, func, select
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
     async_sessionmaker,
     create_async_engine,
 )
+from sqlalchemy.pool import NullPool
 
 from course_supporter.config import get_settings
-from course_supporter.storage.orm import AuthoredDocument, CourseNode, Job, Tenant
+from course_supporter.storage.orm import (
+    AuthoredDocument,
+    CourseNode,
+    HomeworkStatus,
+    HomeworkSubmission,
+    Job,
+    Tenant,
+)
 from tests._helpers.course_node_factory import make_root_course_node
 from tests._helpers.redis_isolation import open_test_arq_redis
 
@@ -36,6 +44,39 @@ async def async_engine() -> AsyncGenerator[AsyncEngine]:
     )
     yield engine
     await engine.dispose()
+
+
+# ── Guard: nothing left held for funds ────────────────────────────
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _nothing_left_held(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A module leaves no more submissions in ``awaiting_funds`` than it found.
+
+    ``billing/resume_funded.py`` reads every held submission of the database,
+    oldest first, a batch per run. What a module leaves behind on a database
+    nobody empties is queued by later runs, and a batch of such rows keeps a
+    later test's own submission out. Synchronous, so it needs no event loop.
+    """
+    if not request.config.getoption("--run-db"):
+        yield
+        return
+    engine = create_engine(get_settings().database_url, poolclass=NullPool)
+    held = (
+        select(func.count())
+        .select_from(HomeworkSubmission)
+        .where(HomeworkSubmission.status == HomeworkStatus.AWAITING_FUNDS.value)
+    )
+
+    def count() -> int:
+        with engine.connect() as conn:
+            return conn.execute(held).scalar_one()
+
+    before = count()
+    yield
+    left = count() - before
+    engine.dispose()
+    assert left <= 0, f"the module left {left} submission(s) in awaiting_funds"
 
 
 # ── Session factory ────────────────────────────────────────────────

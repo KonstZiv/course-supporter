@@ -1807,6 +1807,14 @@ class RecoveryEmailRequest(BaseModel):
         max_length=320,
         description="Student-owned recovery email to set or change.",
     )
+    current_password: str | None = Field(
+        default=None,
+        min_length=1,
+        description="The student's current password (plaintext). Needed when "
+        "``email`` differs from the stored address or none is stored; without "
+        "it — 403 ``current_password_required``. Not needed to mail the "
+        "confirm link to the stored address again.",
+    )
 
     @field_validator("email")
     @classmethod
@@ -1815,11 +1823,16 @@ class RecoveryEmailRequest(BaseModel):
 
 
 class RecoveryEmailResponse(BaseModel):
-    """Response for POST /portal/recovery-email (the new pending state)."""
+    """Response for POST /portal/recovery-email.
+
+    After a change of the address every session of the student is over, the
+    one that asked included: the portal signs in again.
+    """
 
     recovery_email: str = Field(description="The address now on file.")
     recovery_email_confirmed: bool = Field(
-        description="Always False right after set/change — a confirm mail was sent."
+        description="False right after a change — a confirm mail was sent. True "
+        "only when the address asked for is the stored one, already confirmed."
     )
 
 

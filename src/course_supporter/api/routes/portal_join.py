@@ -372,7 +372,9 @@ async def post_confirm(
     )
     return JoinConfirmResponse(
         access_token=issue_session_token(
-            student_id=student.id, tenant_id=student.tenant_id
+            student_id=student.id,
+            tenant_id=student.tenant_id,
+            session_version=done.credential.session_version,
         ),
         student_id=student.id,
         display_name=student.display_name,
@@ -573,7 +575,9 @@ async def post_login_by_email(
     )
     return PortalEmailLoginResponse(
         access_token=issue_session_token(
-            student_id=chosen.credential.student_id, tenant_id=chosen.tenant.id
+            student_id=chosen.credential.student_id,
+            tenant_id=chosen.tenant.id,
+            session_version=chosen.credential.session_version,
         ),
         student_id=chosen.credential.student_id,
         display_name=student.display_name if student is not None else None,

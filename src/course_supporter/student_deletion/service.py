@@ -37,8 +37,8 @@ What is erased, what is kept (step 1 of Б-2, ``README.md`` beside this file):
 * **Legal evidence** — consents and the billing audit log (opaque ids only)
   are not touched. The student's billing accounts are closed and anonymized
   by :func:`.billing.accounts.anonymize_student_accounts` in the same
-  transaction; unused units are not refunded here (``--dry-run`` shows what a
-  refund through the payment provider would be).
+  transaction; unused units are not refunded here (the command's dry run shows
+  what a refund through the payment provider would be).
 * **Enrollments** — deleted, as an author's unbind deletes them.
 
 Held submissions — waiting, with no job in flight — are ended by the run
@@ -725,8 +725,11 @@ def _places(
     job_ids: list[uuid.UUID],
     now: datetime,
 ) -> list[_Place]:
-    """Every row-level change, in the order it is written: the student row
-    last, since the soft-delete trigger freezes it once ``deleted_at`` is set."""
+    """Every row-level change, in the order it is written: the login before its
+    tokens, the lock order of ``StudentCredentialRepository`` (the other way
+    round a recovery link used meanwhile deadlocks with the run); the student
+    row last, since the soft-delete trigger freezes it once ``deleted_at`` is
+    set."""
     marker = f"deleted-{sid}"
     signups_of = or_(
         PortalSignup.student_id == sid, and_(*_pending_signups(tenant_id, confirmed))
@@ -736,13 +739,6 @@ def _places(
         StudentCredential.student_id == sid
     )
     return [
-        _Place(
-            "student_credential_tokens",
-            _DELETED,
-            StudentCredentialToken,
-            (StudentCredentialToken.credential_id.in_(credential_ids),),
-            None,
-        ),
         _Place(
             "student_credentials",
             "login, password_hash, is_active, recovery_email, "
@@ -756,6 +752,13 @@ def _places(
                 StudentCredential.recovery_email: None,
                 StudentCredential.recovery_email_confirmed_at: None,
             },
+        ),
+        _Place(
+            "student_credential_tokens",
+            _DELETED,
+            StudentCredentialToken,
+            (StudentCredentialToken.credential_id.in_(credential_ids),),
+            None,
         ),
         _Place("portal_signups", _DELETED, PortalSignup, (signups_of,), None),
         _Place(
@@ -1563,7 +1566,7 @@ async def finish_storage(
         student = await _load_student(session, tenant_id, student_id, lock=False)
         if student.deleted_at is None:
             raise DeletionRefusedError(
-                f"student {student_id} is not deleted; run delete first"
+                f"student {student_id} is not deleted; run delete --execute first"
             )
         submissions = await _submissions(session, student_id)
     found = await find_leftovers(s3, submissions)

@@ -9,7 +9,7 @@ keywords:
   - тест
   - вебхук
   - репліки
-last_updated: 2026-12-03
+last_updated: 2026-12-25
 ---
 
 # API
@@ -441,8 +441,24 @@ curl "https://api.pythoncourse.me/api/v1/feedback/submissions/$SUBMISSION_ID/com
 `{"status": "enrolled", "course_id"}` або **200** `{"status": "already_enrolled", "course_id"}`.
 Позначка «мені 18» і згода записуються, якщо їх ще немає. Потрібна підтверджена пошта — інакше
 **409** [`email_confirmation_required`](#email_confirmation_required) (додати її —
-`POST /api/v1/portal/recovery-email`). Посилання іншого автора — **404**
+[`POST /api/v1/portal/recovery-email`](#recovery-email)). Посилання іншого автора — **404**
 [`course_not_found`](#course_not_found): сеанс належить порталу одного автора.
+
+### Адреса відновлення студента {#recovery-email}
+
+**`POST /api/v1/portal/recovery-email`** із сеансом порталу і `{"email", "current_password"}` —
+**200** `{"recovery_email", "recovery_email_confirmed"}`, а на адресу йде посилання для підтвердження.
+
+- Адреса, відмінна від збереженої (і перша теж), потребує `current_password`. Без нього — **403** з
+  `detail.code` `current_password_required`; хибний — **403** `current_password_wrong`. Забагато спроб
+  — **429** з `Retry-After`: вони рахуються разом зі спробами `POST /api/v1/portal/login`.
+- Після зміни адреси всі сеанси студента завершуються, і цей теж: треба увійти знову. На попередню
+  підтверджену адресу надходить лист про зміну.
+- Збережена адреса вдруге — лише нове посилання для підтвердження: пароль не потрібен, сеанс триває.
+
+Сеанс порталу завершується також, коли змінено пароль студента (за посиланням з листа чи автором) і
+коли автор вимкнув вхід; наступний запит отримає **401**. Посилання для скидання пароля чи
+підтвердження адреси, надіслані до зміни пароля чи адреси, перестають діяти.
 
 ### Вхід за поштою {#login-by-email}
 

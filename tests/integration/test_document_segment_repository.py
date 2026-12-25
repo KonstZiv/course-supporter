@@ -1104,6 +1104,21 @@ _FILE_ROLES: dict[str, tuple[Any, bool]] = {
     "empty": ({}, False),
     "proposal_null": ({"proposal": None}, False),
     "proposal_empty": ({"proposal": {}}, False),
+    # A block that is no object is no block, in both forms.
+    "markup_list": ([], False),
+    "markup_text": ("x", False),
+    "proposal_list": ({"proposal": []}, False),
+    "proposal_zero": ({"proposal": 0}, False),
+    "proposal_false": ({"proposal": False}, False),
+    "proposal_text_empty": ({"proposal": ""}, False),
+    "proposal_list_filled": ({"proposal": ["x"]}, False),
+    "proposal_text": ({"proposal": "x"}, False),
+    "decision_list": ({"proposal": {"tree_digest": "d1"}, "decision": []}, True),
+    "decision_text": ({"proposal": {"tree_digest": "d1"}, "decision": "d1"}, True),
+    "decision_list_no_digests": (
+        {"proposal": {"files": {"a": {}}}, "decision": ["x"]},
+        True,
+    ),
     "decision_alone": ({"decision": {"tree_digest": "d1"}}, False),
     "proposal_alone": ({"proposal": {"tree_digest": "d1"}}, True),
     "decision_null": ({"proposal": {"tree_digest": "d1"}, "decision": None}, True),
@@ -1202,8 +1217,8 @@ class TestSearchCandidateFilters:
         """Search and portal read the visibility rule from one source.
 
         The portal routes hold the very functions of ``material_visibility``
-        -- the whole rule, and the role rule for the one reader of a student's
-        own history -- and changing a part there changes what the search
+        -- the whole rule, and its two steps for the gates that answer them
+        differently -- and changing a part there changes what the search
         selects.
         """
         from course_supporter import material_visibility
@@ -1221,7 +1236,8 @@ class TestSearchCandidateFilters:
                 portal_materials,
                 portal_submissions,
             ),
-            material_visibility.role_visible_to_student: (portal_submissions,),
+            material_visibility.document_shown_once_ready: (portal_submissions,),
+            material_visibility.state_visible_to_student: (portal_submissions,),
         }
         for rule, portal_routes in held_by.items():
             for portal_route in portal_routes:

@@ -11,18 +11,24 @@ The rule has two forms, and no reader combines the parts by itself:
 
 * :func:`document_visible_to_student` — asked of a loaded document by the
   course tree (``portal_courses``), the material route (``portal_materials``)
-  and the gates that open a task for a new answer (``portal_submissions``:
-  the file submission, the test and estimate routes' shared gate, the project
-  base download);
+  and the list of attempts of a student who has none (``portal_submissions``);
 * :func:`document_visible_in_sql` — the same rule as a query condition, for
   the candidates of the concept search (``storage``).
 
 They are locked together by ``test_visibility_in_sql_is_the_python_rule``.
 
-One exception, on purpose: the list of a student's OWN attempts on a task
-(``list_portal_submissions``) asks the role only. It is history, not material:
-it hands out nothing of the document, and it must not disappear while the
-author reprocesses the task or has yet to confirm its file split.
+The gates that open a task for a new answer (``portal_submissions``: the file
+submission, the test and estimate routes, the project base download) ask the
+same parts in two steps, because they answer them differently: a task hidden
+by its role or waiting for its author is a missing one, 404
+(:func:`document_shown_once_ready`); a task the student sees but whose state is
+not shown yet is answered 409, "not ready" (:func:`state_visible_to_student`).
+
+One exception, on purpose: a student's OWN attempts on a task are returned
+(``list_portal_submissions``) without asking about the task at all. It is
+history, not material: it hands out nothing of the document, and it must not
+disappear while the author reprocesses the task or has yet to confirm its file
+split.
 
 The module sits below both the routes and the storage layer and imports
 neither at run time: a document tells its own ``state`` and
@@ -48,10 +54,20 @@ def document_visible_to_student(document: AuthoredDocument) -> bool:
     Its role and its processing only: whether the document is deleted, which
     course it is in and who is enrolled there are the caller's own gates.
     """
+    return document_shown_once_ready(document) and state_visible_to_student(
+        document.state
+    )
+
+
+def document_shown_once_ready(document: AuthoredDocument) -> bool:
+    """The rule without the state: is READY all that is left to wait for?
+
+    ``False`` — the document is hidden from students whatever its state: by its
+    role, or until its author confirms the file split. For a gate that says
+    "not ready yet" of a task the student knows, and nothing of a hidden one.
+    """
     return (
-        role_visible_to_student(document.material_role)
-        and state_visible_to_student(document.state)
-        and not document.awaiting_author
+        role_visible_to_student(document.material_role) and not document.awaiting_author
     )
 
 

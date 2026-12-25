@@ -24,9 +24,14 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    and_,
     case,
+    cast,
     func,
     inspect,
+    literal,
+    not_,
+    or_,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -633,6 +638,48 @@ class AuthoredDocument(SoftDeleteMixin, Base):
             else_=MaterialState.READY.value,
         )
 
+    @hybrid_property
+    def awaiting_author(self) -> bool:
+        """Whether a file-role proposal waits for the author's decision (№21).
+
+        The signal alone, apart from :attr:`state`: such a document reads
+        ``ready`` there. A hybrid like it (xg5): on a loaded document
+        ``is_awaiting_author`` answers, on the class
+        :meth:`_awaiting_author_expression` does in SQL.
+        """
+        return is_awaiting_author(self.file_roles)
+
+    @awaiting_author.inplace.expression
+    @classmethod
+    def _awaiting_author_expression(cls) -> ColumnElement[bool]:
+        """``is_awaiting_author`` in SQL, branch for branch; never NULL.
+
+        A block is present when it is a non-empty JSON object; a missing key, a
+        JSON null and a value of any other kind are "absent". Digests compare as
+        JSON values, like Python's ``!=``; a missing one and a JSON null are both
+        ``None`` there, so both are NULL here. The two forms are locked together
+        by ``test_visibility_in_sql_is_the_python_rule``.
+        """
+        proposal = cls.file_roles["proposal"]
+        decision = cls.file_roles["decision"]
+
+        def present(block: ColumnElement[Any]) -> ColumnElement[bool]:
+            return and_(
+                func.coalesce(func.jsonb_typeof(block), "null") == "object",
+                func.coalesce(cast(block, Text), "{}") != "{}",
+            )
+
+        def digest(block: ColumnElement[Any]) -> ColumnElement[Any]:
+            return func.nullif(block["tree_digest"], literal(JSONB.NULL, JSONB))
+
+        return and_(
+            present(proposal),
+            or_(
+                not_(present(decision)),
+                digest(decision).is_distinct_from(digest(proposal)),
+            ),
+        )
+
     @property
     def processing_phase(self) -> str:
         """L3 external phase — the queued/processing split ``state`` collapses.
@@ -642,8 +689,8 @@ class AuthoredDocument(SoftDeleteMixin, Base):
         the in-flight ``pending`` case splits into ``queued`` (worker has not
         taken the job) vs ``processing`` (worker took it), read from the
         in-flight ``Job.status`` via :attr:`pending_job`. №21 adds
-        ``awaiting_author`` (derived from :attr:`file_roles` via
-        ``is_awaiting_author``) between the in-flight split and ``ready`` — an
+        ``awaiting_author`` (:attr:`awaiting_author`, derived from
+        :attr:`file_roles`) between the in-flight split and ``ready`` — an
         uncovered prep proposal outranks a stale ``ready``.
 
         ``pending_job`` MUST be eager-loaded on every path that serialises this
@@ -662,7 +709,7 @@ class AuthoredDocument(SoftDeleteMixin, Base):
         return derive_processing_phase(
             self.error_message,
             job.status if job is not None else None,
-            awaiting_author=is_awaiting_author(self.file_roles),
+            awaiting_author=self.awaiting_author,
         )
 
     # ── Timestamps ──

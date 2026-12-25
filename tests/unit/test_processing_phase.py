@@ -143,6 +143,12 @@ class TestIsAwaitingAuthor:
     def test_proposal_without_decision_awaits(self) -> None:
         assert is_awaiting_author({"proposal": _PROPOSAL}) is True
 
+    @pytest.mark.parametrize("value", [[], 0, False, "", ["x"], "x", 1])
+    def test_a_block_that_is_no_object_is_absent(self, value: object) -> None:
+        # The SQL form asks jsonb_typeof(...) = 'object'; the Python one too.
+        assert is_awaiting_author({"proposal": value}) is False
+        assert is_awaiting_author({"proposal": _PROPOSAL, "decision": value}) is True
+
     def test_decision_covers_proposal_does_not_await(self) -> None:
         assert (
             is_awaiting_author(

@@ -1,23 +1,90 @@
-"""Which materials a student may see — one rule for every reader (task 10).
+"""Which materials a student may see — one rule for every reader (task 10, xg5).
 
-Moved here from the portal routes (``api/routes/_portal_shared`` and the
-course tree in ``portal_courses``), below both layers, so the storage layer
-takes the SAME rules without importing a route module. Two rules, one per
-axis of a document:
+A student sees a document ⇔ all three hold:
 
-* its ROLE — :func:`role_visible_to_student`;
-* its processing STATE — :func:`state_visible_to_student` (the course tree
-  shows a document only once it is ready).
+* its ROLE is shown — :func:`role_visible_to_student`;
+* its processing STATE is shown (``ready``) — :func:`state_visible_to_student`;
+* it does not wait for its author — a code archive whose file split the author
+  has not confirmed yet stays hidden, although its state reads ``ready``.
 
-The portal checks each loaded document with these predicates; the concept
-search filters in SQL by :func:`student_visible_roles` and
-:func:`student_visible_states`, which ask the same predicates — never a second
-copy of a condition. The portal's behaviour is unchanged by the move.
+The rule has two forms, and no reader combines the parts by itself:
+
+* :func:`document_visible_to_student` — asked of a loaded document by the
+  course tree (``portal_courses``) and the material route
+  (``portal_materials``);
+* :func:`document_visible_in_sql` — the same rule as a query condition, for
+  the candidates of the concept search (``storage``).
+
+They are locked together by ``test_visibility_in_sql_is_the_python_rule``.
+
+The gates that open a task for a new answer (``portal_submissions``: the file
+submission, the test and estimate routes, the project base download) ask the
+same parts in two steps, because they answer them differently: a task hidden
+by its role or waiting for its author is a missing one, 404
+(:func:`document_shown_once_ready`); a task the student sees but whose state is
+not shown yet is answered 409, "not ready" (:func:`state_visible_to_student`).
+The list of attempts of a student who has none asks the first step only: a task
+not ready has no attempts so far, a hidden one is missing.
+
+One exception, on purpose: a student's OWN attempts on a task are returned
+(``list_portal_submissions``) without asking about the task at all. It is
+history, not material: it hands out nothing of the document, and it must not
+disappear while the author reprocesses the task or has yet to confirm its file
+split.
+
+The module sits below both the routes and the storage layer and imports
+neither at run time: a document tells its own ``state`` and
+``awaiting_author`` (hybrids of ``orm.AuthoredDocument``), and the rule only
+combines them.
 """
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
+from sqlalchemy import ColumnElement, and_, not_
+
 from course_supporter.models.source import MaterialRole, MaterialState
+
+if TYPE_CHECKING:
+    from course_supporter.storage.orm import AuthoredDocument
+
+
+def document_visible_to_student(document: AuthoredDocument) -> bool:
+    """Whether a student may see this document — the whole rule.
+
+    Its role and its processing only: whether the document is deleted, which
+    course it is in and who is enrolled there are the caller's own gates.
+    """
+    return document_shown_once_ready(document) and state_visible_to_student(
+        document.state
+    )
+
+
+def document_shown_once_ready(document: AuthoredDocument) -> bool:
+    """The rule without the state: is READY all that is left to wait for?
+
+    ``False`` — the document is hidden from students whatever its state: by its
+    role, or until its author confirms the file split. For a gate that says
+    "not ready yet" of a task the student knows, and nothing of a hidden one.
+    """
+    return (
+        role_visible_to_student(document.material_role) and not document.awaiting_author
+    )
+
+
+def document_visible_in_sql(document: type[AuthoredDocument]) -> ColumnElement[bool]:
+    """:func:`document_visible_to_student` as a condition on the mapped class.
+
+    Built of the same parts: the role and state rules asked per member of
+    their vocabularies, and the SQL side of ``awaiting_author``. The class is
+    passed in, so this module needs no import of the storage layer.
+    """
+    return and_(
+        document.material_role.in_(student_visible_roles()),
+        document.state.in_(student_visible_states()),
+        not_(document.awaiting_author),
+    )
 
 
 def role_visible_to_student(material_role: str) -> bool:
@@ -57,11 +124,11 @@ def student_visible_roles() -> list[str]:
 
 
 def state_visible_to_student(material_state: str) -> bool:
-    """Whether the course tree shows a document in this processing STATE.
+    """Whether a document in this processing STATE is shown to a student.
 
     Allowlist, like the role rule: shown ⇔ the state is exactly ``ready``. A
-    document being (re)processed (``pending``) or failed (``error``) is left
-    out of the student's tree until it is ready again. The state itself is
+    document being (re)processed (``pending``) or failed (``error``) is hidden
+    from the student until it is ready again. The state itself is
     derived by ``orm.AuthoredDocument.state`` — on a loaded document, or in
     SQL on the class.
     """

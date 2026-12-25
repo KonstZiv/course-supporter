@@ -12,6 +12,7 @@ import io
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -25,7 +26,7 @@ from course_supporter.api.deps import (
     get_session,
 )
 from course_supporter.auth.context import StudentContext
-from course_supporter.models.source import AssignmentType, MaterialRole
+from course_supporter.models.source import AssignmentType, MaterialRole, MaterialState
 from course_supporter.storage.authored_document_repository import (
     AuthoredDocumentRepository,
 )
@@ -35,6 +36,7 @@ from course_supporter.storage.document_summary_repository import (
 )
 from course_supporter.storage.feedback_repository import FeedbackRepository
 from course_supporter.storage.homework_repository import HomeworkRepository
+from course_supporter.storage.orm import AuthoredDocument
 from course_supporter.storage.project_base_repository import ProjectBaseRepository
 from course_supporter.storage.student_enrollment_repository import (
     StudentEnrollmentRepository,
@@ -68,7 +70,47 @@ def _mock_task_doc(
     doc.task_type = task_type
     doc.deleted_at = deleted_at
     doc.material_role = material_role
+    # What the visibility rule reads beside the role: a processed document
+    # with nothing waiting for its author. Real ones: ``_task_document``.
+    doc.state = MaterialState.READY
+    doc.awaiting_author = False
     return doc
+
+
+def _task_document(**fields: Any) -> AuthoredDocument:
+    """A REAL code task (not a mock): its state and phase are derived on it."""
+    values: dict[str, Any] = {
+        "id": uuid.uuid4(),
+        "course_node_id": uuid.uuid4(),
+        "course_root_id": uuid.uuid4(),
+        "source_type": "code",
+        "source_url": "http://localhost:9000/course-materials/key/task.zip",
+        "filename": "task.zip",
+        "task_type": "task",
+        "material_role": MaterialRole.EDUCATIONAL.value,
+    }
+    return AuthoredDocument(**values | fields)
+
+
+# What the course tree does not show, by the document's processing alone. The
+# gates of a new answer tell the two apart: a file split the author has not
+# confirmed is hidden (404), a task not ready is answered as such (409).
+_AWAITING_AUTHOR: dict[str, Any] = {
+    "file_roles": {"proposal": {"files": {}, "tree_digest": "d1"}}
+}
+_NOT_READY: dict[str, dict[str, Any]] = {
+    "pending": {"job_id": uuid.uuid4()},
+    "error": {"error_message": "boom"},
+}
+# Waiting for the author outranks the state: a prep re-run of such a document.
+_HIDDEN = {
+    "awaiting_author": _AWAITING_AUTHOR,
+    "awaiting_author_and_pending": _AWAITING_AUTHOR | _NOT_READY["pending"],
+}
+
+_NOT_READY_DETAIL = (
+    "Task is not ready for submissions yet (its summary has not been generated)."
+)
 
 
 def _mock_root_node(tenant_id: uuid.UUID) -> MagicMock:
@@ -432,6 +474,98 @@ class TestPortalSubmitGates:
         assert resp.status_code == 404
         assert resp.json()["detail"] == "Task not found."
 
+    @pytest.mark.parametrize("hidden", sorted(_HIDDEN))
+    async def test_a_hidden_task_is_refused_as_a_methodological_one(
+        self, client: AsyncClient, hidden: str
+    ) -> None:
+        """A task whose file split waits for its author takes no new submission.
+
+        Its summary is ready and every other gate passes, so only the
+        visibility rule can refuse; the refusal is the one a task of a role
+        hidden from students gets.
+        """
+        answers = []
+        for fields in (
+            _HIDDEN[hidden],
+            {"material_role": MaterialRole.METHODOLOGICAL.value},
+        ):
+            with (
+                patch.object(
+                    AuthoredDocumentRepository,
+                    "get_by_id",
+                    return_value=_task_document(**fields),
+                ),
+                patch.object(
+                    CourseNodeRepository,
+                    "get_by_id",
+                    return_value=_mock_root_node(STUB_TENANT_ID),
+                ),
+                patch.object(
+                    StudentEnrollmentRepository, "is_enrolled", return_value=True
+                ),
+                patch.object(
+                    DocumentSummaryRepository,
+                    "get_by_authored_document_id",
+                    return_value=_mock_summary("ready"),
+                ),
+                patch.object(HomeworkRepository, "find_duplicate", return_value=None),
+                patch.object(
+                    HomeworkRepository, "create", return_value=_mock_submission()
+                ) as created,
+                patch.object(HomeworkRepository, "set_job_id", return_value=None),
+                patch(
+                    CREATE_JOB_FUNC, new_callable=AsyncMock, return_value=_mock_job()
+                ),
+                patch(DISPATCH_FUNC, new_callable=AsyncMock, return_value=None),
+            ):
+                resp = await client.post(_url(uuid.uuid4()), files=_files())
+            answers.append((resp.status_code, resp.json(), created.await_count))
+        assert answers[0] == answers[1] == (404, {"detail": "Task not found."}, 0)
+
+    @pytest.mark.parametrize("not_ready", sorted(_NOT_READY))
+    @pytest.mark.parametrize(
+        ("enrolled", "expected"),
+        [(True, (409, _NOT_READY_DETAIL)), (False, (404, "Task not found."))],
+    )
+    async def test_a_task_being_processed_or_failed_409(
+        self,
+        client: AsyncClient,
+        not_ready: str,
+        enrolled: bool,
+        expected: tuple[int, str],
+    ) -> None:
+        """Its state says "not ready yet", in the words of the summary gate.
+
+        The summary of the previous processing is ready, so only the state can
+        refuse; one who is not enrolled learns nothing and gets the 404.
+        """
+        with (
+            patch.object(
+                AuthoredDocumentRepository,
+                "get_by_id",
+                return_value=_task_document(**_NOT_READY[not_ready]),
+            ),
+            patch.object(
+                CourseNodeRepository,
+                "get_by_id",
+                return_value=_mock_root_node(STUB_TENANT_ID),
+            ),
+            patch.object(
+                StudentEnrollmentRepository, "is_enrolled", return_value=enrolled
+            ),
+            patch.object(
+                DocumentSummaryRepository,
+                "get_by_authored_document_id",
+                return_value=_mock_summary("ready"),
+            ),
+            patch.object(
+                HomeworkRepository, "create", return_value=_mock_submission()
+            ) as created,
+        ):
+            resp = await client.post(_url(uuid.uuid4()), files=_files())
+        assert (resp.status_code, resp.json()["detail"]) == expected
+        created.assert_not_awaited()
+
     async def test_not_ready_409(self, client: AsyncClient) -> None:
         """An enrolled, valid task that is not ready → 409 (exists, not ready)."""
         root = uuid.uuid4()
@@ -562,6 +696,62 @@ class TestPortalReadList:
             resp = await client.get(_url(uuid.uuid4()))
         assert resp.status_code == 404
         assert resp.json()["detail"] == "Task not found."
+
+    @pytest.mark.parametrize(
+        ("fields", "without_own"),
+        [
+            pytest.param(_NOT_READY["pending"], (200, []), id="pending"),
+            pytest.param(_NOT_READY["error"], (200, []), id="error"),
+            pytest.param(
+                _AWAITING_AUTHOR,
+                (404, {"detail": "Task not found."}),
+                id="awaiting_author",
+            ),
+            pytest.param(
+                {"material_role": MaterialRole.METHODOLOGICAL.value},
+                (404, {"detail": "Task not found."}),
+                id="methodological",
+            ),
+        ],
+    )
+    async def test_the_list_while_the_task_is_not_shown(
+        self,
+        client: AsyncClient,
+        fields: dict[str, Any],
+        without_own: tuple[int, object],
+    ) -> None:
+        """Own attempts are returned whatever the author does with the task.
+
+        Without own attempts only a hidden task is a missing one; a task not
+        ready yet has no attempts so far, an empty list.
+        """
+        own = _mock_reviewed_submission()
+        answers = []
+        for attempts in ([own], []):
+            with (
+                patch.object(
+                    HomeworkRepository,
+                    "list_for_student_and_task",
+                    return_value=attempts,
+                ),
+                patch(
+                    "course_supporter.billing.held.waiting_for_author",
+                    new=AsyncMock(return_value=set()),
+                ),
+                patch.object(
+                    AuthoredDocumentRepository,
+                    "get_by_id",
+                    return_value=_task_document(**fields),
+                ),
+                patch.object(
+                    StudentEnrollmentRepository, "is_enrolled", return_value=True
+                ),
+            ):
+                resp = await client.get(_url(uuid.uuid4()))
+            answers.append((resp.status_code, resp.json()))
+        (with_own, items), without = answers
+        assert (with_own, [item["id"] for item in items]) == (200, [str(own.id)])
+        assert without == without_own
 
     async def test_unknown_task_no_attempts_404(self, client: AsyncClient) -> None:
         """No attempts + unknown task → generic 404."""
@@ -843,6 +1033,85 @@ class TestPortalSubmissionDelta:
         }
 
 
+class TestTheTestAndEstimateRoutesGate:
+    """The gate of the estimate route (``_answerable_task``) and of the test's."""
+
+    @pytest.mark.parametrize("not_shown", sorted(_HIDDEN | _NOT_READY))
+    async def test_estimate(self, client: AsyncClient, not_shown: str) -> None:
+        """Hidden is missing; not ready is said as the submission says it."""
+        with (
+            patch.object(
+                AuthoredDocumentRepository,
+                "get_by_id",
+                return_value=_task_document(**(_HIDDEN | _NOT_READY)[not_shown]),
+            ),
+            patch.object(
+                CourseNodeRepository,
+                "get_by_id",
+                return_value=_mock_root_node(STUB_TENANT_ID),
+            ),
+            patch.object(StudentEnrollmentRepository, "is_enrolled", return_value=True),
+        ):
+            resp = await client.post(f"/api/v1/portal/tasks/{uuid.uuid4()}/estimate")
+        assert (resp.status_code, resp.json()["detail"]) == (
+            (409, _NOT_READY_DETAIL)
+            if not_shown in _NOT_READY
+            else (404, "Task not found.")
+        )
+
+    @pytest.mark.parametrize("not_ready", sorted(_NOT_READY))
+    async def test_a_test_written_as_a_file_stays_missing(
+        self, client: AsyncClient, not_ready: str
+    ) -> None:
+        """The test routes never say a task that is no published test exists.
+
+        Task 07b, decision 11: the same 404 while it is being processed too.
+        """
+        document = _task_document(
+            task_type="test", source_type="text", **_NOT_READY[not_ready]
+        )
+        with (
+            patch.object(
+                AuthoredDocumentRepository, "get_by_id", return_value=document
+            ),
+            patch.object(
+                CourseNodeRepository,
+                "get_by_id",
+                return_value=_mock_root_node(STUB_TENANT_ID),
+            ),
+            patch.object(StudentEnrollmentRepository, "is_enrolled", return_value=True),
+        ):
+            resp = await client.get(f"/api/v1/portal/tasks/{uuid.uuid4()}/test")
+        assert (resp.status_code, resp.json()["detail"]) == (404, "Task not found.")
+
+    @pytest.mark.parametrize("hidden", sorted(_HIDDEN))
+    async def test_a_hidden_task_is_missing_for_the_test_routes(
+        self, client: AsyncClient, hidden: str
+    ) -> None:
+        with (
+            patch.object(
+                AuthoredDocumentRepository,
+                "get_by_id",
+                return_value=_task_document(task_type="test", **_HIDDEN[hidden]),
+            ),
+            patch.object(
+                CourseNodeRepository,
+                "get_by_id",
+                return_value=_mock_root_node(STUB_TENANT_ID),
+            ),
+            patch.object(StudentEnrollmentRepository, "is_enrolled", return_value=True),
+            # The next gate, which a task let through would reach.
+            patch(
+                "course_supporter.api.routes.portal_submissions.require_published",
+                new=AsyncMock(),
+            ) as next_gate,
+        ):
+            resp = await client.get(f"/api/v1/portal/tasks/{uuid.uuid4()}/test")
+        assert resp.status_code == 404
+        assert resp.json()["detail"] == "Task not found."
+        next_gate.assert_not_awaited()
+
+
 def _base_url(authored_document_id: uuid.UUID) -> str:
     return f"/api/v1/portal/tasks/{authored_document_id}/base"
 
@@ -941,6 +1210,36 @@ class TestPortalTaskBaseDownload:
             resp = await client.get(_base_url(uuid.uuid4()))
         assert resp.status_code == 404
         assert resp.json()["detail"] == "Task not found."
+
+    @pytest.mark.parametrize("not_shown", sorted(_HIDDEN | _NOT_READY))
+    async def test_a_task_not_shown_hands_out_no_base(
+        self, client: AsyncClient, mock_s3: AsyncMock, not_shown: str
+    ) -> None:
+        """Hidden: the generic 404; not ready: 409, though a base is READY."""
+        document = _task_document(
+            task_type="project", **(_HIDDEN | _NOT_READY)[not_shown]
+        )
+        with (
+            patch.object(
+                AuthoredDocumentRepository, "get_by_id", return_value=document
+            ),
+            patch.object(
+                CourseNodeRepository,
+                "get_by_id",
+                return_value=_mock_root_node(STUB_TENANT_ID),
+            ),
+            patch.object(StudentEnrollmentRepository, "is_enrolled", return_value=True),
+            patch.object(
+                ProjectBaseRepository, "get_latest_ready", return_value=_mock_base()
+            ),
+        ):
+            resp = await client.get(_base_url(uuid.uuid4()))
+        assert (resp.status_code, resp.json()["detail"]) == (
+            (409, _NOT_READY_DETAIL)
+            if not_shown in _NOT_READY
+            else (404, "Task not found.")
+        )
+        mock_s3.generate_presigned_get_url.assert_not_called()
 
     async def test_methodological_project_task_generic_404(
         self, client: AsyncClient

@@ -92,6 +92,12 @@ def derive_processing_phase(
     return "ready"
 
 
+def _block(file_roles: object, key: str) -> Mapping[str, Any] | None:
+    """The ``key`` block of ``file_roles``; ``None`` unless a non-empty object."""
+    block = file_roles.get(key) if isinstance(file_roles, Mapping) else None
+    return block if isinstance(block, Mapping) and block else None
+
+
 def is_awaiting_author(file_roles: Mapping[str, Any] | None) -> bool:
     """Whether a document waits on the author's file-role decision (№21).
 
@@ -106,13 +112,14 @@ def is_awaiting_author(file_roles: Mapping[str, Any] | None) -> bool:
     :func:`derive_processing_phase` precedence's job (an in-flight ``queued`` /
     ``processing`` outranks ``awaiting_author``). This signal is purely "a
     proposal is present and not covered by a matching decision".
+
+    A block is present when it is a non-empty JSON object; a value of any other
+    kind is no block. ``AuthoredDocument.awaiting_author`` says the same in SQL.
     """
-    if not file_roles:
+    proposal = _block(file_roles, "proposal")
+    if proposal is None:
         return False
-    proposal = file_roles.get("proposal")
-    if not proposal:
-        return False
-    decision = file_roles.get("decision")
-    if not decision:
+    decision = _block(file_roles, "decision")
+    if decision is None:
         return True
     return bool(decision.get("tree_digest") != proposal.get("tree_digest"))

@@ -41,10 +41,7 @@ from sqlalchemy.orm import InstrumentedAttribute
 
 from course_supporter.ingestion.base import ProcessingError
 from course_supporter.learning_order import MaterialPlace, TreeNode, in_learning_order
-from course_supporter.material_visibility import (
-    student_visible_roles,
-    student_visible_states,
-)
+from course_supporter.material_visibility import document_visible_in_sql
 from course_supporter.models.source import SourceType
 from course_supporter.storage.content_hash import ContentHashService
 from course_supporter.storage.orm import (
@@ -191,12 +188,10 @@ def _candidate_filters(course_root_id: uuid.UUID) -> tuple[ColumnElement[bool], 
 
     - the segment is live and not a service file (``is_auxiliary``);
     - the summary is the document's active one, in ``ready``;
-    - the document is live, and the portal's own rules show it: its role
-      (:func:`~course_supporter.material_visibility.student_visible_roles`)
-      and its processing state
-      (:func:`~course_supporter.material_visibility.student_visible_states`
-      over the SQL form of ``AuthoredDocument.state``) -- not copies of
-      their conditions;
+    - the document is live, and the portal's own rule shows it
+      (:func:`~course_supporter.material_visibility.document_visible_in_sql`:
+      its role, its processing state, no file split waiting for the author)
+      -- not a copy of its conditions;
     - the document is not a task (any ``task_type``) and not a test the
       author wrote in the system (``test_object``).
 
@@ -213,8 +208,7 @@ def _candidate_filters(course_root_id: uuid.UUID) -> tuple[ColumnElement[bool], 
         DocumentSummary.deleted_at.is_(None),
         DocumentSummary.status == "ready",
         AuthoredDocument.deleted_at.is_(None),
-        AuthoredDocument.material_role.in_(student_visible_roles()),
-        AuthoredDocument.state.in_(student_visible_states()),
+        document_visible_in_sql(AuthoredDocument),
         AuthoredDocument.task_type.is_(None),
         AuthoredDocument.source_type != SourceType.TEST_OBJECT.value,
     )

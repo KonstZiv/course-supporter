@@ -53,10 +53,7 @@ from course_supporter.api.schemas import (
 )
 from course_supporter.auth.context import StudentContext
 from course_supporter.homework.test_doors import new_path_serves_tests
-from course_supporter.material_visibility import (
-    role_visible_to_student,
-    state_visible_to_student,
-)
+from course_supporter.material_visibility import document_visible_to_student
 from course_supporter.models.source import AssignmentType, SourceType
 from course_supporter.storage.course_node_repository import CourseNodeRepository
 from course_supporter.storage.homework_repository import HomeworkRepository
@@ -311,10 +308,10 @@ def _project_node(
     null field on every row and invite a reader to treat a child's null as
     "this section has no language" rather than "ask the root".
 
-    Soft-deleted, non-READY, and methodological documents are dropped
-    (publish-gate A + READY-only: a non-READY material has no presentable media
-    yet; role allowlist: a methodological document is never shown to a student —
-    :func:`role_visible_to_student`), and so is a test not in ``published``
+    Soft-deleted documents and those the visibility rule hides are dropped
+    (:func:`document_visible_to_student`: a methodological document, one not
+    READY, a code archive whose file split its author has not confirmed), and
+    so is a test not in ``published``
     (:func:`_shown_to_student`). A node left with no visible documents is
     kept as an empty node, not pruned (P4: existence is not content, and pruning
     would also hide legitimately-empty sections under construction). Children
@@ -328,8 +325,7 @@ def _project_node(
                 d
                 for d in node.documents
                 if d.deleted_at is None
-                and state_visible_to_student(d.state)
-                and role_visible_to_student(d.material_role)
+                and document_visible_to_student(d)
                 and _shown_to_student(d, published)
             ),
             key=lambda d: (d.order, d.created_at),
@@ -369,12 +365,12 @@ async def get_portal_course_materials(
     Enrollment-gated (publish-gate A); any access failure — unknown root, a
     non-root id, a foreign tenant, soft-deleted, or not enrolled — collapses to
     one generic 404 (rule #12). The tree is curated: soft-deleted nodes /
-    documents, non-READY documents, methodological documents (role allowlist)
-    and every test but a published one written in the system (task 07b) are
-    filtered out, each document carries only its task-vs-material ``kind`` +
-    (for tasks) a submission overlay, and the internal trace never leaks. The
-    overlay is one query per course (no N+1), grouped by the task anchor in
-    Python.
+    documents, documents the visibility rule hides
+    (:func:`document_visible_to_student`) and every test but a published one
+    written in the system (task 07b) are filtered out, each document carries only
+    its task-vs-material ``kind`` + (for tasks) a submission overlay, and the
+    internal trace never leaks. The overlay is one query per course (no N+1),
+    grouped by the task anchor in Python.
     """
     node_repo = CourseNodeRepository(session)
     root = await node_repo.get_by_id(root_id)

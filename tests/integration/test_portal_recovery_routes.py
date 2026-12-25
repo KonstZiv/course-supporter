@@ -223,7 +223,7 @@ class TestFullFlow:
         # set recovery email → 200, pending
         setr = await client.post(
             "/api/v1/portal/recovery-email",
-            json={"email": _EMAIL},
+            json={"email": _EMAIL, "current_password": _PASSWORD},
             headers=_auth(token),
         )
         assert setr.status_code == 200, setr.text
@@ -236,7 +236,8 @@ class TestFullFlow:
         assert confirm_mails[0]["to"] == _EMAIL
         confirm_token = _token_from_url(confirm_mails[0]["context"]["confirm_url"])
 
-        # /me shows the pending address
+        # /me shows the pending address (the change ended the session)
+        token = await _token(client, tenant_id, "alice")
         me = await client.get("/api/v1/portal/me", headers=_auth(token))
         assert me.json()["recovery_email"] == _EMAIL
         assert me.json()["recovery_email_confirmed"] is False
@@ -292,7 +293,7 @@ class TestAntiEnumeration:
         # set but do NOT confirm
         await client.post(
             "/api/v1/portal/recovery-email",
-            json={"email": "pend@example.com"},
+            json={"email": "pend@example.com", "current_password": _PASSWORD},
             headers=_auth(token),
         )
         fake_arq.clear()  # drop the confirm mail
@@ -315,7 +316,7 @@ class TestChangeEmail:
         # set A + confirm
         await client.post(
             "/api/v1/portal/recovery-email",
-            json={"email": "a@example.com"},
+            json={"email": "a@example.com", "current_password": _PASSWORD},
             headers=_auth(token),
         )
         token_a = _token_from_url(
@@ -326,6 +327,7 @@ class TestChangeEmail:
                 "/api/v1/portal/recovery-email/confirm", json={"token": token_a}
             )
         ).status_code == 204
+        token = await _token(client, tenant_id, "chg")
         me = await client.get("/api/v1/portal/me", headers=_auth(token))
         assert me.json()["recovery_email_confirmed"] is True
 
@@ -333,10 +335,11 @@ class TestChangeEmail:
         fake_arq.clear()
         setb = await client.post(
             "/api/v1/portal/recovery-email",
-            json={"email": "b@example.com"},
+            json={"email": "b@example.com", "current_password": _PASSWORD},
             headers=_auth(token),
         )
         assert setb.status_code == 200
+        token = await _token(client, tenant_id, "chg")
         me2 = await client.get("/api/v1/portal/me", headers=_auth(token))
         assert me2.json()["recovery_email"] == "b@example.com"
         assert me2.json()["recovery_email_confirmed"] is False
@@ -355,7 +358,7 @@ class TestRedemptionGate:
         token = await _token(client, tenant_id, login)
         await client.post(
             "/api/v1/portal/recovery-email",
-            json={"email": f"{login}@example.com"},
+            json={"email": f"{login}@example.com", "current_password": _PASSWORD},
             headers=_auth(token),
         )
         ct = _token_from_url(
@@ -539,7 +542,7 @@ class TestInterfaceLanguageEmails:
         fake_arq.clear()
         setr = await client.post(
             "/api/v1/portal/recovery-email",
-            json={"email": "alice_en@example.com"},
+            json={"email": "alice_en@example.com", "current_password": _PASSWORD},
             headers=_auth(token),
         )
         assert setr.status_code == 200
@@ -583,7 +586,7 @@ class TestInterfaceLanguageEmails:
         fake_arq.clear()
         setr = await client.post(
             "/api/v1/portal/recovery-email",
-            json={"email": "alice_null@example.com"},
+            json={"email": "alice_null@example.com", "current_password": _PASSWORD},
             headers=_auth(token),
         )
         assert setr.status_code == 200
@@ -638,7 +641,7 @@ class TestRecoveryEmailOneAddress:
 
         resp = await client.post(
             "/api/v1/portal/recovery-email",
-            json={"email": raw},
+            json={"email": raw, "current_password": _PASSWORD},
             headers=_auth(token),
         )
 
@@ -652,7 +655,7 @@ class TestRecoveryEmailOneAddress:
         token = await _token(client, seed["tenant_id"], "plain")
         resp = await client.post(
             "/api/v1/portal/recovery-email",
-            json={"email": "Plain.Name@example.com"},
+            json={"email": "Plain.Name@example.com", "current_password": _PASSWORD},
             headers=_auth(token),
         )
         assert resp.status_code == 200, resp.text

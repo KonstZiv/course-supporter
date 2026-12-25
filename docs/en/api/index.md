@@ -9,7 +9,7 @@ keywords:
   - test
   - webhook
   - replies
-last_updated: 2026-12-03
+last_updated: 2026-12-25
 ---
 
 # API
@@ -449,8 +449,25 @@ These routes need no login.
 `{"status": "enrolled", "course_id"}`, or **200** `{"status": "already_enrolled", "course_id"}`. The
 "18 or older" mark and the consent are recorded if missing. The student needs a confirmed email —
 otherwise **409** [`email_confirmation_required`](#email_confirmation_required) (add one with
-`POST /api/v1/portal/recovery-email`). A link of another author is **404**
+[`POST /api/v1/portal/recovery-email`](#recovery-email)). A link of another author is **404**
 [`course_not_found`](#course_not_found): a session belongs to one author's portal.
+
+### The student's recovery email {#recovery-email}
+
+**`POST /api/v1/portal/recovery-email`** with the portal session and `{"email", "current_password"}`
+— **200** `{"recovery_email", "recovery_email_confirmed"}`, and a confirm link goes to the address.
+
+- An address other than the stored one (the first one too) needs `current_password`. Without it —
+  **403** with `detail.code` `current_password_required`; a wrong one — **403**
+  `current_password_wrong`. Too many attempts — **429** with `Retry-After`: they count together with
+  the attempts of `POST /api/v1/portal/login`.
+- After a change of the address all the student's sessions end, this one included: sign in again. A
+  confirmed address that was replaced gets a notice.
+- The stored address again only mails a new confirm link: no password is needed, the session goes on.
+
+A portal session also ends when the student's password is changed (by a mailed link or by the author)
+and when the author deactivates the login; the next request gets **401**. Links to reset the password
+or confirm an address that were mailed before a change of the password or the address stop working.
 
 ### Login by email {#login-by-email}
 

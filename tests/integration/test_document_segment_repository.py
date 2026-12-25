@@ -21,7 +21,9 @@ Covers Phase 2.1 C7 (KD-2.1-O + KD-2.1-F):
 * Out-of-bounds offsets raise ``ProcessingError`` rather than silently
   emitting wrong segments.
 * Unknown ``document_summary_id`` raises ``ValueError``.
-* Empty draft list short-circuits without DB writes.
+* A title longer than its column is stored shortened.
+* No drafts: ``[]`` without DB writes for an empty text, ``ProcessingError``
+  for a text with content.
 """
 
 from __future__ import annotations
@@ -384,14 +386,14 @@ class TestCreateBatch:
         assert rows[0].content == "first.\n\n"
         assert rows[1].content == "second."
 
-    async def test_empty_draft_list_short_circuits(
+    async def test_empty_draft_list_of_an_empty_text_short_circuits(
         self,
         db_session: AsyncSession,
         seed_root_node: CourseNode,
         seed_material_entry: AuthoredDocument,
     ) -> None:
         summary = await _make_summary(db_session, seed_material_entry)
-        doc = _source_doc("anything")
+        doc = _source_doc("")
 
         repo = DocumentSegmentRepository(db_session)
         segments = await repo.create_batch(summary.id, [], source_doc=doc)
@@ -403,6 +405,83 @@ class TestCreateBatch:
             )
         )
         assert list(result.scalars().all()) == []
+
+
+class TestLongTitle:
+    """A title the model made longer than the column does not fail the write."""
+
+    async def test_title_of_200_chars_is_stored_shortened(
+        self,
+        db_session: AsyncSession,
+        seed_root_node: CourseNode,
+        seed_material_entry: AuthoredDocument,
+    ) -> None:
+        summary = await _make_summary(db_session, seed_material_entry)
+        text = "lorem ipsum dolor sit amet"
+        drafts = [_draft(order=0, start_pos=0, end_pos=len(text), title="Ї" * 200)]
+
+        await DocumentSegmentRepository(db_session).create_batch(
+            summary.id, drafts, source_doc=_source_doc(text)
+        )
+
+        stored = await _stored_titles(db_session, summary.id)
+        assert len(stored) == 1
+        assert stored[0] is not None
+        assert len(stored[0]) <= 128
+
+    @pytest.mark.parametrize(
+        ("length", "expected"),
+        [
+            pytest.param(128, "Ї" * 128, id="exactly_the_column"),
+            pytest.param(129, "Ї" * 127 + "…", id="one_over"),
+        ],
+    )
+    async def test_the_limit_is_the_column_length(
+        self,
+        db_session: AsyncSession,
+        seed_root_node: CourseNode,
+        seed_material_entry: AuthoredDocument,
+        length: int,
+        expected: str,
+    ) -> None:
+        summary = await _make_summary(db_session, seed_material_entry)
+        text = "lorem ipsum dolor sit amet"
+        drafts = [_draft(order=0, start_pos=0, end_pos=len(text), title="Ї" * length)]
+
+        await DocumentSegmentRepository(db_session).create_batch(
+            summary.id, drafts, source_doc=_source_doc(text)
+        )
+
+        assert await _stored_titles(db_session, summary.id) == [expected]
+
+
+async def _stored_titles(
+    session: AsyncSession, summary_id: uuid.UUID
+) -> list[str | None]:
+    """Segment titles as the database holds them (columns, not instances)."""
+    result = await session.execute(
+        select(DocumentSegment.title)
+        .where(DocumentSegment.document_summary_id == summary_id)
+        .order_by(DocumentSegment.order)
+    )
+    return list(result.scalars().all())
+
+
+class TestNoSegments:
+    """The model returned no segment at all."""
+
+    async def test_no_drafts_for_a_non_empty_text_is_an_error(
+        self,
+        db_session: AsyncSession,
+        seed_root_node: CourseNode,
+        seed_material_entry: AuthoredDocument,
+    ) -> None:
+        summary = await _make_summary(db_session, seed_material_entry)
+
+        with pytest.raises(ProcessingError, match="returned no segments"):
+            await DocumentSegmentRepository(db_session).create_batch(
+                summary.id, [], source_doc=_source_doc("anything")
+            )
 
 
 class TestCreateBatchErrors:

@@ -98,7 +98,8 @@ class Settings(BaseSettings):
     # cross-origin). The secret signs/verifies portal session tokens; set a
     # strong value in prod via PORTAL_SESSION_SECRET. Revocation is immediate
     # regardless of TTL — get_current_student re-checks the credential's
-    # is_active on every request (mirror of the API-key path).
+    # is_active and session_version on every request (mirror of the API-key
+    # path).
     portal_session_secret: SecretStr = SecretStr(_DEFAULT_PORTAL_SESSION_SECRET)
     portal_session_ttl_hours: int = 12
     # Base URL of the student-portal SPA, used to build the links embedded in

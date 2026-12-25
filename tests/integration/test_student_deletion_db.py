@@ -82,6 +82,12 @@ from course_supporter.storage.orm import (
     SubmissionCriterionVerdict,
 )
 from course_supporter.storage.s3 import S3Client
+from course_supporter.storage.student_credential_repository import (
+    StudentCredentialRepository,
+)
+from course_supporter.storage.student_credential_token_repository import (
+    StudentCredentialTokenRepository,
+)
 from course_supporter.student_deletion import (
     DELETED_TEXT,
     DeletionRefusedError,
@@ -792,6 +798,38 @@ async def test_b_no_sign_in_after_the_deletion(
     assert tokens.scalar_one() == 0
 
 
+async def test_b_a_recovery_link_used_meanwhile_does_not_deadlock(
+    session_factory: async_sessionmaker[AsyncSession],
+    s3_client: S3Client,
+    arq_redis: ArqRedis,
+    seeded: Seeded,
+) -> None:
+    """Both take the login first, then its tokens: the deletion waits for the
+    recovery route and goes through."""
+    waiting = text(
+        "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+        "AND datname = current_database()"
+    )
+    async with session_factory() as route, session_factory() as probe:
+        credential = await StudentCredentialRepository(route).get_by_student_id(
+            seeded.student_id, for_update=True
+        )
+        assert credential is not None
+        deletion = asyncio.create_task(
+            _run(session_factory, s3_client, arq_redis, seeded)
+        )
+        for _ in range(500):
+            if deletion.done() or await probe.scalar(waiting):
+                break
+            await probe.rollback()  # a fresh pg_stat_activity snapshot
+            await asyncio.sleep(0.02)
+        assert not deletion.done()
+        await StudentCredentialTokenRepository(route).burn_unused(credential.id)
+        await route.commit()
+    report = await asyncio.wait_for(deletion, timeout=30)
+    assert report.rows("student_credential_tokens") == 2
+
+
 # ── (в) the marker row ────────────────────────────────────────────────────
 
 
@@ -1070,6 +1108,76 @@ async def _main(argv: list[str]) -> int:
     return await asyncio.to_thread(student_admin.main, argv)
 
 
+def _delete_line(seeded: Seeded) -> list[str]:
+    """The operator's ``delete`` line for the seeded student, with no mode flag."""
+    a, sid = str(seeded.world.tenant_a), str(seeded.student_id)
+    return _cli("--tenant", a, "--student", sid, "--reason", REASON)
+
+
+@pytest.mark.parametrize("short", ["--e", "--exec"])
+def test_delete_takes_no_abbreviation_of_execute(short: str) -> None:
+    argv = _cli("--tenant", "t", "--student", str(uuid.uuid4()), "--reason", REASON)
+    with pytest.raises(SystemExit) as stopped:
+        student_admin.build_parser().parse_args([*argv, short])
+    assert stopped.value.code == 2
+
+
+@pytest.mark.parametrize("flags", [[], ["--dry-run"]], ids=["no-flag", "dry-run"])
+async def test_delete_without_execute_is_a_dry_run(
+    session_factory: async_sessionmaker[AsyncSession],
+    s3_client: S3Client,
+    arq_redis: ArqRedis,
+    seeded: Seeded,
+    capsys: pytest.CaptureFixture[str],
+    flags: list[str],
+) -> None:
+    tables = await _table_counts(session_factory)
+    before = await _untouched(session_factory, s3_client, seeded)
+
+    assert await _main(_delete_line(seeded) + flags) == 0
+
+    out = capsys.readouterr().out
+    assert "dry run: nothing written" in out
+    assert out.splitlines()[-1] == student_admin.HOW_TO_EXECUTE
+    assert await _table_counts(session_factory) == tables
+    assert await _untouched(session_factory, s3_client, seeded) == before
+
+
+async def test_delete_with_execute_deletes(
+    session_factory: async_sessionmaker[AsyncSession],
+    s3_client: S3Client,
+    arq_redis: ArqRedis,
+    seeded: Seeded,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert await _main([*_delete_line(seeded), "--execute"]) == 0
+
+    out = capsys.readouterr().out
+    head = f"student {seeded.student_id}  tenant {seeded.world.tenant_a}  deleted"
+    assert head in out.splitlines()
+    assert student_admin.HOW_TO_EXECUTE not in out
+    async with session_factory() as session:
+        student = await session.get(Student, seeded.student_id)
+    assert student is not None and student.deleted_at is not None
+
+
+async def test_delete_with_dry_run_and_execute_is_a_usage_error(
+    session_factory: async_sessionmaker[AsyncSession],
+    s3_client: S3Client,
+    arq_redis: ArqRedis,
+    seeded: Seeded,
+) -> None:
+    tables = await _table_counts(session_factory)
+    before = await _untouched(session_factory, s3_client, seeded)
+
+    with pytest.raises(SystemExit) as stopped:
+        await _main([*_delete_line(seeded), "--dry-run", "--execute"])
+
+    assert stopped.value.code == 2
+    assert await _table_counts(session_factory) == tables
+    assert await _untouched(session_factory, s3_client, seeded) == before
+
+
 async def test_h_refusals_each_say_their_own_reason(
     session_factory: async_sessionmaker[AsyncSession],
     s3_client: S3Client,
@@ -1082,17 +1190,23 @@ async def test_h_refusals_each_say_their_own_reason(
     tables = await _table_counts(session_factory)
     cases = [
         (
-            _cli("--tenant", a, "--student", str(uuid.uuid4()), "--reason", REASON),
+            [
+                *_cli(
+                    "--tenant", a, "--student", str(uuid.uuid4()), "--reason", REASON
+                ),
+                "--execute",
+            ],
             "not found",
         ),
         (
-            _cli("--tenant", b, "--student", sid, "--reason", REASON),
+            [*_cli("--tenant", b, "--student", sid, "--reason", REASON), "--execute"],
             "belongs to another tenant",
         ),
         (
-            _cli(
-                "--tenant", a, "--student", sid, "--reason", f"asked by {seeded.email}"
-            ),
+            [
+                *_cli("--tenant", a, "--student", sid),
+                *("--reason", f"asked by {seeded.email}", "--execute"),
+            ],
             "holds '@'",
         ),
         (
@@ -1109,7 +1223,7 @@ async def test_h_refusals_each_say_their_own_reason(
 
     await _run(session_factory, s3_client, arq_redis, seeded)
     tables = await _table_counts(session_factory)
-    assert await _main(_cli("--tenant", a, "--student", sid, "--reason", REASON)) == 1
+    assert await _main([*_delete_line(seeded), "--execute"]) == 1
     assert "already deleted at" in capsys.readouterr().err
     assert await _table_counts(session_factory) == tables
 
@@ -1213,7 +1327,7 @@ async def test_h_an_active_reserve_refuses_the_run(
     tables = await _table_counts(session_factory)
     before = await _untouched(session_factory, s3_client, seeded)
     assert before[0] is None and before[5] == "active"
-    assert await _main(_cli("--tenant", a, "--student", sid, "--reason", REASON)) == 1
+    assert await _main([*_delete_line(seeded), "--execute"]) == 1
     err = capsys.readouterr().err
     assert "refused:" in err and "1 active reserve(s)" in err
     assert not any(n.lower() in err.lower() for n in seeded.needles)
@@ -1742,8 +1856,7 @@ async def test_j_an_unexpected_error_has_a_code_of_its_own(
         raise KeyError(seeded.surname)
 
     monkeypatch.setattr(service, step, _break)
-    a, sid = str(seeded.world.tenant_a), str(seeded.student_id)
-    argv = _cli("--tenant", a, "--student", sid, "--reason", REASON)
+    argv = [*_delete_line(seeded), "--execute"]
 
     assert await _main(argv) == code
     err = capsys.readouterr().err

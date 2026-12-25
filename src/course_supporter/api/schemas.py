@@ -1185,7 +1185,9 @@ class CriteriaOverrideRequest(BaseModel):
             "criterion without mandatory points and on each mandatory point; a "
             "criterion with points that sends its own is refused. Omitted, an "
             "item kept by its ``id`` keeps its mark in the list being edited, and "
-            "a new one has none. ``soft_descent`` is the code's and is not sent."
+            "a new one has none. ``soft_descent``, ``scope_by_author`` and "
+            "``whole_work_sign`` are the reading's: an edit may carry them back, "
+            "and they are ignored. Any other field is refused."
         ),
     )
 
@@ -1206,10 +1208,11 @@ _WHOLE_WORK_SIGN_DESCRIPTION: Final = (
     "a mandatory point): the first sign of the whole work found in its text "
     "(``each``, ``кожн``, ``at least``, ``no`` — the net's list, a word's "
     "beginning), or null when the text has none; always null on a criterion "
-    "with points. Computed on reading, never stored. For the editor: a "
-    "``place`` the author sets on an item that carries a sign is kept as set "
-    "(``scope_by_author``), and the editor warns that the text reads as the "
-    "whole work; a model's ``place`` there is stored as ``work``."
+    "with points. Computed on reading, never stored; ignored in an edit. For "
+    "the editor: a ``place`` the author sets, or leaves, on an item that "
+    "carries a sign is kept as set (``scope_by_author``), and the editor warns "
+    "that the text reads as the whole work; a model's ``place`` there is read "
+    "as ``work``."
 )
 
 
@@ -1804,6 +1807,14 @@ class RecoveryEmailRequest(BaseModel):
         max_length=320,
         description="Student-owned recovery email to set or change.",
     )
+    current_password: str | None = Field(
+        default=None,
+        min_length=1,
+        description="The student's current password (plaintext). Needed when "
+        "``email`` differs from the stored address or none is stored; without "
+        "it — 403 ``current_password_required``. Not needed to mail the "
+        "confirm link to the stored address again.",
+    )
 
     @field_validator("email")
     @classmethod
@@ -1812,11 +1823,16 @@ class RecoveryEmailRequest(BaseModel):
 
 
 class RecoveryEmailResponse(BaseModel):
-    """Response for POST /portal/recovery-email (the new pending state)."""
+    """Response for POST /portal/recovery-email.
+
+    After a change of the address every session of the student is over, the
+    one that asked included: the portal signs in again.
+    """
 
     recovery_email: str = Field(description="The address now on file.")
     recovery_email_confirmed: bool = Field(
-        description="Always False right after set/change — a confirm mail was sent."
+        description="False right after a change — a confirm mail was sent. True "
+        "only when the address asked for is the stored one, already confirmed."
     )
 
 

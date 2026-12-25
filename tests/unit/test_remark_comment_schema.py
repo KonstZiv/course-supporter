@@ -108,10 +108,14 @@ def test_the_evaluator_is_where_it_was() -> None:
     said only from a whole list. ``ev1:21ff3034ba6b3e4c`` (the head
     ``653568f``, never rolled out) -> ``ev1:6ec81b4d766d9b36``; the rest is as
     above: rules 14, the project's version stays.
+
+    Moved on purpose by xm6 (2026-12-25), rules 14 -> 15: the wider net of the
+    whole work and the author's ``place`` left on a sign. The rules alone, no
+    prompt: ``ev1:6ec81b4d766d9b36`` -> ``ev1:5a48cf54eb7127a7``.
     """
     shipped = load_path_config(_REPO_ROOT / "config" / "submission_paths.yaml")
 
     for task_type in (AssignmentType.TASK, AssignmentType.SHORT_TASK):
         version = evaluator_version(task_type, shipped, prompt_base_path=_REPO_ROOT)
-        assert version == "ev1:6ec81b4d766d9b36", task_type
-    assert criteria_verdicts.VERDICT_RULES_VERSION == 14
+        assert version == "ev1:5a48cf54eb7127a7", task_type
+    assert criteria_verdicts.VERDICT_RULES_VERSION == 15

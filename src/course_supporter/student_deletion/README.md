@@ -10,18 +10,20 @@
 
 ## Як запускати
 
-На проді **спершу завжди `--dry-run`**. Справжній запуск — окреме рішення адміністратора.
+`delete` без `--execute` нічого не видаляє — це пробний запуск. На проді **спершу завжди
+пробний запуск**; справжній — окреме рішення адміністратора.
 
 ```bash
 docker exec -it course-supporter-app python -m scripts.student_admin delete \
     --tenant <id або назва> --student <id> --actor <хто> \
-    --reason "<підстава без особистих даних, напр. номер звернення>" --dry-run
+    --reason "<підстава без особистих даних, напр. номер звернення>"
 ```
 
-Той самий рядок без `--dry-run` видаляє. `--reason` із символом `@` — відмова: у підставу
+Той самий рядок з `--execute` видаляє. `--dry-run` означає те саме, що й рядок без прапорця;
+разом з `--execute` — помилка в аргументах. `--reason` із символом `@` — відмова: у підставу
 пошту не пишемо.
 
-**`--dry-run`** нічого не пише (транзакція READ ONLY, сховище й Redis — лише читання).
+**Пробний запуск** нічого не пише (транзакція READ ONLY, сховище й Redis — лише читання).
 Він друкує:
 
 - скільки рядків і яких полів зміниться в кожному місці; для старої назви файла — скільки
@@ -47,8 +49,8 @@ docker exec -it course-supporter-app python -m scripts.student_admin delete \
 student 01a2…  tenant 01a2…  dry run: nothing written
 would change:
   homework_submissions               0 row(s)  [status, error_message (cancelled)]
-  student_credential_tokens          2 row(s)  [deleted]
   student_credentials                1 row(s)  [login, password_hash, is_active, recovery_email, recovery_email_confirmed_at]
+  student_credential_tokens          2 row(s)  [deleted]
   portal_signups                     2 row(s)  [deleted]
   student_enrollments                1 row(s)  [deleted]
   homework_submissions               1 row(s)  [student_note, webhook_url]
@@ -76,6 +78,7 @@ units (refund = amount paid x unused / batch units, rounded down; through the pa
   batch 01a2…  gift     unused 50/50  gift (administrator's credit)  refund 0
   total refund 2300 EUR (minor units)
 same confirmed e-mail in other tenants: none
+to delete, run the same command with --execute (and without --dry-run)
 ```
 
 Коди виходу:
@@ -84,9 +87,9 @@ same confirmed e-mail in other tenants: none
 |---|---|---|
 | 0 | готово | — |
 | 1 | відмова: текст каже чому; **нічого не записано** | усунути причину |
-| 2 | помилка в аргументах | виправити команду |
+| 2 | помилка в аргументах (зокрема `--dry-run` разом з `--execute`) | виправити команду |
 | 3 | **видалення закомічене**, але крок після коміту (сховище, Redis) не вдався й після повторів або стався несподіваний збій; для `finish-storage` — прибрано не все | рядок ERROR; `finish-storage` |
-| 4 | несподіваний збій (база, сховище, помилка в коді); чи закомічене видалення, не відомо | `--dry-run`: «already deleted» — закомічене, далі `finish-storage`; інакше — запустити ще раз |
+| 4 | несподіваний збій (база, сховище, помилка в коді); чи закомічене видалення, не відомо | `delete` без `--execute`: «already deleted» — закомічене, далі `finish-storage`; інакше — запустити ще раз з `--execute` |
 
 Для кодів 3 і 4 друкується лише тип помилки (`failed: IntegrityError; …`): її текст і
 параметри запиту можуть містити особисті дані.
@@ -216,7 +219,7 @@ same confirmed e-mail in other tenants: none
      тексти платформи в тих самих колонках (`reason`, `detail` відмов без моделі) — коди й
      назви файлів, їх це не стосується.
 
-   У `--dry-run` кожне таке поле — окремий рядок `(text blanked)`, лише коли є що затирати.
+   У пробному запуску кожне таке поле — окремий рядок `(text blanked)`, лише коли є що затирати.
 8. **Облік:** `anonymize_student_accounts` у тій самій транзакції — рахунки закрито й
    знеособлено, правила оплати про студента завершено (аудит пише вона сама: `account.anonymize`,
    `payment_rule.end`).
@@ -268,7 +271,7 @@ same confirmed e-mail in other tenants: none
 ## Чого команда НЕ робить
 
 - **Не повертає гроші.** Перед видаленням підтримка пропонує студентові повернення
-  невикористаних юнітів через посередника (сума з `--dry-run`). Якщо студент відмовився —
+  невикористаних юнітів через посередника (сума з пробного запуску). Якщо студент відмовився —
   юніти лишаються на закритому рахунку й згасають наявним завданням `billing_expire` у
   кінці терміну дії партії.
 - **Не змінює вміст файлів робіт** (рішення 1): ім'я, вписане студентом у сам файл,
@@ -297,7 +300,7 @@ same confirmed e-mail in other tenants: none
 | `student_credential_tokens` | вхід і особа | видалити |
 | сеанси порталу (токен без стану) | вхід і особа | недійсні з комітом |
 | `portal_signups` (підтверджена студента; незавершені в орендарі з поштою, яку він підтвердив) | вхід і особа | видалити |
-| `portal_signups` незавершені з поштою, яку студент не підтвердив | може бути чужа | не чіпає; кількість у `--dry-run` |
+| `portal_signups` незавершені з поштою, яку студент не підтвердив | може бути чужа | не чіпає; кількість у пробному запуску |
 | утримані й застряглі подачі: `homework_submissions.status`, `error_message`; їхні резерви (`billing_reservations`) | облік | `rejected`, `cancelled_account_deleted`; звільнити |
 | `student_enrollments` | доступ | видалити |
 | `homework_submissions.student_note`, `webhook_url`; `remark_comments.body` (лише студента), `student_feedback.text` | особисте поза роботою | NULL / маркер |

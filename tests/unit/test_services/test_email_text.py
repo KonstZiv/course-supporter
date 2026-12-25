@@ -38,6 +38,16 @@ class TestRenderEmailConfirm:
         assert "{confirm_url}" not in rendered.body
 
 
+class TestRenderRecoveryEmailChanged:
+    def test_says_what_happened_and_what_to_do_in_both_languages(self) -> None:
+        ukr = render_email("recovery_email_changed")
+        eng = render_email("recovery_email_changed", language="eng")
+        assert ukr.subject == "Адресу для відновлення пароля змінено"
+        assert "зверніться до автора курсу" in ukr.body
+        assert eng.subject == "Your password recovery address was changed"
+        assert "contact the author of your course" in eng.body
+
+
 class TestRenderEnglish:
     def test_password_reset_english(self) -> None:
         rendered = render_email(

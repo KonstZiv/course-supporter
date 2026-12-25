@@ -79,6 +79,7 @@ from tests._helpers.course_node_factory import make_root_course_node
 from tests._helpers.path_config import shipped_without_replies
 from tests._helpers.public_numbers import serve_numbers_of
 from tests._helpers.remark_comments import a_stored_comment
+from tests._helpers.work_cleanup import drop_work_of_tenant
 from tests.integration.test_text_review_e2e_db import _CRITERIA
 
 pytestmark = pytest.mark.requires_db
@@ -152,6 +153,7 @@ async def world(
             author_account.id,
         )
     yield made
+    await drop_work_of_tenant(session_factory, made.tenant_id)
     await drop_billing_of_tenant(session_factory, made.tenant_id)
 
 

@@ -2194,6 +2194,15 @@ class StudentCredential(Base):
         comment="When the recovery_email was confirmed (Phase 6 R2). NULL "
         "while pending; changing recovery_email resets this to NULL.",
     )
+    session_version: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        server_default=text("0"),
+        comment="Number the portal session tokens are issued under (their sv "
+        "claim). A token with another number is refused, so adding one ends "
+        "every session: done on a change of password_hash, recovery_email or "
+        "is_active.",
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
@@ -2220,11 +2229,12 @@ class StudentCredentialToken(Base):
 
     Single-use is enforced by ``used_at`` (redeeming stamps it). Issuing a new
     token of the same purpose for a credential first burns any unused siblings
-    (mass ``used_at`` stamp), so only the latest link works. Redemption also
-    live-checks ``credential.is_active`` at the route (mirror of
-    ``get_current_student``): revoking access invalidates outstanding tokens
-    without touching this table, and a reset never revives a revoked
-    credential.
+    (mass ``used_at`` stamp), so only the latest link works; a change of the
+    password or of the recovery address burns the unused tokens of both
+    purposes. Redemption also live-checks ``credential.is_active`` at the route
+    (mirror of ``get_current_student``): revoking access invalidates
+    outstanding tokens without touching this table, and a reset never revives a
+    revoked credential.
 
     A plain ``Base`` (no soft-delete) — tokens are transient; ``ON DELETE
     CASCADE`` from the credential removes them with it.

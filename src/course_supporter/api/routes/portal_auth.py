@@ -15,6 +15,7 @@ resolved explicitly from the request, never guessed.
 
 from __future__ import annotations
 
+import uuid
 from typing import Annotated
 
 import structlog
@@ -59,20 +60,31 @@ _LOGIN_RATE_LIMIT = 10
 INVALID_CREDENTIALS = "Invalid login or password"
 
 
-@router.post("/portal/login", response_model=PortalLoginResponse)
-async def portal_login(
-    body: PortalLoginRequest,
-    session: SessionDep,
-) -> PortalLoginResponse:
-    """Authenticate a student and issue a bearer session token."""
-    rate_key = f"portal_login:{body.tenant_id}:{body.login}"
-    allowed, retry_after = rate_limiter.check(rate_key, _LOGIN_RATE_LIMIT)
+def limit_password_attempts(tenant_id: uuid.UUID, login: str) -> None:
+    """Count one password check of a login; 429 over the limit.
+
+    One counter for ``POST /portal/login`` and ``POST /portal/recovery-email``,
+    so the second gives no extra guesses. ``POST /portal/login-by-email``
+    counts apart, in Redis, by IP and email.
+    """
+    allowed, retry_after = rate_limiter.check(
+        f"portal_login:{tenant_id}:{login}", _LOGIN_RATE_LIMIT
+    )
     if not allowed:
         raise HTTPException(
             status_code=429,
             detail="Too many login attempts",
             headers={"Retry-After": str(retry_after)},
         )
+
+
+@router.post("/portal/login", response_model=PortalLoginResponse)
+async def portal_login(
+    body: PortalLoginRequest,
+    session: SessionDep,
+) -> PortalLoginResponse:
+    """Authenticate a student and issue a bearer session token."""
+    limit_password_attempts(body.tenant_id, body.login)
 
     cred_repo = StudentCredentialRepository(session)
     credential = await cred_repo.get_active_by_tenant_login(body.tenant_id, body.login)
@@ -90,6 +102,7 @@ async def portal_login(
     token = issue_session_token(
         student_id=credential.student_id,
         tenant_id=body.tenant_id,
+        session_version=credential.session_version,
     )
     logger.info(
         "portal_login_ok",

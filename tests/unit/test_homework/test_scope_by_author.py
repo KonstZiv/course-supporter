@@ -6,9 +6,10 @@
   safeguard applies.
 * A mark the author set is stored as set, with ``scope_by_author``; the
   safeguard (``item_scopes``) reads it as set, and ``--remark`` neither asks
-  about it nor writes over it. Saving the same marks again sets no flag.
+  about it nor writes over it. Saving the same marks again sets no flag — but
+  for a ``place`` left on a text with a sign, which is the author's (xm6).
 * ``normalize-scope`` finds the stored model's ``place`` the net reads as
-  ``work``, never an author's.
+  ``work``, never an author's — by the safeguard's own rule (xm6).
 * The criteria screen gets ``whole_work_sign`` on each item that gets a
   verdict — computed, never stored.
 
@@ -25,6 +26,7 @@ from pydantic import ValidationError
 
 from course_supporter.api.schemas import CriteriaInForceResponse, criteria_views
 from course_supporter.criteria_kinds import CriteriaLayer
+from course_supporter.homework import criteria_verdicts
 from course_supporter.homework.criteria_edit_service import (
     apply_edit,
     mark_must_by_author,
@@ -44,6 +46,7 @@ from course_supporter.homework.criteria_scope_marking import (
     items_to_mark,
     scopes_to_normalize,
     scopes_to_write,
+    with_scopes,
 )
 from course_supporter.homework.criteria_verdicts import (
     item_scopes,
@@ -139,19 +142,47 @@ class TestTheFlagInTheForm:
         with pytest.raises(ValidationError, match="scope_by_author goes with"):
             _criteria(_stored("c1", EACH, None, by_author=True))
 
-    def test_the_author_cannot_send_the_flag(self) -> None:
-        """It is the code's: the edit says what changed, not who."""
-        with pytest.raises(ValidationError, match="scope_by_author"):
-            CriterionEdit.model_validate(
-                {
-                    "text": EACH,
-                    "evidence": "e",
-                    "weight": "must",
-                    "check_method": "model_verdict",
-                    "scope": "place",
-                    "scope_by_author": True,
-                }
-            )
+
+# ── What the reading adds, sent back ─────────────────────────────────
+
+_READ_ONLY = {
+    "scope_by_author": True,
+    "soft_descent": True,
+    "whole_work_sign": {"of": ["any", "shape"]},
+}
+_SENT_POINT = {"text": NONE_OF, "scope": "place"}
+_SENT = {
+    "text": EACH,
+    "evidence": "e",
+    "weight": "must",
+    "check_method": "mandatory_points",
+    "mandatory_points": [_SENT_POINT],
+}
+
+
+class TestTheReadOnlyFieldsOfAnEdit:
+    """The code's own fields: taken back and ignored (xm6, decided 2026-12-16)."""
+
+    def test_they_leave_no_trace_in_the_edit(self) -> None:
+        sent = {
+            **_SENT,
+            **_READ_ONLY,
+            "mandatory_points": [{**_SENT_POINT, **_READ_ONLY}],
+        }
+
+        edit = CriterionEdit.model_validate(sent)
+
+        assert edit == CriterionEdit.model_validate(_SENT)
+        assert "scope_by_author" not in repr(edit)
+
+    @pytest.mark.parametrize("field", ["must_by_autor", "weight_number", "scope_by"])
+    def test_any_other_field_is_refused(self, field: str) -> None:
+        for sent in (
+            {**_SENT, field: 1},
+            {**_SENT, "mandatory_points": [{**_SENT_POINT, field: 1}]},
+        ):
+            with pytest.raises(ValidationError, match=field):
+                CriterionEdit.model_validate(sent)
 
 
 # ── The net on writing a model's mark ─────────────────────────────────
@@ -271,6 +302,50 @@ class TestTheAuthorsMark:
 
         for saved in (again, unsent):
             assert (saved[0].scope, saved[0].scope_by_author) == (PLACE, True)
+
+    def test_a_place_left_on_a_sign_becomes_the_authors(self) -> None:
+        """The sign is in the text sent, whatever text the list had (xm6)."""
+        model = _criteria(
+            _stored("c1", ONE, "place"),
+            _stored("c2", EACH, "place"),
+            _stored(
+                "c3",
+                "Points",
+                points=[
+                    {"id": "c3.p1", "text": ONE, "scope": "place"},
+                    {"id": "c3.p2", "text": ONE, "scope": "place"},
+                ],
+            ),
+        )
+        points = [
+            {"id": "c3.p1", "text": NONE_OF, "scope": "place"},
+            {"id": "c3.p2", "text": ONE, "scope": "place"},
+        ]
+
+        edited = _apply(
+            [
+                _edit(model[0], text=EACH),
+                _edit(model[1]),
+                _edit(model[2], mandatory_points=points),
+            ],
+            model,
+        )
+
+        marked = [*edited[:2], *edited[2].mandatory_points]
+        assert [(item.scope, item.scope_by_author) for item in marked] == [
+            (PLACE, True),
+            (PLACE, True),
+            (PLACE, True),
+            (PLACE, None),
+        ]
+        assert set(item_scopes(edited).values()) == {PLACE}
+
+    def test_a_sign_taken_out_of_the_text_sets_no_flag(self) -> None:
+        model = _criteria(_stored("c1", EACH, "place"))
+
+        [edited] = _apply([_edit(model[0], text=ONE)], model)
+
+        assert (edited.scope, edited.scope_by_author) == (PLACE, None)
 
     def test_a_point_changed_by_the_author_carries_the_flag(self) -> None:
         model = _criteria(
@@ -396,6 +471,55 @@ class TestWhatNormalizeFinds:
         )
 
         assert scopes_to_normalize(criteria) == {"c1": WORK, "c6.p1": WORK}
+
+    def test_what_it_writes_is_what_the_safeguard_applies(self) -> None:
+        """The lock of the one rule (xm6), over every kind of mark."""
+        items = [
+            (text, scope, by_author)
+            for text in (EACH, ONE, "Функція area повертає площу кола.")
+            for scope, by_author in (
+                (None, None),
+                ("place", None),
+                ("place", True),
+                ("work", None),
+                ("work", True),
+            )
+        ]
+        document = [
+            _stored(f"c{n}", text, scope, by_author=by_author)
+            for n, (text, scope, by_author) in enumerate(items, start=1)
+        ]
+        points = [
+            {
+                key: value
+                for key, value in {**item, "id": f"c99.p{n}"}.items()
+                if key in {"id", "text", "scope", "scope_by_author"}
+            }
+            for n, item in enumerate(document[:10], start=1)
+        ]
+        document.append(_stored("c99", "Points", points=points))
+        criteria = _criteria(*document)
+
+        written = with_scopes(document, scopes_to_normalize(criteria))
+
+        after = criteria_from_document(written)
+        assert item_scopes(after) == item_scopes(criteria)
+        stored = {
+            item.id: item.scope for c in after for item in (c.mandatory_points or (c,))
+        }
+        assert stored == item_scopes(after)
+        assert set(scopes_to_normalize(criteria)) == {"c2", "c99.p2"}
+
+    def test_it_has_no_rule_of_its_own(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Change what the safeguard reads, and the command follows."""
+        monkeypatch.setattr(
+            criteria_verdicts,
+            "model_scope",
+            lambda scope, text: WORK if scope else None,
+        )
+        criteria = _criteria(_stored("c1", ONE, "place"), _stored("c2", ONE))
+
+        assert scopes_to_normalize(criteria) == {"c1": WORK}
 
     def test_a_normalized_list_has_nothing_left(self) -> None:
         criteria = _criteria(_stored("c1", EACH, "work"), _stored("c2", ONE, "place"))

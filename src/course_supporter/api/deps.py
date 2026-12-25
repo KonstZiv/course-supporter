@@ -52,6 +52,8 @@ api_key_header = APIKeyHeader(name="X-API-Key")
 bearer_scheme = HTTPBearer(auto_error=False)
 _bearer_dep = Security(bearer_scheme)
 
+_SESSION_EXPIRED = "Invalid or expired session"
+
 
 _get_session = Depends(get_session)
 
@@ -108,30 +110,31 @@ async def get_current_student(
 
     Decodes the stateless token, then validates it against the live
     credential on every request — so revoking access (``is_active = False``)
-    rejects existing tokens immediately, without a session table. Mirrors
-    ``get_current_tenant``'s per-request active check.
+    or adding one to ``session_version`` (a new password, recovery address or
+    access) rejects existing tokens immediately, without a session table.
+    Mirrors ``get_current_tenant``'s per-request active check.
 
     Raises:
-        HTTPException 401: missing/invalid/expired token, or a credential that
-            no longer exists, is inactive, or whose tenant/student is inactive.
+        HTTPException 401: missing/invalid/expired token, one issued under
+            another ``session_version`` (answered as an expired one), or a
+            credential that no longer exists, is inactive, or whose
+            tenant/student is inactive.
     """
     if credentials is None:
         raise HTTPException(status_code=401, detail="Missing bearer token")
 
     try:
-        student_id, tenant_id = decode_session_token(credentials.credentials)
+        claims = decode_session_token(credentials.credentials)
     except SessionTokenError as exc:
-        raise HTTPException(
-            status_code=401, detail="Invalid or expired session"
-        ) from exc
+        raise HTTPException(status_code=401, detail=_SESSION_EXPIRED) from exc
 
     stmt = (
         select(StudentCredential, Student)
         .join(Student, StudentCredential.student_id == Student.id)
         .join(Tenant, StudentCredential.tenant_id == Tenant.id)
         .where(
-            StudentCredential.student_id == student_id,
-            StudentCredential.tenant_id == tenant_id,
+            StudentCredential.student_id == claims.student_id,
+            StudentCredential.tenant_id == claims.tenant_id,
             StudentCredential.is_active.is_(True),
             Tenant.is_active.is_(True),
             Student.deleted_at.is_(None),
@@ -143,6 +146,8 @@ async def get_current_student(
         raise HTTPException(status_code=401, detail="Session is no longer valid")
 
     credential, student = row
+    if credential.session_version != claims.session_version:
+        raise HTTPException(status_code=401, detail=_SESSION_EXPIRED)
     return StudentContext(
         student_id=student.id,
         tenant_id=credential.tenant_id,

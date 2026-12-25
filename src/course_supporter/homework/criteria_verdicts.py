@@ -337,7 +337,7 @@ the whole work included, and only a model's mark goes through the net
 other forms of the verbs of agreement («збігаються», «відповідають»,
 «узгоджуються»), «жоден», a negated action («не використовує», «не містить»,
 ``does not``), «щонайбільше», «лише» / ``only`` and «обидва» / ``both``, and no
-longer reads «відповідає на» — an answer that is there — as an agreement
+longer reads «відповідає на питання» — an answer that is there — as an agreement
 (DD-SP-DY); a ``place`` the author leaves on a text with a sign is stored as
 theirs and read as set (``criteria_edit_service.apply_edit``).
 

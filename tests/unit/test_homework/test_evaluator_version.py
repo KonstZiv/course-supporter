@@ -342,8 +342,8 @@ class TestShippedFile:
         version ``ev1:7ba49cf6a1fc3d42`` -> ``ev1:b543b4bd3cfb5c3b``; its
         prompts did not move.
         Moved on purpose by xm6 (2026-12-25), rules 14 -> 15: the net of the
-        whole work reads more forms and no «відповідає на», and a ``place``
-        the author leaves on a sign is theirs — the verdict rules, shared,
+        whole work reads more forms and no «відповідає на питання», and a
+        ``place`` the author leaves on a sign is theirs — the verdict rules, shared,
         went 14 -> 15, so the project's version ``ev1:b543b4bd3cfb5c3b``
         -> ``ev1:0cd2c718260af00c``; its prompts did not move.
         """

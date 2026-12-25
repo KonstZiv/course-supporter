@@ -7,8 +7,8 @@ by blocks would keep the "met" again. So an item marked ``place`` whose text
 has a sign of the whole work (``WHOLE_WORK_SIGNS``) is read as ``work``; the
 log line of a declined "met" says when the net, not the mark, did it.
 
-The net was widened, and made to pass «відповідає на» by, on 2026-12-25 (xm6):
-the honest examples are the locks of what it reads and what it does not.
+The net was widened, and made to pass «відповідає на питання» by, on 2026-12-25
+(xm6): the honest examples are the locks of what it reads and what it does not.
 """
 
 from __future__ import annotations
@@ -319,12 +319,40 @@ class TestTheHonestExamples:
     def test_only_inside_a_compound_is_another_word(self, text: str) -> None:
         assert whole_work_sign(text) is None
 
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Raises KeyError when the key does not exist.",
+            "Raises ValueError when the file doesn't exist.",
+            "Raises ValueError when the file doesn\u2019t  exist.",
+            "README описує не лише запуск, а й тести.",
+        ],
+    )
+    def test_a_condition_and_not_only_are_no_absence(self, text: str) -> None:
+        assert whole_work_sign(text) is None
+
+    @pytest.mark.parametrize(
+        ("text", "sign"),
+        [
+            ("The script does not print anything.", "does not"),
+            ("The code doesn't call print().", "doesn't"),
+            ("Модуль не використовує print().", "не використ"),
+            ("Імпортовано лише math.", "лише"),
+            # «не» is a whole word, not a word's end.
+            ("Виведене лише один раз.", "лише"),
+            # Another sign beside the condition.
+            ("If the key does not exist, it does not print.", "does not"),
+        ],
+    )
+    def test_an_absence_stays_a_sign(self, text: str, sign: str) -> None:
+        assert whole_work_sign(text) == sign
+
     def test_either_apostrophe_is_read(self) -> None:
         assert whole_work_sign("The code doesn\u2019t call print().") == "doesn't"
 
 
 class TestAnAnswerIsNoAgreement:
-    """«Відповідати на» is an answer that is there: one place (DD-SP-DY)."""
+    """«Відповідати на питання» is an answer that is there: one place (DD-SP-DY)."""
 
     @pytest.mark.parametrize(
         "text",
@@ -333,6 +361,10 @@ class TestAnAnswerIsNoAgreement:
             "Коментарі відповідають  на\nзапитання умови.",
             "README має відповідати на питання умови.",
             "Відповідає на питання 1.",
+            *(
+                f"README відповідає на {form} умови."
+                for form in ("питання", "питань", "запитання", "запитань")
+            ),
         ],
     )
     def test_no_sign_in_any_form(self, text: str) -> None:
@@ -341,7 +373,8 @@ class TestAnAnswerIsNoAgreement:
     @pytest.mark.parametrize(
         ("text", "sign"),
         [
-            # «на» is a whole word, not a word's beginning.
+            # «на» without a question after it, and no «на» at all.
+            ("Результат відповідає на 100% таблиці в README.", "відповіда"),
             ("Імена відповідають назвам у README.", "відповіда"),
             # Another agreement, or another sign, beside the answer.
             ("Відповідає на питання 1 і відповідає шаблону.", "відповіда"),

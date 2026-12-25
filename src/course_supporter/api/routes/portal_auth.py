@@ -63,8 +63,9 @@ INVALID_CREDENTIALS = "Invalid login or password"
 def limit_password_attempts(tenant_id: uuid.UUID, login: str) -> None:
     """Count one password check of a login; 429 over the limit.
 
-    One counter for every route that checks the password by login, so none of
-    them gives extra guesses.
+    One counter for ``POST /portal/login`` and ``POST /portal/recovery-email``,
+    so the second gives no extra guesses. ``POST /portal/login-by-email``
+    counts apart, in Redis, by IP and email.
     """
     allowed, retry_after = rate_limiter.check(
         f"portal_login:{tenant_id}:{login}", _LOGIN_RATE_LIMIT

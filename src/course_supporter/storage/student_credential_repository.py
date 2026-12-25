@@ -23,11 +23,13 @@ class StudentCredentialRepository:
     A credential is 1:1-optional with a Student; ``login`` is unique per
     tenant. Tenant isolation is enforced at the API layer.
 
-    Every change of the password, the recovery address or the access adds one
-    to ``session_version`` in the same statement or flush, which ends the
-    sessions issued before it; a change of the password or the address also
-    burns the unused recovery tokens of every purpose. Both are done here, not
-    in the routes, so that no caller can leave them out.
+    A change of the password, the recovery address or the access through this
+    class adds one to ``session_version`` in the same statement or flush, which
+    ends the sessions issued before it; a change of the password or the address
+    also burns the unused recovery tokens of every purpose. Both are done here,
+    not in the routes, so that no caller can leave them out. Only the student's
+    deletion writes these columns past this class: it needs neither, since it
+    deletes the tokens and ``students.deleted_at`` refuses every session.
 
     Lock order: the credential row first, then its tokens. A flow that decides
     by the credential and then writes tokens reads it with ``for_update``.

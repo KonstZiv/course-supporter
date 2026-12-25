@@ -246,19 +246,23 @@ starts with it, whatever its ending (``кожн`` — ``кожній``, ``кож
 never inside a word (``each`` is not in ``reach``). A sign that ends with a
 space is a whole word (``all`` — not ``allows``; ``без`` — not
 ``безпечно``); one of two words matches across any whitespace, and an
-apostrophe is either of the two in use. The one sign that is not one before
-some words is in :data:`_NO_SIGN_BEFORE`. The net only ever widens: a sign read
-where none was meant costs a kept "met", never a wrong one.
+apostrophe is either of the two in use. Two signs are not signs beside some
+words (:data:`_NO_SIGN_BESIDE`). The net only ever widens: a sign read where
+none was meant costs a kept "met", never a wrong one.
 """
 
-_NO_SIGN_BEFORE: Final[Mapping[str, str]] = MappingProxyType(
-    {"відповіда": r"льн|\w*\s+на(?!\w)"}
+_NO_SIGN_BESIDE: Final[Mapping[str, tuple[str, str]]] = MappingProxyType(
+    {
+        "відповіда": ("", r"(?!льн|\w*\s+на(?!\w))"),
+        "only ": (r"(?<!\w-)", ""),
+    }
 )
-"""What must not follow a sign, as a pattern right after it, by the sign.
+"""What must not stand right before and right after a sign, by the sign.
 
 ``відповіда`` is the agreement of two places («значення відповідають таблиці»),
 but followed by «на» it is an answer that is there («відповідає на питання»,
-DD-SP-DY) — an item of one file; «відповідальність» is another word.
+DD-SP-DY) — an item of one file; «відповідальність» is another word, and so is
+"read-only".
 """
 
 
@@ -268,9 +272,8 @@ def _sign_pattern(sign: str) -> str:
     body = body.replace("'", "['\u2019]")
     if sign.endswith(" "):
         body += r"(?!\w)"
-    if sign in _NO_SIGN_BEFORE:
-        body += f"(?!{_NO_SIGN_BEFORE[sign]})"
-    return rf"(?<!\w){body}"
+    before, after = _NO_SIGN_BESIDE.get(sign, ("", ""))
+    return rf"(?<!\w){before}{body}{after}"
 
 
 # One group a sign, so a match names the sign it is (:func:`whole_work_sign`).

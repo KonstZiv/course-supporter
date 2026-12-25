@@ -312,6 +312,13 @@ class TestTheHonestExamples:
         assert whole_work_sign(signed) == sign
         assert whole_work_sign(near) is None
 
+    @pytest.mark.parametrize(
+        "text",
+        ["The file is opened in read-only mode.", "The table is append-only."],
+    )
+    def test_only_inside_a_compound_is_another_word(self, text: str) -> None:
+        assert whole_work_sign(text) is None
+
     def test_either_apostrophe_is_read(self) -> None:
         assert whole_work_sign("The code doesn\u2019t call print().") == "doesn't"
 

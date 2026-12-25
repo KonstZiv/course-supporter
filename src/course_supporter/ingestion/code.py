@@ -26,7 +26,8 @@ union+dedup over segments. ``file_path`` (fourth anchor kind) is set
 per segment in Pass 2b.
 
 Inclusion = ``extract_archive_safely(classify=True)`` INCLUDED
-verdicts (extension whitelist + magic) refined by the typicality
+verdicts (extension whitelist + magic), less the files whose name says
+they may hold a secret, refined by the typicality
 filter (:mod:`course_supporter.ingestion.code_typicality`, F3): the
 KD18 dir-denylist layer + the file layer (lockfiles / minified /
 vendored / build-config) + the 4 MiB ``kept_single`` sanitary cap (F7).

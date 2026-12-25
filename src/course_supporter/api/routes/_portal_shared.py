@@ -360,9 +360,9 @@ def curated_rejection(
 
     * Stage 1 — ``safety_result`` with ``source='stage1'`` carries an
       ``ErrorCategory`` in ``category``: the extension, the magic, the
-      encoding, the budget, the file's name (``suspicious_file_name``). Of an
-      ``empty_document`` with files left closed, :func:`curated_not_opened`
-      says which and why.
+      encoding, the budget, the file's name (``suspicious_file_name``).
+      :func:`curated_not_opened` names the files left closed of an
+      ``empty_document`` and the member of an archive with a refused name.
     * Sanity — a ``mismatch`` status means the work did not answer the task;
       the code is the verdict itself.
     * Stage 2 — ``safety_result`` with ``source='stage2'`` and ``is_safe``
@@ -450,7 +450,7 @@ def curated_not_opened(
     verdict. A student whose archive was reviewed still needs to know that
     three of their files were not part of that review. Two refusals store
     their files there in the same shape, and they come back here: the doors'
-    own when nothing was left to read (``empty_document``) and the new path's
+    own (nothing left to read, a member's name refused) and the new path's
     of a project whose changes could none be read (``no_readable_changes``).
     """
     safety = submission.safety_result

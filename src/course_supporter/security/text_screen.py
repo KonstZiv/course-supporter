@@ -54,7 +54,7 @@ from course_supporter.security.file_type import detect_charset
 from course_supporter.security.normalization import nfc_for_storage, nfkc_for_security
 from course_supporter.security.policies import ScreenMode
 from course_supporter.security.regex_patterns import find_all, match_text
-from course_supporter.security.schemas import ScreenFlag
+from course_supporter.security.schemas import NotOpenedEntry, ScreenFlag
 from course_supporter.security.unicode_check import (
     ZERO_WIDTH,
     iter_suspicious,
@@ -149,6 +149,25 @@ def screen_text(
                 detail=exc.detail,
             )
         raise
+
+
+def screen_member_name(
+    name: str, *, mode: ScreenMode, size: int
+) -> tuple[ScreenFlag, ...]:
+    """The flags of the name of a file inside an archive.
+
+    A refusal names that file in ``not_opened``: the student has to rename it,
+    not the archive. Its name is shown escaped, for what refuses it is not seen.
+    """
+    try:
+        return screen_text(name, name=name, mode=mode, where="name").flags
+    except SecurityRejectedError as exc:
+        entry = NotOpenedEntry(
+            arcname=shown_source(name), reason=exc.category, size=size
+        )
+        raise SecurityRejectedError(
+            exc.category, exc.detail, not_opened=(entry,)
+        ) from exc
 
 
 def read_as_screened(

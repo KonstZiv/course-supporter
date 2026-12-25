@@ -194,9 +194,10 @@ class Stage1RejectionResult(BaseModel):
     value from the underlying ``SecurityRejectedError``; ``detail``
     is the human-readable detail string from the same exception.
 
-    ``not_opened`` names the files left closed when that is why nothing
-    remained to read (``EMPTY_DOCUMENT``), in the shape a passing verdict
-    keeps them in: the student is told which file it was and why.
+    ``not_opened`` names the files the refusal is about -- left closed with
+    nothing else to read (``EMPTY_DOCUMENT``), or a member whose name was
+    refused (``SUSPICIOUS_FILE_NAME``) -- in the shape a passing verdict keeps
+    them in: the student is told which file it was and why.
     """
 
     model_config = ConfigDict(extra="forbid")

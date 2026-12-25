@@ -94,7 +94,11 @@ from course_supporter.security.stage1 import (
     archive_kind_for_filename,
     screen_document_structure,
 )
-from course_supporter.security.text_screen import read_as_screened, screen_text
+from course_supporter.security.text_screen import (
+    read_as_screened,
+    screen_member_name,
+    screen_text,
+)
 from course_supporter.storage.project_base_repository import ProjectBaseRepository
 
 if TYPE_CHECKING:
@@ -572,7 +576,7 @@ def _screen_snapshot(
     authors = {entry.path: entry.hash for entry in base.included}
     with zipfile.ZipFile(io.BytesIO(canonical_zip)) as zf:
         for entry in manifest.included:
-            flags.extend(_name_flags(entry.path))
+            flags.extend(_name_flags(entry.path, entry.size))
             if entry.cls is EntryClass.BINARY:
                 continue
             raw = zf.read(entry.path)
@@ -610,7 +614,7 @@ def _screen_snapshot(
     for excluded in manifest.excluded:
         if excluded.reason is ExcludedReason.DENYLIST_DIR:
             continue
-        flags.extend(_name_flags(excluded.path))
+        flags.extend(_name_flags(excluded.path, excluded.size))
         if excluded.reason is ExcludedReason.MAY_CONTAIN_SECRETS:
             not_opened.append(
                 NotOpenedEntry(
@@ -665,8 +669,8 @@ def _base_document_text(raw: bytes) -> str | None:
     return None if isinstance(text, ErrorCategory) else text
 
 
-def _name_flags(path: str) -> tuple[ScreenFlag, ...]:
-    return screen_text(path, name=path, mode=_MODE, where="name").flags
+def _name_flags(path: str, size: int) -> tuple[ScreenFlag, ...]:
+    return screen_member_name(path, mode=_MODE, size=size)
 
 
 NO_CHANGES: Final = "no_changes"

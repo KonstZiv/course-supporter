@@ -214,7 +214,7 @@ before anything is saved; letters of any alphabet, spaces and emoji are allowed.
 **422.** The name of the file was refused, not its content; `details` gives the reason: the name is not
 in UTF-8, or it has hidden, control or text direction characters. Ask the student to rename the file
 and send it again. If a file inside an archive has such a name, the submission is accepted, and the
-check refuses it later.
+check refuses it later and names that file: it is the one to rename, not the archive.
 
 ## A student's comment {#student-note}
 

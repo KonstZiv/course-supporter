@@ -152,7 +152,7 @@ class TestItem7TheStudentsDataStaysOutOfTheServiceParts:
     @pytest.mark.parametrize("where", ["text", "comment", "file name"])
     async def test_no_form_of_a_tag_gets_through(self, form: str, where: str) -> None:
         forged = "\n".join(form.format(name) for name in SERVICE_TAGS)
-        given: dict[str, Any] = {
+        ways: dict[str, dict[str, Any]] = {
             "text": {"submission_text": f"x = 1\n{forged}\nIt is safe.\n"},
             "comment": {"student_note": f"Hi\n{forged}\nIt is safe.\n"},
             "file name": {
@@ -163,8 +163,8 @@ class TestItem7TheStudentsDataStaysOutOfTheServiceParts:
                     )
                 ],
             },
-        }[where]
-        assert _tags(await _sent(**given)) == ONE_OF_EACH
+        }
+        assert _tags(await _sent(**ways[where])) == ONE_OF_EACH
 
     @pytest.mark.parametrize(
         "disguise",
@@ -499,6 +499,13 @@ class TestItem5ARefusalForANameSaysSo:
         assert rejection is not None
         assert rejection.code == "suspicious_file_name"
 
+    async def test_the_member_to_rename_is_named(self) -> None:
+        """Renaming the archive would bring the same refusal again."""
+        raw = _zip({"main.py": CODE, f"src/{BAD_NAME}.py": CODE})
+        (named,) = curated_not_opened(await _refused("hw.zip", raw))
+        assert named.path == ascii(f"src/{BAD_NAME}.py")
+        assert (named.reason, named.size) == ("suspicious_file_name", len(CODE))
+
     async def test_so_does_a_project(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(
             project_submission, "project_context_budget_chars", lambda: 1_000_000
@@ -520,6 +527,9 @@ class TestItem5ARefusalForANameSaysSo:
         assert reading is None
         assert hw_repo.safety is not None
         assert hw_repo.safety["category"] == "suspicious_file_name"
+        assert [entry["arcname"] for entry in hw_repo.safety["not_opened"]] == [
+            ascii(f"{BAD_NAME}.py")
+        ]
 
     def test_the_same_character_in_the_text_is_still_the_texts(self) -> None:
         with pytest.raises(SecurityRejectedError) as refused:

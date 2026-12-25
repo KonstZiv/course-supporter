@@ -158,8 +158,9 @@ class SecurityRejectedError(Exception):
         detail: Human-readable explanation of the specific failure
             (e.g. ``"file size 31MB exceeds homework limit 20MB"``).
             Safe for inclusion in client-facing error responses.
-        not_opened: The files left closed, each with its reason, when that
-            is why nothing remained to read; empty for every other refusal.
+        not_opened: The files the refusal is about, each with its reason:
+            those left closed when nothing else remained to read, or the
+            member of an archive whose name was refused. Empty otherwise.
         ctx: Optional audit context attached post-raise via
             :meth:`enrich`. ``None`` until consumer-side enriches.
     """

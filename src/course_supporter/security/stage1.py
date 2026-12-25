@@ -120,14 +120,16 @@ from course_supporter.security.policies import (
     CODE_EXTENSIONS,
     ContextPolicy,
     Conveyor,
-    ScreenMode,
     get_max_size_for_extension,
     is_secret_file_name,
     is_text_file_name,
     policy_for,
 )
 from course_supporter.security.schemas import NotOpenedEntry, ScreenFlag
-from course_supporter.security.text_screen import ScreenedText, screen_text
+from course_supporter.security.text_screen import (
+    screen_member_name,
+    screen_text,
+)
 
 # Extensions decoded and run through the text content pipeline (charset,
 # unicode hard-reject, prompt-injection pre-screen).
@@ -309,7 +311,9 @@ def run_stage1(
         # never screened names and does not start here.
         name_flags: tuple[ScreenFlag, ...] = ()
         if policy.text_screen_mode == "signal":
-            name_flags = _screen_name(filename, mode=policy.text_screen_mode)
+            name_flags = screen_text(
+                filename, name=filename, mode=policy.text_screen_mode, where="name"
+            ).flags
             if is_secret_file_name(filename):
                 raise SecurityRejectedError(
                     ErrorCategory.EMPTY_DOCUMENT,
@@ -516,7 +520,12 @@ def _handle_archive_input(
             # the list of what was not opened -- so it meets the same screen
             # as the member's text (task 11, decision 7): a direction override
             # in a name refuses the submission, a trigger phrase is a flag.
-            flags.extend(_screen_name(entry.arcname, mode=mode))
+            size = (
+                entry.declared_size
+                if isinstance(entry, ClassifiedEntry)
+                else len(entry.content)
+            )
+            flags.extend(screen_member_name(entry.arcname, mode=mode, size=size))
             if is_secret_file_name(entry.arcname):
                 # Named, never read (decision 6): whatever else the name or
                 # the extension would allow, this file is not opened.
@@ -524,9 +533,7 @@ def _handle_archive_input(
                     NotOpenedEntry(
                         arcname=entry.arcname,
                         reason=ErrorCategory.MAY_CONTAIN_SECRETS,
-                        size=entry.declared_size
-                        if isinstance(entry, ClassifiedEntry)
-                        else len(entry.content),
+                        size=size,
                     )
                 )
                 continue
@@ -791,9 +798,3 @@ def archive_kind_for_filename(
 def _is_text_extension(extension: str) -> bool:
     """``True`` if ``extension`` requires the text-content pipeline."""
     return extension.lower() in _TEXT_EXTENSIONS
-
-
-def _screen_name(name: str, *, mode: ScreenMode) -> tuple[ScreenFlag, ...]:
-    """A file's name -- the upload's or a member's -- through the text screen."""
-    screened: ScreenedText = screen_text(name, name=name, mode=mode, where="name")
-    return screened.flags

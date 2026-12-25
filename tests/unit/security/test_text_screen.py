@@ -215,7 +215,7 @@ class TestTheShapesOfTheFlags:
         text = render_flags_for_stage2(self._flags(FLAG_STAGE2_LIMIT + 3))
         lines = text.splitlines()
         assert len(lines) == FLAG_STAGE2_LIMIT + 1
-        assert lines[0] == "- a.py · line 1 · instruction_override"
+        assert lines[0] == "- 'a.py' · line 1 · instruction_override"
         assert lines[-1] == "… 3 more"
 
     def test_nothing_to_say_is_an_empty_hint(self) -> None:

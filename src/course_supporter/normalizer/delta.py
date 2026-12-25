@@ -10,6 +10,7 @@ collide here.
 from __future__ import annotations
 
 from course_supporter.normalizer.models import Delta, Manifest
+from course_supporter.security.policies import is_secret_file_name
 
 
 def compute_delta(base: Manifest, sub: Manifest) -> Delta:
@@ -32,9 +33,15 @@ def compute_delta(base: Manifest, sub: Manifest) -> Delta:
     An empty ``base`` (no INCLUDED entries) yields every submission path
     as ``new`` (KD18: base absent -> delta is "all new"). All tuples are
     sorted for determinism.
+
+    A file whose name says it may hold a secret counts as excluded on both
+    sides, whatever its manifest says: a manifest stored before the name
+    joined the list still includes it, and compared as stored it would read
+    as "the student deleted ``credentials.json``" when it is the rule that
+    changed.
     """
-    base_hashes = {entry.path: entry.hash for entry in base.included}
-    sub_hashes = {entry.path: entry.hash for entry in sub.included}
+    base_hashes = _kept_hashes(base)
+    sub_hashes = _kept_hashes(sub)
 
     changed = tuple(
         sorted(
@@ -46,9 +53,7 @@ def compute_delta(base: Manifest, sub: Manifest) -> Delta:
     new = tuple(sorted(path for path in sub_hashes if path not in base_hashes))
     deleted = tuple(sorted(path for path in base_hashes if path not in sub_hashes))
 
-    base_excluded = {entry.path for entry in base.excluded}
-    sub_excluded = {entry.path for entry in sub.excluded}
-    hygiene_new_excluded = tuple(sorted(sub_excluded - base_excluded))
+    hygiene_new_excluded = tuple(sorted(_excluded_paths(sub) - _excluded_paths(base)))
 
     return Delta(
         changed=changed,
@@ -56,3 +61,17 @@ def compute_delta(base: Manifest, sub: Manifest) -> Delta:
         deleted=deleted,
         hygiene_new_excluded=hygiene_new_excluded,
     )
+
+
+def _kept_hashes(manifest: Manifest) -> dict[str, str]:
+    return {
+        entry.path: entry.hash
+        for entry in manifest.included
+        if not is_secret_file_name(entry.path)
+    }
+
+
+def _excluded_paths(manifest: Manifest) -> set[str]:
+    return {entry.path for entry in manifest.excluded} | {
+        entry.path for entry in manifest.included if is_secret_file_name(entry.path)
+    }

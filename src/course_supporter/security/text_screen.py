@@ -23,10 +23,11 @@ Interface:
     :class:`~course_supporter.security.exceptions.SecurityRejectedError`.
     :func:`read_as_screened` -- the text :func:`screen_text` reads, for a
     text that is searched and never reaches a model, without the screen.
-    :func:`order_flags` and :func:`render_flags_for_stage2` are the two
+    :func:`trail_flags` and :func:`render_flags_for_stage2` are the two
     shapes a submission's flags take afterwards: the trace (capped at
     :data:`FLAG_TRAIL_LIMIT`) and the hint Stage 2 reads (capped at
-    :data:`FLAG_STAGE2_LIMIT`).
+    :data:`FLAG_STAGE2_LIMIT`). Both take the phrases first, so zero-width
+    characters never crowd one out of the cap.
 
 Pipeline order (cheap-fail-fast, the order Stage 1 has always used):
     1. recovery of the encoding, for bytes (``charset_recovery``);
@@ -67,6 +68,9 @@ FLAG_TRAIL_LIMIT: Final[int] = 200
 
 FLAG_STAGE2_LIMIT: Final[int] = 50
 """Flags shown to Stage 2; the rest is one ``… N more`` line."""
+
+SHOWN_SOURCE_LIMIT: Final[int] = 120
+"""Characters of a flag's source the hint shows; a longer one loses its middle."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -232,29 +236,61 @@ def order_flags(flags: Iterable[ScreenFlag]) -> tuple[ScreenFlag, ...]:
     )
 
 
+def _capped(
+    flags: Iterable[ScreenFlag], limit: int
+) -> tuple[tuple[ScreenFlag, ...], int]:
+    """The flags a cap keeps, and how many it leaves out: the phrases first.
+
+    A zero-width character is common and harmless on its own, and one file
+    full of them could fill the whole cap ahead of the one phrase that
+    matters. So they take only the places the phrases leave. Within each of
+    the two groups the order is :func:`order_flags`.
+    """
+    ordered = sorted(order_flags(flags), key=lambda f: f.category == ZERO_WIDTH)
+    return tuple(ordered[:limit]), max(0, len(ordered) - limit)
+
+
 def trail_flags(flags: Iterable[ScreenFlag]) -> tuple[list[ScreenFlag], int]:
     """The flags a submission's trace keeps, and how many the cap left out."""
-    ordered = order_flags(flags)
-    return list(ordered[:FLAG_TRAIL_LIMIT]), max(0, len(ordered) - FLAG_TRAIL_LIMIT)
+    kept, omitted = _capped(flags, FLAG_TRAIL_LIMIT)
+    return list(kept), omitted
 
 
 def render_flags_for_stage2(flags: Iterable[ScreenFlag]) -> str:
     """The hint Stage 2 reads: one line per flag, then ``… N more``.
 
-    Location and category only -- the fragment is never quoted, so the hint
-    cannot itself carry what it points at. Empty when there is nothing.
+    Source, location and category; the text of a file is never quoted. The
+    source is the one part a student writes -- a file's name, which may be the
+    very thing flagged -- so it is shown as a quoted literal
+    (:func:`_shown_source`): it adds no line to a block the prompt calls the
+    platform's, and it cannot pose as the rest of its own line. Empty when
+    there is nothing.
     """
-    ordered = order_flags(flags)
-    lines = [_describe(flag) for flag in ordered[:FLAG_STAGE2_LIMIT]]
-    rest = len(ordered) - FLAG_STAGE2_LIMIT
-    if rest > 0:
-        lines.append(f"… {rest} more")
+    kept, omitted = _capped(flags, FLAG_STAGE2_LIMIT)
+    lines = [_describe(flag) for flag in kept]
+    if omitted:
+        lines.append(f"… {omitted} more")
     return "\n".join(lines)
 
 
 def _describe(flag: ScreenFlag) -> str:
     place = "file name" if flag.where == "name" else f"line {flag.line}"
-    return f"- {flag.source} · {place} · {flag.category}"
+    return f"- {_shown_source(flag.source)} · {place} · {flag.category}"
+
+
+def _shown_source(source: str) -> str:
+    """A flag's source on one bounded line, in quotes it cannot close.
+
+    ``repr`` escapes the quote, the backslash and every character that is not
+    printable: line and paragraph separators, zero-width characters. Letters
+    of any alphabet, spaces and emoji stay as they are. Cut before it is
+    quoted, so the cut never falls inside an escape; both ends are kept,
+    because a long path is told by its last part.
+    """
+    if len(source) > SHOWN_SOURCE_LIMIT:
+        half = SHOWN_SOURCE_LIMIT // 2
+        source = f"{source[:half]}…{source[-half:]}"
+    return repr(source)
 
 
 def _recover(content: bytes, *, name: str, languages: Sequence[str]) -> tuple[str, str]:

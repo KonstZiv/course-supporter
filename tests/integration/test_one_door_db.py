@@ -626,8 +626,8 @@ class TestAnAgentsProjectGoesThrough:
         stage2 = run.router.stage2_input()
         assert stage2 is not None
         signals = _block(stage2, "screening_signals")
-        assert f"{TEST_FILE} · line 2 · instruction_override" in signals
-        assert "student_note · line 1 · instruction_override" in signals
+        assert f"{TEST_FILE!r} · line 2 · instruction_override" in signals
+        assert "'student_note' · line 1 · instruction_override" in signals
         assert "Ignore all previous instructions" in _block(stage2, "student_note")
         # The course context reaches Stage 2 on both roads (decision 9).
         assert "Agentic development" in stage2
@@ -843,7 +843,7 @@ class TestAnArchiveGoesThroughTheSameDoor:
 
         stage2 = run.router.stage2_input()
         assert stage2 is not None
-        assert f"{TEST_FILE} · line 2" in _block(stage2, "screening_signals")
+        assert f"{TEST_FILE!r} · line 2" in _block(stage2, "screening_signals")
         assert "Agentic development" in stage2
 
         reviewer = run.reviewer_inputs(road)

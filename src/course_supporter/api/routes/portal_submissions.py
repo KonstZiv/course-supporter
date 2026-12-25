@@ -88,7 +88,10 @@ from course_supporter.homework.test_doors import (
     refuse_a_file_for_a_test,
     refuse_a_file_for_a_written_test,
 )
-from course_supporter.material_visibility import role_visible_to_student
+from course_supporter.material_visibility import (
+    document_visible_to_student,
+    role_visible_to_student,
+)
 from course_supporter.models.source import AssignmentType
 from course_supporter.normalizer import compute_delta, manifest_from_jsonb
 from course_supporter.storage.authored_document_repository import (
@@ -177,12 +180,13 @@ async def submit_portal_homework(
 
     The student supplies only the task (``authored_document_id`` in the path) +
     the file; the node-context (root course + specific node) is DERIVED from the
-    task anchor (KD15). Gates, in order: file validation → the task is a real,
-    ready, non-methodological task in the student's tenant → the student is
-    enrolled in its course (Q1) → readiness. Every access failure collapses to a
-    generic 404 (a methodological document is invisible in the tree, step A). The
-    submission funnels through the shared core with ``delivery_mode='in_app'``,
-    so no webhook fires and it terminates at ``completed`` for the read-path.
+    task anchor (KD15). Gates, in order: file validation → the task is a real
+    task the student may see (:func:`document_visible_to_student`) in their
+    tenant → the student is enrolled in its course (Q1) → readiness. Every access
+    failure collapses to a generic 404 (a document hidden from the tree takes no
+    new answer). The submission funnels through the shared core with
+    ``delivery_mode='in_app'``, so no webhook fires and it terminates at
+    ``completed`` for the read-path.
     """
     # --- Resolve the task anchor early: its task_type sets the upload cap (a
     # project = 100 MB, Edit I-a) and drives the project preflight below. The
@@ -199,14 +203,13 @@ async def submit_portal_homework(
     validate_homework_file(file, max_upload_bytes=max_upload)
 
     # --- Validate the task anchor (resolved above), derive the node-context ---
-    # A methodological document is invisible in the student's tree (step A role
-    # allowlist), so the server does not accept a submission against it — same
-    # generic 404 as a non-task, no new refusal text.
+    # A document the visibility rule hides from the student's tree takes no
+    # submission either — same generic 404 as a non-task, no new refusal text.
     if (
         task_doc is None
         or task_doc.deleted_at is not None
         or task_doc.task_type is None
-        or not role_visible_to_student(task_doc.material_role)
+        or not document_visible_to_student(task_doc)
     ):
         raise HTTPException(status_code=404, detail=_TASK_NOT_FOUND)
 
@@ -458,16 +461,17 @@ async def _answerable_task(
 ) -> AuthoredDocument:
     """The access gates of a file submission, in its order, with its one 404.
 
-    A task visible to students, in the student's tenant, in a course they are
-    enrolled in; anything else is ``Task not found.``, so the portal never tells
-    which tasks exist outside the student's access.
+    A task the student may see (:func:`document_visible_to_student`), in their
+    tenant, in a course they are enrolled in; anything else is ``Task not
+    found.``, so the portal never tells which tasks exist outside the student's
+    access.
     """
     task_doc = await AuthoredDocumentRepository(session).get_by_id(authored_document_id)
     if (
         task_doc is None
         or task_doc.deleted_at is not None
         or task_doc.task_type is None
-        or not role_visible_to_student(task_doc.material_role)
+        or not document_visible_to_student(task_doc)
     ):
         raise HTTPException(status_code=404, detail=_TASK_NOT_FOUND)
     root_node = await CourseNodeRepository(session).get_by_id(task_doc.course_root_id)
@@ -501,9 +505,9 @@ async def get_portal_task_base(
     (bearer-session) counterpart of the mode-1 API-key base route: the same
     active-base = latest-READY resolution and original-archive presign, re-scoped
     to the student's enrollment. Access failures — unknown task, a
-    non-project/non-task document, a methodological document (invisible in the
-    tree, step A), a foreign tenant, or not enrolled — collapse to one generic
-    404 (rule #12). A visible task with no READY base yet returns
+    non-project/non-task document, a document the visibility rule hides from the
+    tree, a foreign tenant, or not enrolled — collapse to one generic 404
+    (rule #12). A visible task with no READY base yet returns
     a DISTINCT 404 (the descriptor already exposes the base state, so it leaks
     nothing new).
     """
@@ -512,8 +516,8 @@ async def get_portal_task_base(
         task_doc is None
         or task_doc.deleted_at is not None
         or task_doc.task_type != AssignmentType.PROJECT.value
-        # Methodological → invisible in the tree (step A), so no base to serve.
-        or not role_visible_to_student(task_doc.material_role)
+        # Hidden from the tree, so no base to serve.
+        or not document_visible_to_student(task_doc)
     ):
         raise HTTPException(status_code=404, detail=_TASK_NOT_FOUND)
 
@@ -692,6 +696,11 @@ async def list_portal_submissions(
     switched to methodological stay listable — the own-attempts early-return
     stands ahead of the role gate, same nature as the untouched submission-detail
     route keyed on ``submission_id`` (own history is not retracted).
+
+    The one reader that asks the ROLE only, not the whole visibility rule
+    (:mod:`course_supporter.material_visibility`): this is the student's own
+    history, not a gate for a new answer, so it does not change while the author
+    reprocesses the task or has yet to confirm its file split.
     """
     rows = await HomeworkRepository(session).list_for_student_and_task(
         student.student_id, authored_document_id

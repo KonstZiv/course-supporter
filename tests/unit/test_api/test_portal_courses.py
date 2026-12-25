@@ -24,6 +24,7 @@ from course_supporter.auth.context import StudentContext
 from course_supporter.models.source import MaterialRole, MaterialState
 from course_supporter.storage.course_node_repository import CourseNodeRepository
 from course_supporter.storage.homework_repository import HomeworkRepository
+from course_supporter.storage.orm import AuthoredDocument
 from course_supporter.storage.project_base_repository import ProjectBaseRepository
 from course_supporter.storage.student_enrollment_repository import (
     StudentEnrollmentRepository,
@@ -133,6 +134,8 @@ def _doc(
     doc.deleted_at = deleted_at
     doc.created_at = datetime.now(UTC)
     doc.material_role = material_role
+    # The visibility rule reads it; a bare MagicMock would hand out a mock.
+    doc.awaiting_author = False
     return doc
 
 
@@ -143,7 +146,7 @@ def _node(
     parent_id: uuid.UUID | None = None,
     tenant_id: uuid.UUID = STUB_TENANT_ID,
     deleted_at: object | None = None,
-    documents: list[MagicMock] | None = None,
+    documents: list[MagicMock] | list[AuthoredDocument] | None = None,
     children: list[MagicMock] | None = None,
     node_id: uuid.UUID | None = None,
     default_language: str | None = "ukr",
@@ -535,6 +538,47 @@ class TestPortalMaterialsRoleFilter:
         labels = [d["label"] for d in body["documents"]]
         assert labels == ["ok.pdf"]
         assert [c["title"] for c in body["children"]] == ["Section 1"]
+
+    async def test_an_archive_awaiting_its_author_is_not_shown(
+        self, client: AsyncClient
+    ) -> None:
+        """A code archive appears once the author confirmed its file split.
+
+        Real documents, not mocks: all three are ``ready`` by ``state``, and
+        what tells them apart is derived from ``file_roles``.
+        """
+        proposal = {"files": {}, "tree_digest": "d1"}
+        root = _node(
+            documents=[
+                AuthoredDocument(
+                    id=uuid.uuid4(),
+                    source_type="code",
+                    filename=filename,
+                    order=order,
+                    created_at=datetime.now(UTC),
+                    material_role=MaterialRole.EDUCATIONAL.value,
+                    file_roles=file_roles,
+                )
+                for order, (filename, file_roles) in enumerate(
+                    {
+                        "unconfirmed.zip": {"proposal": proposal},
+                        "changed.zip": {
+                            "proposal": proposal,
+                            "decision": {"files": {}, "tree_digest": "d0"},
+                        },
+                        "confirmed.zip": {
+                            "proposal": proposal,
+                            "decision": {"files": {}, "tree_digest": "d1"},
+                        },
+                    }.items()
+                )
+            ]
+        )
+        get_by_id, enrolled, subtree, subs, bases = _gate_ok(root, [root], [])
+        with get_by_id, enrolled, subtree, subs, bases:
+            resp = await client.get(_materials_url(root.id))
+        assert resp.status_code == 200
+        assert [d["label"] for d in resp.json()["documents"]] == ["confirmed.zip"]
 
     async def test_derived_label_fallback(self, client: AsyncClient) -> None:
         """A document with no filename → '{source_type} #{order}'."""

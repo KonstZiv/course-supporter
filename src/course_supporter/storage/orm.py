@@ -24,9 +24,11 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    and_,
     case,
     func,
     inspect,
+    or_,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -633,6 +635,40 @@ class AuthoredDocument(SoftDeleteMixin, Base):
             else_=MaterialState.READY.value,
         )
 
+    @hybrid_property
+    def awaiting_author(self) -> bool:
+        """Whether a file-role proposal waits for the author's decision (№21).
+
+        The signal alone, apart from :attr:`state`: such a document reads
+        ``ready`` there. A hybrid like it (xg5): on a loaded document
+        ``is_awaiting_author`` answers, on the class
+        :meth:`_awaiting_author_expression` does in SQL.
+        """
+        return is_awaiting_author(self.file_roles)
+
+    @awaiting_author.inplace.expression
+    @classmethod
+    def _awaiting_author_expression(cls) -> ColumnElement[bool]:
+        """``is_awaiting_author`` in SQL, branch for branch; never NULL.
+
+        ``->>`` gives NULL for a missing key and for a JSON null, and ``{}``
+        for an empty object — each is "absent", as Python's truthiness has it.
+        Digests compare as Python's ``!=`` does: two missing ones are equal.
+        The two forms are locked together by
+        ``test_visibility_in_sql_is_the_python_rule``.
+        """
+        proposal = cls.file_roles["proposal"]
+        decision = cls.file_roles["decision"]
+        return and_(
+            func.coalesce(proposal.astext, "{}") != "{}",
+            or_(
+                func.coalesce(decision.astext, "{}") == "{}",
+                decision["tree_digest"].astext.is_distinct_from(
+                    proposal["tree_digest"].astext
+                ),
+            ),
+        )
+
     @property
     def processing_phase(self) -> str:
         """L3 external phase — the queued/processing split ``state`` collapses.
@@ -642,8 +678,8 @@ class AuthoredDocument(SoftDeleteMixin, Base):
         the in-flight ``pending`` case splits into ``queued`` (worker has not
         taken the job) vs ``processing`` (worker took it), read from the
         in-flight ``Job.status`` via :attr:`pending_job`. №21 adds
-        ``awaiting_author`` (derived from :attr:`file_roles` via
-        ``is_awaiting_author``) between the in-flight split and ``ready`` — an
+        ``awaiting_author`` (:attr:`awaiting_author`, derived from
+        :attr:`file_roles`) between the in-flight split and ``ready`` — an
         uncovered prep proposal outranks a stale ``ready``.
 
         ``pending_job`` MUST be eager-loaded on every path that serialises this
@@ -662,7 +698,7 @@ class AuthoredDocument(SoftDeleteMixin, Base):
         return derive_processing_phase(
             self.error_message,
             job.status if job is not None else None,
-            awaiting_author=is_awaiting_author(self.file_roles),
+            awaiting_author=self.awaiting_author,
         )
 
     # ── Timestamps ──

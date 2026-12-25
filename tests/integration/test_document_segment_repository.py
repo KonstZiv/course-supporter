@@ -34,15 +34,20 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import null, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from course_supporter.ingestion.base import ProcessingError
 from course_supporter.ingestion.schemas import DocumentSegmentDraft, VisualSceneRef
 from course_supporter.jobs.job_type import JOB_SUBJECT_TYPE, JobType
+from course_supporter.material_visibility import (
+    document_visible_in_sql,
+    document_visible_to_student,
+)
 from course_supporter.models.source import (
     ChunkType,
     ContentChunk,
+    MaterialRole,
     SourceDocument,
     SourceType,
 )
@@ -481,6 +486,11 @@ async def _seed_child(
     return node
 
 
+# SQL NULL, what the column holds until the prep job has run; a plain ``None``
+# would be stored as a JSON null.
+_NEVER_PREPARED = null()
+
+
 async def _seed_material(
     session: AsyncSession,
     node: CourseNode,
@@ -494,6 +504,7 @@ async def _seed_material(
     deleted: bool = False,
     error_message: str | None = None,
     in_flight: bool = False,
+    file_roles: Any = _NEVER_PREPARED,
 ) -> AuthoredDocument:
     """Create an AuthoredDocument on ``node`` rooted at ``root``.
 
@@ -510,6 +521,7 @@ async def _seed_material(
         material_role=material_role,
         task_type=task_type,
         error_message=error_message,
+        file_roles=file_roles,
     )
     if deleted:
         doc.deleted_at = datetime.now(UTC)
@@ -1066,12 +1078,56 @@ _NOT_A_CANDIDATE: dict[str, dict[str, dict[str, Any]]] = {
     "document_deleted": {"material": {"deleted": True}},
     "document_failed_not_in_portal": {"material": {"error_message": "boom"}},
     "document_processing_not_in_portal": {"material": {"in_flight": True}},
+    "document_awaiting_author_not_in_portal": {
+        "material": {"file_roles": {"proposal": {"files": {}, "tree_digest": "d1"}}}
+    },
     "summary_pending": {"summary": {"status": "pending"}},
     "summary_failed": {"summary": {"status": "failed"}},
     "summary_inactive": {"summary": {"deleted": True}},
     "segment_deleted": {"segment": {"deleted": True}},
     "segment_auxiliary": {"segment": {"is_auxiliary": True}},
     "concept_only_secondary": {"segment": {"main": [], "secondary": ["nav"]}},
+}
+
+
+# The three states of a document, by what makes each (``AuthoredDocument.state``).
+_STATES: dict[str, dict[str, Any]] = {
+    "ready": {},
+    "pending": {"in_flight": True},
+    "error": {"error_message": "boom"},
+}
+
+# ``file_roles`` and whether it waits for the author (``is_awaiting_author``).
+_FILE_ROLES: dict[str, tuple[Any, bool]] = {
+    "never_prepared": (_NEVER_PREPARED, False),
+    "json_null": (None, False),
+    "empty": ({}, False),
+    "proposal_null": ({"proposal": None}, False),
+    "proposal_empty": ({"proposal": {}}, False),
+    "decision_alone": ({"decision": {"tree_digest": "d1"}}, False),
+    "proposal_alone": ({"proposal": {"tree_digest": "d1"}}, True),
+    "decision_null": ({"proposal": {"tree_digest": "d1"}, "decision": None}, True),
+    "decision_empty": ({"proposal": {"tree_digest": "d1"}, "decision": {}}, True),
+    "decision_covers": (
+        {"proposal": {"tree_digest": "d1"}, "decision": {"tree_digest": "d1"}},
+        False,
+    ),
+    "decision_of_another_tree": (
+        {"proposal": {"tree_digest": "d2"}, "decision": {"tree_digest": "d1"}},
+        True,
+    ),
+    "decision_without_digest": (
+        {"proposal": {"tree_digest": "d1"}, "decision": {"files": {"a": "full"}}},
+        True,
+    ),
+    "proposal_without_digest": (
+        {"proposal": {"files": {"a": {}}}, "decision": {"tree_digest": "d1"}},
+        True,
+    ),
+    "neither_has_a_digest": (
+        {"proposal": {"files": {"a": {}}}, "decision": {"files": {"a": "full"}}},
+        False,
+    ),
 }
 
 
@@ -1104,17 +1160,51 @@ class TestSearchCandidateFilters:
 
         assert [h.segment_id for h in hits] == [candidate.id]
 
+    async def test_an_archive_awaiting_its_author_gives_no_candidates(
+        self, db_session: AsyncSession, seed_tenant: Tenant
+    ) -> None:
+        """Neither reader of the course offers it; a covering decision opens it.
+
+        The document is ``ready`` by ``state`` and still carries the segments
+        of its previous processing.
+        """
+        root = await _seed_root(db_session, seed_tenant)
+        proposal = {"files": {}, "tree_digest": "d1"}
+        confirmed = await _seed_case(
+            db_session,
+            root,
+            {
+                "material": {
+                    "file_roles": {
+                        "proposal": proposal,
+                        "decision": {"files": {}, "tree_digest": "d1"},
+                    }
+                }
+            },
+        )
+        await _seed_case(
+            db_session, root, {"material": {"file_roles": {"proposal": proposal}}}
+        )
+
+        repo = DocumentSegmentRepository(db_session)
+        listed = await repo.list_candidates(course_root_id=root.id)
+        found = await repo.search_by_concepts(course_root_id=root.id, concepts=["nav"])
+
+        assert [s.segment_id for s in listed.segments] == [confirmed.id]
+        assert [h.segment_id for h in found] == [confirmed.id]
+
     async def test_visibility_is_the_portal_rule(
         self,
         db_session: AsyncSession,
         seed_tenant: Tenant,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """Search and portal read both visibility rules from one source.
+        """Search and portal read the visibility rule from one source.
 
         The portal routes hold the very functions of ``material_visibility``
-        -- the role rule and the course tree's state rule -- and changing a
-        rule there changes what the search selects.
+        -- the whole rule, and the role rule for the one reader of a student's
+        own history -- and changing a part there changes what the search
+        selects.
         """
         from course_supporter import material_visibility
         from course_supporter.api.routes import (
@@ -1125,13 +1215,13 @@ class TestSearchCandidateFilters:
 
         # Each rule, and the routes that must hold that very function. Read
         # through ``vars``: the routes import the rules, they do not export them.
-        held_by: dict[Callable[[str], bool], tuple[ModuleType, ...]] = {
-            material_visibility.role_visible_to_student: (
+        held_by: dict[Callable[..., bool], tuple[ModuleType, ...]] = {
+            material_visibility.document_visible_to_student: (
                 portal_courses,
                 portal_materials,
                 portal_submissions,
             ),
-            material_visibility.state_visible_to_student: (portal_courses,),
+            material_visibility.role_visible_to_student: (portal_submissions,),
         }
         for rule, portal_routes in held_by.items():
             for portal_route in portal_routes:
@@ -1170,6 +1260,51 @@ class TestSearchCandidateFilters:
             lambda state: state in ("ready", "pending"),
         )
         assert await found() == {educational.id, processing.id}
+
+    async def test_visibility_in_sql_is_the_python_rule(
+        self, db_session: AsyncSession, seed_tenant: Tenant
+    ) -> None:
+        """The rule as a query condition equals the rule on a loaded document.
+
+        Every branch of ``file_roles`` under each role and each state: the
+        ``awaiting_author`` signal and the whole rule must come out the same
+        in both forms, and the same as stated here.
+        """
+        root = await _seed_root(db_session, seed_tenant)
+        seeded: dict[uuid.UUID, tuple[str, str, str]] = {}
+        for role in MaterialRole:
+            for state, fields in _STATES.items():
+                for case, (file_roles, _) in _FILE_ROLES.items():
+                    doc = await _seed_material(
+                        db_session,
+                        root,
+                        root,
+                        material_role=role.value,
+                        file_roles=file_roles,
+                        **fields,
+                    )
+                    seeded[doc.id] = (role.value, state, case)
+
+        # Read back, so the Python form too answers about the stored value.
+        rows = await db_session.execute(
+            select(
+                AuthoredDocument,
+                AuthoredDocument.awaiting_author,
+                document_visible_in_sql(AuthoredDocument),
+            )
+            .where(AuthoredDocument.id.in_(seeded))
+            .execution_options(populate_existing=True)
+        )
+        checked = 0
+        for doc, awaits_in_sql, shown_in_sql in rows.tuples():
+            inputs = role_value, state, case = seeded[doc.id]
+            awaits = _FILE_ROLES[case][1]
+            shown = role_value == "educational" and state == "ready" and not awaits
+            in_python = (doc.awaiting_author, document_visible_to_student(doc))
+            assert (inputs, in_python) == (inputs, (awaits, shown))
+            assert (inputs, (awaits_in_sql, shown_in_sql)) == (inputs, (awaits, shown))
+            checked += 1
+        assert checked == len(seeded)
 
     async def test_document_state_in_sql_is_the_portal_state(
         self, db_session: AsyncSession, seed_tenant: Tenant

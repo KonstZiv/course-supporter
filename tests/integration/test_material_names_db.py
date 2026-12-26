@@ -548,6 +548,21 @@ class TestDeletion:
         assert row["cost_usd"] == _COST_USD
         assert row["task_label"].startswith("інформація видалена автором ")
 
+    @pytest.mark.parametrize(
+        "body", [{"title": _AUTHORS}, {"task_type": "short_task"}], ids=["name", "kind"]
+    )
+    async def test_a_deleted_material_takes_no_edit(
+        self, world: World, body: dict[str, str]
+    ) -> None:
+        """A 404: the database refuses the UPDATE, and that was a server error."""
+        await _request("DELETE", f"/documents/{world.task}")
+
+        refused = await _rename(world.task, **body)
+
+        assert refused.status_code == 404, refused.text
+        row = await _cost_row(world, world.task)
+        assert row["task_label"].startswith("інформація видалена автором ")
+
 
 class TestAHiddenMaterial:
     """Hidden from the student, it gives away nothing its summary says."""

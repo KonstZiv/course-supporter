@@ -1566,13 +1566,13 @@ async def update_document(
 ) -> AuthoredDocumentResponse:
     """Update document metadata (title, material_role and/or task_type).
 
-    Only fields explicitly sent in the request body are updated.
-    Pass ``task_type: null`` to clear the task flag; omit the field
-    to keep the current value. A ``title`` is the author's own name for the
-    material, which no reprocessing changes; ``title: null`` drops it, and the
-    material is called by its active summary again. The name passes the strict
-    text screen, 400 ``SECURITY_REJECTED`` if it refuses it, and is stored as
-    the screen returns it.
+    Only fields explicitly sent in the request body are updated; a deleted
+    material takes none, 404. Pass ``task_type: null`` to clear the task flag;
+    omit the field to keep the current value. A ``title`` is the author's own
+    name for the material, which no reprocessing changes; ``title: null`` drops
+    it, and the material is called by its active summary again. The name passes
+    the strict text screen, 400 ``SECURITY_REJECTED`` if it refuses it, and is
+    stored as the screen returns it.
 
     A test written in the system keeps its kind, its role and a name, and a
     refused request changes nothing: a ``task_type`` other than ``test`` is 422
@@ -1587,6 +1587,10 @@ async def update_document(
     document = await _require_document_for_tenant(
         document_repo, node_repo, document_id, tenant.tenant_id
     )
+    # A deleted material takes no edit, least of all a name: the database refuses
+    # the UPDATE of its row, which would otherwise surface as a server error.
+    if document.deleted_at is not None:
+        raise HTTPException(status_code=404, detail=_DOCUMENT_NOT_FOUND)
 
     fields_set = body.model_fields_set
     if not fields_set:

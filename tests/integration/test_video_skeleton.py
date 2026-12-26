@@ -33,6 +33,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from structlog.testing import capture_logs
 
 from course_supporter.api.tasks import arq_ingest_material
 from course_supporter.ingestion.base import ProcessingError
@@ -69,6 +70,7 @@ _HEAVY = "course_supporter.api.tasks.create_heavy_steps"
 _WORK_WINDOW = "course_supporter.job_priority.check_work_window"
 _STAGE2 = "course_supporter.security.stage2.run_stage2_safety_check"
 _PKG = "course_supporter.ingestion.video_pipeline"
+_RUN = f"{_PKG}.media._run"
 _PROBE = f"{_PKG}.media.probe_metadata"
 _EXTRACT = f"{_PKG}.media.extract_audio"
 _STEP3 = f"{_PKG}.steps.step_3_detection"
@@ -402,6 +404,45 @@ class TestVideoTopology:
                 )
             ).scalar_one_or_none()
         assert summary is None, "no DocumentSummary should persist on failure"
+
+    async def test_signed_url_stays_out_of_error_message_and_log(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        committed_seeds: dict[str, uuid.UUID],
+    ) -> None:
+        """yt-dlp repeats the URL in its error; its signature must go no further."""
+        url = "https://cdn.example.com/lecture?X-Amz-Signature=SIGNED"
+        mid = committed_seeds["material_id"]
+        job_id = await _seed_video_job(session_factory, committed_seeds, source_url=url)
+        stderr = f"ERROR: Unsupported URL: {url}\n".encode()
+
+        with (
+            patch(_WORK_WINDOW),
+            patch(_HEAVY),
+            patch(_FACTORY, return_value=_video_processors()),
+            patch(_RUN, new=AsyncMock(return_value=(1, b"", stderr))),
+            capture_logs() as logs,
+        ):
+            await arq_ingest_material(
+                _build_ctx(session_factory), str(job_id), str(mid), "video", url
+            )
+
+        async with session_factory() as session:
+            final_job = await JobRepository(session).get_by_id(job_id)
+            final_mat = await AuthoredDocumentRepository(session).get_by_id(mid)
+        assert final_job is not None
+        assert final_mat is not None
+
+        for message in (final_job.error_message, final_mat.error_message):
+            assert "https://cdn.example.com/lecture?..." in (message or "")
+            assert "SIGNED" not in (message or "")
+        events = {entry["event"] for entry in logs}
+        assert {
+            "yt_dlp_failed",
+            "ingestion_failed",
+            "ingestion_callback_failure",
+        } <= events
+        assert "SIGNED" not in str(logs)
 
 
 @pytest.mark.requires_ffmpeg

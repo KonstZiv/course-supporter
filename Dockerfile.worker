@@ -75,6 +75,11 @@ RUN printf 'Types: deb\nURIs: http://deb.debian.org/debian\nSuites: sid\nCompone
     && rm -rf /var/lib/apt/lists/* \
     && libreoffice --version
 
+# JavaScript runtime for yt-dlp -- see the twin block in ``Dockerfile``; the
+# digest must stay the same in both files.
+COPY --from=denoland/deno:bin-2.9.10@sha256:dcadea25f8b10026c9242f00d966e51563ef3adaee5d25cc9d2ae416835980c6 /deno /usr/local/bin/deno
+RUN deno --version
+
 RUN groupadd -r app && useradd -r -g app -d /app app
 WORKDIR /app
 RUN mkdir -p /app/.cache && chown app:app /app/.cache

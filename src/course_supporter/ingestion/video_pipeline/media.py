@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -102,9 +103,23 @@ _FRAME_EXTRACT_REALTIME_BUDGET = 1.0  # wall-clock budget per second of video
 _FRAME_EXTRACT_TIMEOUT_CAP_SEC = 10800.0
 _SINGLE_FRAME_TIMEOUT_SEC = 30.0
 
-# Bytes of stderr surfaced in error messages — the *tail*, since ffmpeg /
-# yt-dlp print version/config banners first and the actual error last.
+# Characters of stderr surfaced in error messages — the *tail*, since ffmpeg
+# prints version/config banners first and the actual error last. For yt-dlp it
+# bounds the text that starts at ``ERROR:`` (see ``_yt_dlp_error_text``).
 _ERR_TAIL = 1024
+
+# The log line for a failed yt-dlp call keeps a longer tail: the warning that
+# explains the failure (a missing JavaScript runtime, an outdated version) is
+# printed BEFORE the error, and several warnings can pile up between the two.
+_YT_DLP_LOG_TAIL = 4096
+
+# yt-dlp repeats the source URL in its errors, and any host or scheme can appear
+# there: a signed link carries its access in the credentials or in the query.
+_URL_CREDENTIALS = re.compile(r"(?<=://)[^\s/?#]+@")
+# Matches a URL whether or not it has a query, so that every character is
+# consumed once: the text can hold a URL of any length, and a pattern that gives
+# up and retries from the next character takes quadratic time on the event loop.
+_URL_QUERY = re.compile(r"(://[^\s?#]*)([?#]\S*)?")
 
 
 def _proportional_timeout(
@@ -215,6 +230,59 @@ async def _run(cmd: list[str], *, timeout_sec: float) -> tuple[int, bytes, bytes
     return returncode, out, err
 
 
+def _without_url_secrets(text: str) -> str:
+    """Cut credentials and the query out of every URL in ``text``.
+
+    Everything yt-dlp failures leave behind goes through here: the log line and
+    the exception message, which travels on to the author, to the job's
+    ``error_message`` and to the worker log. Callers clean BEFORE truncating, so
+    a cut never leaves a query without the URL it is recognised by. A secret
+    inside the path cannot be told from an ordinary path and stays.
+
+    >>> _without_url_secrets("for https://me:pw@cdn.example.com/a.mp4?sig=x: no")
+    'for https://cdn.example.com/a.mp4?... no'
+    """
+    return _URL_QUERY.sub(
+        lambda url: url[1] + ("?..." if url[2] else ""),
+        _URL_CREDENTIALS.sub("", text),
+    )
+
+
+def _log_yt_dlp_failure(operation: str, returncode: int, stderr: bytes) -> None:
+    """Log what yt-dlp wrote to stderr, warnings included, for a failed call.
+
+    Both yt-dlp commands run WITHOUT ``--no-warnings``: its warnings often name
+    the real cause, while the error itself says only that a format is not
+    available. Called on failure only, so successful calls stay silent.
+    A YouTube video id survives the URL cleaning: yt-dlp prints it on its own.
+    """
+    text = _without_url_secrets(stderr.decode(errors="replace"))
+    logger.warning(
+        "yt_dlp_failed",
+        operation=operation,
+        returncode=returncode,
+        stderr=text[-_YT_DLP_LOG_TAIL:].strip(),
+    )
+
+
+def _yt_dlp_error_text(stderr: bytes) -> str:
+    r"""Return the part of yt-dlp's stderr that goes into the exception message.
+
+    That message reaches the author (the 422 ``details``, the job's
+    ``error_message``), so the operator-facing warnings printed before the
+    error are left to the log. Output without an ``ERROR:`` line (a crash, a
+    killed process) is not shown at all, since it may hold nothing but warnings.
+
+    >>> _yt_dlp_error_text(b"WARNING: no JS runtime\nERROR: Private video\n")
+    'ERROR: Private video\n'
+    >>> _yt_dlp_error_text(b"WARNING: no JS runtime\n")
+    'no error message'
+    """
+    text = _without_url_secrets(stderr.decode(errors="replace"))
+    _, marker, error = text.partition("ERROR:")
+    return (marker + error)[-_ERR_TAIL:] if marker else "no error message"
+
+
 async def download_video(url: str, dest_dir: Path) -> Path:
     """Download a video *stream* from ``url`` via yt-dlp (Krok 1, URL path).
 
@@ -238,20 +306,25 @@ async def download_video(url: str, dest_dir: Path) -> Path:
         str(_MAX_VIDEO_DOWNLOAD_BYTES),
         "--no-playlist",
         "--quiet",
-        "--no-warnings",
         "-o",
         out_template,
         url,
     ]
     rc, _out, err = await _run(cmd, timeout_sec=_DOWNLOAD_TIMEOUT_SEC)
     if rc != 0:
+        _log_yt_dlp_failure("download", rc, err)
         raise CategorisedProcessingError(
             ErrorCategory.EXTERNAL_SOURCE_UNAVAILABLE,
-            f"yt-dlp download failed (code {rc}) for {url}: "
-            f"{err.decode(errors='replace')[-_ERR_TAIL:]}",
+            f"yt-dlp download failed (code {rc}) for {_without_url_secrets(url)}: "
+            f"{_yt_dlp_error_text(err)}",
         )
     # Filesystem inspection off the event loop (ASYNC240).
-    return await asyncio.to_thread(_resolve_download, dest_dir, url)
+    try:
+        return await asyncio.to_thread(_resolve_download, dest_dir, url)
+    except CategorisedProcessingError:
+        # Exit code 0 yet no file: yt-dlp skipped the video on its own.
+        _log_yt_dlp_failure("download", rc, err)
+        raise
 
 
 def _resolve_download(dest_dir: Path, url: str) -> Path:
@@ -260,7 +333,7 @@ def _resolve_download(dest_dir: Path, url: str) -> Path:
     if not candidates:
         raise CategorisedProcessingError(
             ErrorCategory.EXTERNAL_SOURCE_UNAVAILABLE,
-            f"yt-dlp produced no output file for {url}.",
+            f"yt-dlp produced no output file for {_without_url_secrets(url)}.",
         )
     video_path = max(candidates, key=lambda p: p.stat().st_size)
 
@@ -395,25 +468,29 @@ async def probe_intake_duration_sec(url: str) -> float:
         "--skip-download",
         "--no-playlist",
         "--quiet",
-        "--no-warnings",
         url,
     ]
     rc, out, err = await _run(cmd, timeout_sec=_INTAKE_METADATA_TIMEOUT_SEC)
     if rc != 0:
+        _log_yt_dlp_failure("duration_probe", rc, err)
         raise UnsupportedFormatError(
-            f"yt-dlp metadata probe failed (code {rc}) for {url}: "
-            f"{err.decode(errors='replace')[-_ERR_TAIL:]}"
+            f"yt-dlp metadata probe failed (code {rc}) for "
+            f"{_without_url_secrets(url)}: "
+            f"{_yt_dlp_error_text(err)}"
         )
     try:
         data = json.loads(out)
     except json.JSONDecodeError as exc:
+        _log_yt_dlp_failure("duration_probe", rc, err)
         raise UnsupportedFormatError(
-            f"yt-dlp returned invalid metadata JSON for {url}: {exc}."
+            f"yt-dlp returned invalid metadata JSON for "
+            f"{_without_url_secrets(url)}: {exc}."
         ) from exc
     duration = data.get("duration")
     if not isinstance(duration, (int, float)) or isinstance(duration, bool):
+        _log_yt_dlp_failure("duration_probe", rc, err)
         raise UnsupportedFormatError(
-            f"yt-dlp could not determine a duration for {url} "
+            f"yt-dlp could not determine a duration for {_without_url_secrets(url)} "
             f"(live stream or unsupported)."
         )
     return float(duration)

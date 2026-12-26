@@ -9,13 +9,15 @@ orchestration (download / probe / extract) runs in the
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from structlog.testing import capture_logs
 
 from course_supporter.config import settings
-from course_supporter.ingestion.base import UnsupportedFormatError
+from course_supporter.ingestion.base import ProcessingError, UnsupportedFormatError
 from course_supporter.ingestion.video_pipeline.media import (
     _AUDIO_EXTRACT_TIMEOUT_CAP_SEC,
     _AUDIO_EXTRACT_TIMEOUT_FLOOR_SEC,
@@ -24,7 +26,9 @@ from course_supporter.ingestion.video_pipeline.media import (
     _FRAME_EXTRACT_TIMEOUT_CAP_SEC,
     _FRAME_EXTRACT_TIMEOUT_FLOOR_SEC,
     _parse_probe,
+    _without_url_secrets,
     audio_extract_timeout_for,
+    download_video,
     frame_extract_timeout_for,
     probe_duration_sec,
     probe_intake_duration_from_bytes,
@@ -208,6 +212,175 @@ class TestProbeIntakeDurationUrl:
             pytest.raises(UnsupportedFormatError, match="could not determine"),
         ):
             await probe_intake_duration_sec("https://youtu.be/live")
+
+
+_JS_WARNING = (
+    b"WARNING: [youtube] No supported JavaScript runtime could be found. "
+    b"YouTube extraction without a JS runtime has been deprecated\n"
+)
+_FORMAT_ERROR = b"ERROR: [youtube] x: Requested format is not available\n"
+
+
+def _yt_dlp(rc: int, out: bytes, error: bytes = b"") -> AsyncMock:
+    """A media._run stand-in that warns the way yt-dlp does.
+
+    Like the real program, it prints the warning before the error and prints
+    no warning at all when the command carries ``--no-warnings``.
+    """
+
+    async def run(cmd: list[str], *, timeout_sec: float) -> tuple[int, bytes, bytes]:
+        warning = b"" if "--no-warnings" in cmd else _JS_WARNING
+        return rc, out, warning + error
+
+    return AsyncMock(side_effect=run)
+
+
+class TestYtDlpFailureLog:
+    """The warning that explains a yt-dlp failure reaches the log (Z-30)."""
+
+    async def test_failed_probe_logs_the_warning(self) -> None:
+        with (
+            patch(_RUN_TARGET, _yt_dlp(1, b"", _FORMAT_ERROR)),
+            capture_logs() as logs,
+            pytest.raises(UnsupportedFormatError) as caught,
+        ):
+            await probe_intake_duration_sec("https://youtu.be/x")
+
+        [entry] = logs
+        assert entry["event"] == "yt_dlp_failed"
+        assert entry["log_level"] == "warning"
+        assert entry["operation"] == "duration_probe"
+        assert entry["returncode"] == 1
+        assert "No supported JavaScript runtime" in entry["stderr"]
+        assert "Requested format is not available" in entry["stderr"]
+        # The exception text is shown to the author: the error, not the warning.
+        assert "Requested format is not available" in str(caught.value)
+        assert "JavaScript" not in str(caught.value)
+
+    async def test_failed_download_logs_the_warning(self, tmp_path: Path) -> None:
+        with (
+            patch(_RUN_TARGET, _yt_dlp(1, b"", _FORMAT_ERROR)),
+            capture_logs() as logs,
+            pytest.raises(ProcessingError) as caught,
+        ):
+            await download_video("https://youtu.be/x", tmp_path)
+
+        [entry] = logs
+        assert entry["event"] == "yt_dlp_failed"
+        assert entry["operation"] == "download"
+        assert "No supported JavaScript runtime" in entry["stderr"]
+        assert "JavaScript" not in str(caught.value)
+
+    @pytest.mark.parametrize("out", [b"not json", b'{"duration": null}'])
+    async def test_unusable_probe_answer_logs_the_warning(self, out: bytes) -> None:
+        with (
+            patch(_RUN_TARGET, _yt_dlp(0, out)),
+            capture_logs() as logs,
+            pytest.raises(UnsupportedFormatError),
+        ):
+            await probe_intake_duration_sec("https://youtu.be/x")
+
+        [entry] = logs
+        assert "No supported JavaScript runtime" in entry["stderr"]
+
+    async def test_download_without_a_file_logs_the_warning(
+        self, tmp_path: Path
+    ) -> None:
+        with (
+            patch(_RUN_TARGET, _yt_dlp(0, b"")),
+            capture_logs() as logs,
+            pytest.raises(ProcessingError, match="no output file"),
+        ):
+            await download_video("https://youtu.be/x", tmp_path)
+
+        [entry] = logs
+        assert "No supported JavaScript runtime" in entry["stderr"]
+
+    async def test_author_sees_no_warning_when_yt_dlp_dies_silently(self) -> None:
+        """Killed before printing an error: only warnings are in stderr."""
+        with (
+            patch(_RUN_TARGET, _yt_dlp(-9, b"")),
+            capture_logs() as logs,
+            pytest.raises(UnsupportedFormatError, match="no error message") as caught,
+        ):
+            await probe_intake_duration_sec("https://youtu.be/x")
+
+        assert "JavaScript" not in str(caught.value)
+        assert "No supported JavaScript runtime" in logs[0]["stderr"]
+
+    @pytest.mark.parametrize("scheme", ["https", "HTTPS", "ftp", "rtmp"])
+    async def test_url_secrets_stay_out_of_the_log(self, scheme: str) -> None:
+        error = (
+            f"ERROR: Unsupported URL: {scheme}://user:PASSW@cdn.example.com/a.html"
+            "?token=SIGNED&x=1#frag\n"
+        ).encode()
+        with (
+            patch(_RUN_TARGET, _yt_dlp(1, b"", error)),
+            capture_logs() as logs,
+            pytest.raises(UnsupportedFormatError),
+        ):
+            await probe_intake_duration_sec("https://cdn.example.com/a.html")
+
+        stderr = logs[0]["stderr"]
+        assert f"Unsupported URL: {scheme}://cdn.example.com/a.html?..." in stderr
+        assert "PASSW" not in stderr
+        assert "SIGNED" not in stderr
+
+    @pytest.mark.parametrize(
+        ("operation", "rc", "out"),
+        [
+            ("probe", 1, b""),
+            ("probe", 0, b"not json"),
+            ("probe", 0, b'{"duration": null}'),
+            ("download", 1, b""),
+            ("download", 0, b""),
+        ],
+    )
+    async def test_url_secrets_stay_out_of_the_exception(
+        self, operation: str, rc: int, out: bytes, tmp_path: Path
+    ) -> None:
+        """The text goes to the author, ``error_message`` and the worker log."""
+        url = (
+            "https://user:PA@SSW@cdn.example.com/a.html?name='x'&X-Amz-Signature=SIGNED"
+        )
+        error = f"ERROR: Unsupported URL: {url}\n".encode() if rc else b""
+        with (
+            patch(_RUN_TARGET, _yt_dlp(rc, out, error)),
+            capture_logs() as logs,
+            pytest.raises(ProcessingError) as caught,
+        ):
+            if operation == "probe":
+                await probe_intake_duration_sec(url)
+            else:
+                await download_video(url, tmp_path)
+
+        text = str(caught.value)
+        assert "https://cdn.example.com/a.html?..." in text
+        for secret in ("PA@", "SSW", "SIGNED"):
+            assert secret not in text
+            assert secret not in str(logs)
+
+    @pytest.mark.parametrize(
+        "text",
+        ["a" * 40_000, "https://e.com/" + "a" * 40_000, "://" * 40_000, "@" * 40_000],
+        ids=["word", "url", "separators", "at-signs"],
+    )
+    def test_url_cleaning_is_linear(self, text: str) -> None:
+        """The author picks the URL, and the cleaning runs on the event loop."""
+        started = time.perf_counter()
+        assert _without_url_secrets(text) == text
+        # Linear: about a millisecond. Quadratic: several seconds.
+        assert time.perf_counter() - started < 1.0
+
+    async def test_successful_calls_log_nothing(self, tmp_path: Path) -> None:
+        (tmp_path / "source.mp4").write_bytes(b"video")
+        with capture_logs() as logs:
+            with patch(_RUN_TARGET, _yt_dlp(0, b'{"duration": 19}')):
+                assert await probe_intake_duration_sec("https://youtu.be/x") == 19.0
+            with patch(_RUN_TARGET, _yt_dlp(0, b"")):
+                await download_video("https://youtu.be/x", tmp_path)
+
+        assert logs == []
 
 
 class TestProbeIntakeDurationBytes:

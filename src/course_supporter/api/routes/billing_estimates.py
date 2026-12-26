@@ -322,9 +322,10 @@ async def estimate_portal_review(
 ) -> ReviewEstimateResponse:
     """The price of a review of this task before it is sent; nothing is stored.
 
-    The access gates of a submission (one 404). A file the doors refuse is 422
-    with the doors' reason, as the submission would be. The price is the one
-    the submission's gate asks for, with the language of the form
+    The access gates of a submission (one 404), then readiness: a task being
+    processed or failed is 409, as a submission to it is. A file the doors
+    refuse is 422 with the doors' reason, as the submission would be. The price
+    is the one the submission's gate asks for, with the language of the form
     (``response_language``) the same way.
     """
     from course_supporter.security.exceptions import SecurityRejectedError

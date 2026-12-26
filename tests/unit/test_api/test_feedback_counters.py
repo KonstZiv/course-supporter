@@ -56,6 +56,7 @@ def _row(
     return TaskCountersRow(
         authored_document_id=uuid.uuid4(),
         title=None,
+        summary_title=None,
         filename="homework.md",
         source_type="text",
         order=2,

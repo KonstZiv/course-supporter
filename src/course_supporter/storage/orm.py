@@ -510,6 +510,9 @@ class AuthoredDocument(SoftDeleteMixin, Base):
         comment="External URL or S3 object path for the raw material",
     )
     filename: Mapped[str | None] = mapped_column(String(500))
+    # The author's word only. A NULL title is labelled by the active summary
+    # first (``material_label``); the column comment below is the database's and
+    # still names only the file — correcting it takes a migration.
     title: Mapped[str | None] = mapped_column(
         String(200),
         comment="The name both trees show (task 07b). NULL — a material with no "

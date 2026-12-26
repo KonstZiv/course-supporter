@@ -37,7 +37,8 @@ class TaskTouchCountersEntry(TouchCounters):
 
     authored_document_id: UUID
     task_label: str = Field(
-        description="The same label the cost breakdown uses: "
+        description="The same label the cost breakdown uses: the author's "
+        "name for the task, else its summary's title, else "
         "``filename | {source_type} #{order}``."
     )
     is_deleted: bool

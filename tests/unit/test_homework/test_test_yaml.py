@@ -64,6 +64,7 @@ from course_supporter.homework.test_yaml import (
 )
 from course_supporter.security.exceptions import ErrorCategory, SecurityRejectedError
 from course_supporter.security.stage1 import run_stage1
+from course_supporter.storage.orm import AuthoredDocument
 
 _UNREADABLE = DraftRefusalCode.TEST_YAML_UNREADABLE
 _DUPLICATE = DraftRefusalCode.TEST_YAML_DUPLICATE_KEY
@@ -469,6 +470,12 @@ def test_every_rule_refuses_with_its_code_and_its_place(
 
 
 class TestLimits:
+    def test_a_name_fits_its_column(self) -> None:
+        """One limit for a test's name and a material's, and the column holds it."""
+        column = AuthoredDocument.__table__.c.title
+
+        assert column.type.length == MAX_TITLE_CHARS
+
     def test_the_title(self) -> None:
         at_limit = _LETTER * MAX_TITLE_CHARS
 

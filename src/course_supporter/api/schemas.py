@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import unicodedata
 import uuid
 from collections.abc import Iterable
 from datetime import date, datetime
@@ -13,6 +14,7 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    StringConstraints,
     computed_field,
     field_validator,
     model_validator,
@@ -40,6 +42,7 @@ from course_supporter.homework.criteria_form import (
 from course_supporter.homework.test_completeness import IncompleteCode
 from course_supporter.homework.test_object import PublicationState
 from course_supporter.homework.test_object_service import DraftCheckState
+from course_supporter.homework.test_yaml import MAX_TITLE_CHARS
 from course_supporter.language import (
     InvalidLanguageError,
     LanguageEntry,
@@ -460,8 +463,17 @@ class AuthoredDocumentSummaryResponse(BaseModel):
     filename: str | None = Field(description="Original filename, if available.")
     title: str | None = Field(
         default=None,
-        description="The name both trees show (task 07b); ``null`` for a "
-        "document without one.",
+        description="The name the author gave the material; ``null`` when they "
+        "gave none, and it is called by ``summary_title``, else its filename.",
+    )
+    summary_title: str | None = Field(
+        default=None,
+        description="The automatic name: the title of the active summary; "
+        "``null`` without one.",
+    )
+    summary_description: str | None = Field(
+        default=None,
+        description="The active summary's description; ``null`` without one.",
     )
     order: int = Field(description="0-based position among sibling materials.")
     state: str = Field(
@@ -559,12 +571,40 @@ class NodeWithDocumentsResponse(BaseModel):
     updated_at: datetime = Field(description="When this node was last modified.")
 
 
+_TITLE_INPUT_CHARS: Final = 4 * MAX_TITLE_CHARS
+"""How long a title may arrive: no letter decomposes into more than four characters.
+
+Only keeps an oversized text from being normalized; the limit of the name
+itself is ``MAX_TITLE_CHARS``, once in NFC.
+"""
+
+_INVISIBLE_CATEGORIES: Final = frozenset({"Cf", "Zs", "Zl", "Zp"})
+"""Unicode categories without a glyph: format characters and the separators."""
+
+
+def _a_name_to_read(title: str) -> str:
+    """Refuse a title with nothing to see in it, or too long once in NFC.
+
+    The title is stored in NFC (the route's text screen returns it so), where a
+    name typed in decomposed letters is shorter, and a few characters longer.
+    """
+    if all(unicodedata.category(char) in _INVISIBLE_CATEGORIES for char in title):
+        msg = "title has no visible character"
+        raise ValueError(msg)
+    stored = len(unicodedata.normalize("NFC", title))
+    if stored > MAX_TITLE_CHARS:
+        msg = f"title has {stored} characters; at most {MAX_TITLE_CHARS}"
+        raise ValueError(msg)
+    return title
+
+
 class AuthoredDocumentUpdateRequest(BaseModel):
     """Request body for PATCH /documents/{document_id}.
 
     All fields are optional — only fields present in the request body
     are updated. Field presence is detected via ``model_fields_set``.
-    Passing ``task_type: null`` explicitly clears the task flag.
+    Passing ``task_type: null`` explicitly clears the task flag, passing
+    ``title: null`` drops the author's name.
     """
 
     material_role: MaterialRole | None = Field(
@@ -576,6 +616,28 @@ class AuthoredDocumentUpdateRequest(BaseModel):
         description=(
             "Assignment taxonomy tier. Pass ``null`` to clear. "
             "Omit the field to keep the current value."
+        ),
+    )
+    title: (
+        Annotated[
+            str,
+            # A name is one line, and Postgres holds no NUL in a text.
+            StringConstraints(
+                strip_whitespace=True,
+                min_length=1,
+                max_length=_TITLE_INPUT_CHARS,
+                pattern=r"^[^\x00\n\r\u2028\u2029]*$",
+            ),
+            AfterValidator(_a_name_to_read),
+        ]
+        | None
+    ) = Field(
+        default=None,
+        description=(
+            "The author's name for the material: one line of 1-200 characters "
+            "once the edges are trimmed and the text is in NFC, a visible one "
+            "among them. Pass ``null`` to go back to the automatic name "
+            "(``summary_title``). Omit the field to keep the current value."
         ),
     )
 
@@ -642,8 +704,17 @@ class AuthoredDocumentResponse(BaseModel):
     filename: str | None = Field(description="Original filename, if available.")
     title: str | None = Field(
         default=None,
-        description="The name both trees show (task 07b); ``null`` for a "
-        "document without one.",
+        description="The name the author gave the material; ``null`` when they "
+        "gave none, and it is called by ``summary_title``, else its filename.",
+    )
+    summary_title: str | None = Field(
+        default=None,
+        description="The automatic name: the title of the active summary; "
+        "``null`` without one.",
+    )
+    summary_description: str | None = Field(
+        default=None,
+        description="The active summary's description; ``null`` without one.",
     )
     language: str | None = Field(
         default=None,
@@ -794,8 +865,8 @@ class AuthoredDocumentCreateResponse(BaseModel):
     filename: str | None = Field(description="Original filename, if available.")
     title: str | None = Field(
         default=None,
-        description="The name both trees show (task 07b); ``null`` for a "
-        "document without one.",
+        description="The name the author gave the material; ``null`` when they "
+        "gave none.",
     )
     language: str | None = Field(
         default=None,
@@ -3033,8 +3104,9 @@ class AuthorSubmissionBase(BaseModel):
         description="AuthoredDocument id of the task the work answers."
     )
     task_title: str = Field(
-        description="Label of the task: its title, else its file name, else "
-        "a derived '<source type> #<order>'."
+        description="Label of the task: the name its author gave it, else its "
+        "summary's title, else its file name, else a derived "
+        "'<source type> #<order>'."
     )
     task_type: str | None = Field(
         default=None,
@@ -3208,7 +3280,9 @@ class CourseHomeworkTaskRef(BaseModel):
     """A task of the course as the author sees it in the panel."""
 
     task_id: uuid.UUID = Field(description="The task (the authored document).")
-    title: str = Field(description="The task's name, as the author's tree shows it.")
+    title: str = Field(
+        description="The task's name, as the student's course tree shows it."
+    )
     task_type: Literal["test", "short_task", "task", "project"] = Field(
         description="What kind of work is expected."
     )
@@ -3497,7 +3571,8 @@ class PortalMaterialItem(BaseModel):
 
     ``kind`` discriminates (mirroring the T3 descriptor so the FE consumes one
     flat contract): ``material`` (``task_type`` IS NULL) carries no overlay;
-    ``task`` (``task_type`` IS NOT NULL) carries the submission overlay.
+    ``task`` (``task_type`` IS NOT NULL) carries the submission overlay and no
+    ``description``.
     ``task_type`` and ``base`` (KD18 P5) let the portal render the project
     affordance (base download + echo) without a second call.
     """
@@ -3508,7 +3583,14 @@ class PortalMaterialItem(BaseModel):
         "(task_type IS NOT NULL), else ``material``.",
     )
     label: str = Field(
-        description="Display label: the filename, else ``{source_type} #{order}``."
+        description="Display label: the name the author gave the document, else "
+        "the title of its summary, else the filename, else "
+        "``{source_type} #{order}``."
+    )
+    description: str | None = Field(
+        default=None,
+        description="What a reading material is about, from its summary; null "
+        "without one, and always null when ``kind=task``.",
     )
     source_type: str = Field(description="video / presentation / text / web / audio.")
     order: int = Field(description="0-based position among sibling documents.")

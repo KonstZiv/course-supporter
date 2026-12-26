@@ -56,6 +56,11 @@ from course_supporter.storage.course_node_repository import (
     CourseNodeRepository,
     SummaryStatus,
 )
+from course_supporter.storage.document_summary_repository import (
+    NO_SUMMARY_NAMES,
+    DocumentSummaryRepository,
+    SummaryNames,
+)
 from course_supporter.storage.orm import AuthoredDocument, CourseNode
 from course_supporter.storage.s3 import S3Client
 
@@ -133,6 +138,23 @@ def _apply_test_states(
         document.test_state = states.get(document.id)
     for child in node.children:
         _apply_test_states(child, states)
+
+
+def _apply_summary_names(
+    node: NodeWithDocumentsResponse,
+    names: dict[uuid.UUID, SummaryNames],
+) -> None:
+    """Assign the batch-read words of the active summaries onto the tree.
+
+    The shape of :func:`_apply_test_states`; a document without an active
+    summary carries ``null`` in both fields.
+    """
+    for document in node.authored_documents:
+        found = names.get(document.id, NO_SUMMARY_NAMES)
+        document.summary_title = found.title
+        document.summary_description = found.description
+    for child in node.children:
+        _apply_summary_names(child, names)
 
 
 async def _require_node_for_tenant(
@@ -318,10 +340,17 @@ async def get_node_detail(
 
     # Test state (draft / published / changed): one batch query for the
     # drafts and latest versions of every test in the subtree, read-only.
+    documents = _collect_documents(tree_roots[0])
     test_states = await TestObjectService(session, ReadOnlyQueue()).publication_states(
-        _collect_documents(tree_roots[0])
+        documents
     )
     _apply_test_states(response, test_states)
+
+    # The automatic name and description of every material: one batch query.
+    names = await DocumentSummaryRepository(session).active_names(
+        [document.id for document in documents]
+    )
+    _apply_summary_names(response, names)
     return response
 
 
@@ -533,8 +562,8 @@ async def delete_node(
          clears KD3 fields per type: CourseNode →
          ``scrub_course_node`` (``title`` + ``description`` ← KD3
          marker per hotfix-4); AuthoredDocument →
-         ``scrub_authored_document`` (``filename`` + ``source_url`` ←
-         KD3 marker).
+         ``scrub_authored_document`` (``filename`` + ``title`` +
+         ``source_url`` ← KD3 marker).
     4. Hand off to ``enqueue_s3_cleanup`` — helper persists a
        ``s3_cleanup`` Job row, commits cascade + Job atomically
        (QQ5 boundary), then dispatches the ARQ task post-commit

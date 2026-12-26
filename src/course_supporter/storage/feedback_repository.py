@@ -19,8 +19,12 @@ from course_supporter.feedback_kinds import (
     FeedbackTargetKind,
     FeedbackValue,
 )
+from course_supporter.storage.document_summary_repository import (
+    ACTIVE_SUMMARY_OF_DOCUMENT,
+)
 from course_supporter.storage.orm import (
     AuthoredDocument,
+    DocumentSummary,
     HomeworkSubmission,
     Student,
     StudentFeedback,
@@ -43,6 +47,7 @@ class TaskCountersRow(NamedTuple):
 
     authored_document_id: uuid.UUID
     title: str | None
+    summary_title: str | None
     filename: str | None
     source_type: str
     order: int
@@ -175,6 +180,7 @@ class FeedbackRepository:
             .add_columns(
                 AuthoredDocument.id.label("authored_document_id"),
                 AuthoredDocument.title.label("title"),
+                DocumentSummary.title.label("summary_title"),
                 AuthoredDocument.filename.label("filename"),
                 AuthoredDocument.source_type.label("source_type"),
                 AuthoredDocument.order.label("order"),
@@ -184,6 +190,7 @@ class FeedbackRepository:
                 AuthoredDocument,
                 HomeworkSubmission.authored_document_id == AuthoredDocument.id,
             )
+            .outerjoin(DocumentSummary, ACTIVE_SUMMARY_OF_DOCUMENT)
             .where(
                 HomeworkSubmission.tenant_id == tenant_id,
                 HomeworkSubmission.course_node_id == course_node_id,
@@ -191,6 +198,7 @@ class FeedbackRepository:
             .group_by(
                 AuthoredDocument.id,
                 AuthoredDocument.title,
+                DocumentSummary.title,
                 AuthoredDocument.filename,
                 AuthoredDocument.source_type,
                 AuthoredDocument.order,
@@ -205,6 +213,7 @@ class FeedbackRepository:
             TaskCountersRow(
                 authored_document_id=row.authored_document_id,
                 title=row.title,
+                summary_title=row.summary_title,
                 filename=row.filename,
                 source_type=row.source_type,
                 order=row.order,

@@ -1059,6 +1059,28 @@ class TestTheTestAndEstimateRoutesGate:
             else (404, "Task not found.")
         )
 
+    async def test_estimate_before_enrollment_says_nothing_of_readiness(
+        self, client: AsyncClient
+    ) -> None:
+        """Not enrolled and not ready: the 404, for a 409 would say it exists."""
+        with (
+            patch.object(
+                AuthoredDocumentRepository,
+                "get_by_id",
+                return_value=_task_document(**_NOT_READY["pending"]),
+            ),
+            patch.object(
+                CourseNodeRepository,
+                "get_by_id",
+                return_value=_mock_root_node(STUB_TENANT_ID),
+            ),
+            patch.object(
+                StudentEnrollmentRepository, "is_enrolled", return_value=False
+            ),
+        ):
+            resp = await client.post(f"/api/v1/portal/tasks/{uuid.uuid4()}/estimate")
+        assert (resp.status_code, resp.json()["detail"]) == (404, "Task not found.")
+
     @pytest.mark.parametrize("not_ready", sorted(_NOT_READY))
     async def test_a_test_written_as_a_file_stays_missing(
         self, client: AsyncClient, not_ready: str
@@ -1199,6 +1221,30 @@ class TestPortalTaskBaseDownload:
             resp = await client.get(_base_url(uuid.uuid4()))
         assert resp.status_code == 404
         assert resp.json()["detail"] == "Task not found."
+
+    async def test_before_enrollment_says_nothing_of_readiness(
+        self, client: AsyncClient
+    ) -> None:
+        """Not enrolled and not ready: the 404, for a 409 would say it exists."""
+        with (
+            patch.object(
+                AuthoredDocumentRepository,
+                "get_by_id",
+                return_value=_task_document(
+                    task_type="project", **_NOT_READY["pending"]
+                ),
+            ),
+            patch.object(
+                CourseNodeRepository,
+                "get_by_id",
+                return_value=_mock_root_node(STUB_TENANT_ID),
+            ),
+            patch.object(
+                StudentEnrollmentRepository, "is_enrolled", return_value=False
+            ),
+        ):
+            resp = await client.get(_base_url(uuid.uuid4()))
+        assert (resp.status_code, resp.json()["detail"]) == (404, "Task not found.")
 
     async def test_non_project_task_404(self, client: AsyncClient) -> None:
         """A non-project task carries no base → generic 404."""

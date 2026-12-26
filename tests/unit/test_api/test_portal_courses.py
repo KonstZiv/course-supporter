@@ -10,6 +10,7 @@ id+title, empty list for no enrollments, no extra fields.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -23,6 +24,9 @@ from course_supporter.api.routes.portal_courses import _base_block
 from course_supporter.auth.context import StudentContext
 from course_supporter.models.source import MaterialRole, MaterialState
 from course_supporter.storage.course_node_repository import CourseNodeRepository
+from course_supporter.storage.document_summary_repository import (
+    DocumentSummaryRepository,
+)
 from course_supporter.storage.homework_repository import HomeworkRepository
 from course_supporter.storage.orm import AuthoredDocument
 from course_supporter.storage.project_base_repository import ProjectBaseRepository
@@ -47,6 +51,17 @@ def _mock_course(title: str) -> MagicMock:
     course.id = uuid.uuid4()
     course.title = title
     return course
+
+
+@pytest.fixture(autouse=True)
+def no_summaries() -> Iterator[None]:
+    """The names query of the routes: here no document has a summary.
+
+    The mocked session cannot answer it; what a summary adds is read from a
+    live database in ``tests/integration/test_material_names_db.py``.
+    """
+    with patch.object(DocumentSummaryRepository, "active_names", return_value={}):
+        yield
 
 
 @pytest.fixture()
@@ -800,22 +815,39 @@ class TestBaseBlockHelper:
 
 
 class TestMaterialLabel:
-    """The label both trees and both breakdowns show (task 07b, decision 7)."""
+    """The author's name, the summary's, the file's, the derived one — in order."""
 
     @pytest.mark.parametrize(
-        ("title", "filename", "expected"),
+        ("title", "summary_title", "filename", "expected"),
         [
-            ("Тест до лекції 3", None, "Тест до лекції 3"),
-            ("Тест до лекції 3", "test.yaml", "Тест до лекції 3"),
-            (None, "lecture.pdf", "lecture.pdf"),
-            (None, None, "web #4"),
+            ("Тест до лекції 3", None, None, "Тест до лекції 3"),
+            ("Моя назва", "Вступ до функцій", "lecture.pdf", "Моя назва"),
+            (None, "Вступ до функцій", "lecture.pdf", "Вступ до функцій"),
+            (None, " \n", "lecture.pdf", "lecture.pdf"),
+            (None, None, "lecture.pdf", "lecture.pdf"),
+            (None, None, None, "web #4"),
         ],
-        ids=["title", "title-over-filename", "filename", "derived"],
+        ids=[
+            "title",
+            "title-over-the-rest",
+            "summary-over-filename",
+            "blank-summary-is-none",
+            "filename",
+            "derived",
+        ],
     )
-    def test_the_title_then_the_filename_then_the_derived_label(
-        self, title: str | None, filename: str | None, expected: str
+    def test_the_first_name_there_is(
+        self,
+        title: str | None,
+        summary_title: str | None,
+        filename: str | None,
+        expected: str,
     ) -> None:
         label = material_label(
-            title=title, filename=filename, source_type="web", order=4
+            title=title,
+            summary_title=summary_title,
+            filename=filename,
+            source_type="web",
+            order=4,
         )
         assert label == expected

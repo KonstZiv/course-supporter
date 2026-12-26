@@ -24,7 +24,10 @@ student's access.
 A test is shown only once it is written in the system and published (task 07b,
 decision 8): before its first publication every test route answers it as a
 missing task, and so they answer a test written as a file (decision 11). A
-written test is labelled by its title (decision 7).
+document is labelled by the name its author gave it, else by its active
+summary's title (:func:`material_label`), and a reading material carries that
+summary's description. A task does not: its summary is made from the task's own
+text and can hint at the answer expected.
 """
 
 from __future__ import annotations
@@ -56,6 +59,11 @@ from course_supporter.homework.test_doors import new_path_serves_tests
 from course_supporter.material_visibility import document_visible_to_student
 from course_supporter.models.source import AssignmentType, SourceType
 from course_supporter.storage.course_node_repository import CourseNodeRepository
+from course_supporter.storage.document_summary_repository import (
+    NO_SUMMARY_NAMES,
+    DocumentSummaryRepository,
+    SummaryNames,
+)
 from course_supporter.storage.homework_repository import HomeworkRepository
 from course_supporter.storage.orm import (
     AuthoredDocument,
@@ -206,6 +214,15 @@ def _base_block(versions: list[ProjectBase]) -> PortalTaskBase | None:
     )
 
 
+def _document_ids(node: CourseNode) -> set[uuid.UUID]:
+    """Ids of the non-deleted documents in a subtree, for the names query."""
+    ids = {doc.id for doc in node.documents if doc.deleted_at is None}
+    for child in node.children:
+        if child.deleted_at is None:
+            ids |= _document_ids(child)
+    return ids
+
+
 def _project_task_ids(node: CourseNode) -> set[uuid.UUID]:
     """Collect ids of non-deleted PROJECT task documents in a subtree (KD18 P5).
 
@@ -252,11 +269,17 @@ def _shown_to_student(doc: AuthoredDocument, published: set[uuid.UUID]) -> bool:
 
 def _project_document(
     doc: AuthoredDocument,
+    names: SummaryNames,
     overlays: dict[uuid.UUID, list[HomeworkSubmission]],
     bases: dict[uuid.UUID, PortalTaskBase | None],
     held_for_author: frozenset[uuid.UUID] = frozenset(),
 ) -> PortalMaterialItem:
     """Project one document to the curated item, attaching a task overlay.
+
+    ``names`` is what the document's active summary calls it: the label of a
+    document its author has not named, and the description under the label of a
+    reading material. A task shows none: it can hint at the answer expected, and
+    the author cannot correct it.
 
     A project task also carries ``task_type`` and its active ``base`` descriptor
     (KD18 P5) so the portal renders the base-download + echo affordance without a
@@ -272,10 +295,12 @@ def _project_document(
         kind="task" if is_task else "material",
         label=material_label(
             title=doc.title,
+            summary_title=names.title,
             filename=doc.filename,
             source_type=doc.source_type,
             order=doc.order,
         ),
+        description=None if is_task else names.description,
         source_type=doc.source_type,
         order=doc.order,
         task_type=doc.task_type,
@@ -291,6 +316,7 @@ def _project_document(
 
 def _project_node(
     node: CourseNode,
+    names: dict[uuid.UUID, SummaryNames],
     overlays: dict[uuid.UUID, list[HomeworkSubmission]],
     bases: dict[uuid.UUID, PortalTaskBase | None],
     published: set[uuid.UUID],
@@ -319,7 +345,9 @@ def _project_node(
     their cascade-deleted subtrees) are skipped.
     """
     documents = [
-        _project_document(doc, overlays, bases, held_for_author)
+        _project_document(
+            doc, names.get(doc.id, NO_SUMMARY_NAMES), overlays, bases, held_for_author
+        )
         for doc in sorted(
             (
                 d
@@ -333,7 +361,7 @@ def _project_node(
     ]
     children = [
         _project_node(
-            child, overlays, bases, published, held_for_author=held_for_author
+            child, names, overlays, bases, published, held_for_author=held_for_author
         )
         for child in node.children
         if child.deleted_at is None
@@ -421,6 +449,10 @@ async def get_portal_course_materials(
         _written_test_ids(subtree[0])
     )
 
+    names = await DocumentSummaryRepository(session).active_names(
+        _document_ids(subtree[0])
+    )
+
     # get_subtree returns the roots of the loaded set; for a single course root
     # there is exactly one — the requested root. Its language rides along on
     # that root node: the submission form reads it there to say what its
@@ -435,6 +467,7 @@ async def get_portal_course_materials(
     )
     return _project_node(
         root,
+        names,
         overlays,
         bases,
         published,

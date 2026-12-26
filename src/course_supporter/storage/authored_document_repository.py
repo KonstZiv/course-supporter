@@ -75,9 +75,10 @@ class AuthoredDocumentRepository:
                 omitted by abbreviation — D17 acknowledged deviation).
                 Populated alongside ``raw_hash`` from the same buffer
                 via ``len(upload_bytes)``. ``None`` for URL-only paths.
-            title: The name both trees show (task 07b, decision 7) — a test
-                written in the system has one; ``None`` leaves a material to
-                its filename.
+            title: The name its author gives it, shown before any other
+                (task 07b, decision 7) — a test written in the system has one;
+                ``None`` leaves a material to its active summary's title, and
+                to its filename until it has one.
 
         Returns:
             The newly created AuthoredDocument.
@@ -519,6 +520,20 @@ class AuthoredDocumentRepository:
             task_type: New AssignmentType, or None to clear the task flag.
         """
         entry.task_type = task_type.value if task_type is not None else None
+        await self._session.flush()
+        return entry
+
+    async def update_title(
+        self, entry: AuthoredDocument, *, title: str | None
+    ) -> AuthoredDocument:
+        """Update the author's name for an already-loaded entry.
+
+        Args:
+            entry: Entry ORM model to update.
+            title: The name the author gives it, or None to hand the naming
+                back to the active summary.
+        """
+        entry.title = title
         await self._session.flush()
         return entry
 

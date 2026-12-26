@@ -47,8 +47,8 @@ What never leaves
 
 Cost
     A fixed number of queries per route, however many students and tasks there
-    are: the course, its tree, its tasks, the lists in force, the works, the
-    verdict tally, the roster. Nothing is read per student.
+    are: the course, its tree, its tasks, their summaries' titles, the lists in
+    force, the works, the verdict tally, the roster. Nothing is read per student.
 """
 
 from __future__ import annotations
@@ -95,6 +95,10 @@ from course_supporter.storage.course_homework_repository import (
     WorkRow,
 )
 from course_supporter.storage.course_node_repository import CourseNodeRepository
+from course_supporter.storage.document_summary_repository import (
+    NO_SUMMARY_NAMES,
+    DocumentSummaryRepository,
+)
 from course_supporter.storage.homework_repository import ATTEMPT_STATUSES
 from course_supporter.storage.orm import AuthoredDocument, CourseNode
 
@@ -285,16 +289,17 @@ async def get_course_homework_table(
 
 @dataclass(frozen=True, slots=True)
 class _Column:
-    """A task of the course with the node it hangs on."""
+    """A task of the course with its name and the node it hangs on."""
 
     doc: AuthoredDocument
+    title: str
     node: CourseNode
 
     def ref(self) -> CourseHomeworkTaskRef:
         return CourseHomeworkTaskRef.model_validate(
             {
                 "task_id": self.doc.id,
-                "title": _title(self.doc),
+                "title": self.title,
                 "task_type": self.doc.task_type,
                 "node_id": self.node.id,
                 "node_title": self.node.title,
@@ -302,10 +307,11 @@ class _Column:
         )
 
 
-def _title(doc: AuthoredDocument) -> str:
-    """The task's name as the author's tree and the portal show it."""
+def _title(doc: AuthoredDocument, summary_title: str | None) -> str:
+    """The task's name as the portal's tree shows it."""
     return material_label(
         title=doc.title,
+        summary_title=summary_title,
         filename=doc.filename,
         source_type=doc.source_type,
         order=doc.order,
@@ -330,6 +336,9 @@ async def _course_and_columns(
         course.id, tenant_id=tenant.tenant_id
     )
     docs = await CourseHomeworkRepository(session).tasks(course.id)
+    names = await DocumentSummaryRepository(session).active_names(
+        [doc.id for doc in docs]
+    )
     by_node: dict[uuid.UUID, list[AuthoredDocument]] = defaultdict(list)
     for doc in docs:
         by_node[doc.course_node_id].append(doc)
@@ -340,7 +349,8 @@ async def _course_and_columns(
         for doc in sorted(
             by_node.get(node.id, []), key=lambda d: (d.order, d.created_at)
         ):
-            columns.append(_Column(doc=doc, node=node))
+            title = _title(doc, names.get(doc.id, NO_SUMMARY_NAMES).title)
+            columns.append(_Column(doc=doc, title=title, node=node))
         for child in node.children:
             if child.deleted_at is None:
                 walk(child)

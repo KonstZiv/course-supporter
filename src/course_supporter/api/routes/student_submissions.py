@@ -82,6 +82,11 @@ from course_supporter.models.review_schema import (
 )
 from course_supporter.models.review_structure import ReviewStructureV1
 from course_supporter.models.source import AssignmentType
+from course_supporter.storage.document_summary_repository import (
+    NO_SUMMARY_NAMES,
+    DocumentSummaryRepository,
+    SummaryNames,
+)
 from course_supporter.storage.feedback_repository import FeedbackRepository
 from course_supporter.storage.homework_repository import (
     ATTEMPT_STATUSES,
@@ -159,8 +164,8 @@ async def list_student_submissions(
 
     404 (one text) when the student is unknown, of another tenant or
     soft-deleted. Soft-deleted submissions are left out of the page and of the
-    total. Courses, tasks and the "waits for the author's units" marks are read
-    once for the page, not once per row.
+    total. Courses, tasks, the tasks' summary titles and the "waits for the
+    author's units" marks are read once for the page, not once per row.
     """
     student = await _require_student(session, tenant, student_id, STUDENT_NOT_FOUND)
     repo = HomeworkRepository(session)
@@ -180,6 +185,7 @@ async def list_student_submissions(
         {e.course_node_id for e in enrollments} | {r.course_node_id for r in rows},
     )
     tasks = await _tasks(session, {r.authored_document_id for r in rows})
+    names = await DocumentSummaryRepository(session).active_names(tasks)
     held = await _held_for_author(session, rows, tasks)
     finished = await repo.completion_times(
         r.job_id for r in rows if r.job_id is not None
@@ -205,7 +211,7 @@ async def list_student_submissions(
         ],
         items=[
             AuthorSubmissionListItem(
-                **_common_fields(r, courses, tasks, held, finished),
+                **_common_fields(r, courses, tasks, names, held, finished),
                 passed=_passed(r),
             )
             for r in rows
@@ -241,6 +247,7 @@ async def get_student_submission(
     )
     courses = await _courses(session, tenant.tenant_id, {submission.course_node_id})
     tasks = await _tasks(session, {submission.authored_document_id})
+    names = await DocumentSummaryRepository(session).active_names(tasks)
     held = await _held_for_author(session, [submission], tasks)
     repo = HomeworkRepository(session)
     finished = await repo.completion_times(
@@ -255,7 +262,7 @@ async def get_student_submission(
     )
     criteria, judged = await _criteria(session, submission)
     return AuthorSubmissionDetail(
-        **_common_fields(submission, courses, tasks, held, finished),
+        **_common_fields(submission, courses, tasks, names, held, finished),
         student=AuthorSubmissionStudent(
             student_id=student.id, display_name=student.display_name
         ),
@@ -455,6 +462,7 @@ def _common_fields(
     submission: HomeworkSubmission,
     courses: dict[uuid.UUID, CourseNode],
     tasks: dict[uuid.UUID, AuthoredDocument],
+    names: dict[uuid.UUID, SummaryNames],
     held: frozenset[uuid.UUID],
     finished: dict[uuid.UUID, datetime],
 ) -> dict[str, object]:
@@ -477,6 +485,7 @@ def _common_fields(
         "task_title": (
             material_label(
                 title=task.title,
+                summary_title=names.get(task.id, NO_SUMMARY_NAMES).title,
                 filename=task.filename,
                 source_type=task.source_type,
                 order=task.order,

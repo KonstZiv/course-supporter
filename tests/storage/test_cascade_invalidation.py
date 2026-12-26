@@ -69,8 +69,8 @@ from tests._helpers.kd3_marker import assert_marker_recent
 
 class TestScrubAuthoredDocument:
     """Per vision §3 KD3 + Amendment 24, ``AuthoredDocument`` carries
-    two scrub columns: ``filename`` (nullable) and ``source_url``
-    (NOT NULL). Both receive the formatted Ukrainian-language marker
+    three scrub columns: ``filename`` and ``title`` (nullable) and
+    ``source_url`` (NOT NULL). All receive the formatted Ukrainian-language marker
     ``'інформація видалена автором DD-MM-YYYY HH:MM:SS'`` regardless
     of nullability — hotfix-4 supersedes the original commit (i)
     contract (filename → NULL, source_url → '') because NULL
@@ -99,6 +99,20 @@ class TestScrubAuthoredDocument:
 
         assert_marker_recent(doc.source_url)
 
+    async def test_scrub_writes_marker_to_title(self) -> None:
+        """The author's name for the material, whether they gave one or not."""
+        for title in ("Моя назва", None):
+            doc = _StubDocument(
+                filename="something.md",
+                title=title,
+                source_url="https://bucket/tenants/abc/files/123.md",
+            )
+
+            await scrub_authored_document(doc)
+
+            assert doc.title == doc.filename
+            assert_marker_recent(doc.title)
+
     async def test_scrub_idempotent_re_stamps_marker(self) -> None:
         """Idempotency under the marker contract means a second scrub
         invocation is safe to call (no exception, columns end in a
@@ -114,7 +128,7 @@ class TestScrubAuthoredDocument:
         assert_marker_recent(doc.source_url)
 
     async def test_scrub_does_not_touch_unrelated_attributes(self) -> None:
-        """Scrub list is exactly ``filename`` + ``source_url`` — other
+        """Scrub list is exactly ``filename``, ``title``, ``source_url`` — other
         attributes (``id``, ``course_node_id``, ``source_type``, etc.)
         survive untouched so the soft-deleted row remains diagnosable
         via FK references and audit lookups. Includes regression-guard
@@ -163,12 +177,14 @@ class _StubDocument:
         course_node_id: uuid.UUID | None = None,
         source_type: str = "text",
         filename: str | None = None,
+        title: str | None = None,
         source_url: str = "",
     ) -> None:
         self.id = id or uuid.uuid4()
         self.course_node_id = course_node_id or uuid.uuid4()
         self.source_type = source_type
         self.filename = filename
+        self.title = title
         self.source_url = source_url
 
 

@@ -133,7 +133,8 @@ class HomeworkByTaskEntry(BaseModel):
 
     ``is_deleted`` marks a soft-deleted task (``AuthoredDocument.deleted_at``):
     shown, not filtered — its processing cost still counts. ``task_label`` is
-    the T4a-identical ``filename | {source_type} #{order}`` label.
+    the label the student's course tree shows: the author's name for the task,
+    else its summary's title, else ``filename | {source_type} #{order}``.
     """
 
     authored_document_id: UUID

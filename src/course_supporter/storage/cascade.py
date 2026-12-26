@@ -219,14 +219,17 @@ async def scrub_course_node(node: Any) -> None:
 
 
 async def scrub_authored_document(document: Any) -> None:
-    """KD3 scrub: stamp ``filename`` + ``source_url`` with the deletion
-    marker on AuthoredDocument soft-delete.
+    """KD3 scrub: stamp ``filename`` + ``title`` + ``source_url`` with the
+    deletion marker on AuthoredDocument soft-delete.
 
-    Per vision §3 KD3, both author-content fields receive the
+    Per vision §3 KD3, all three author-content fields receive the
     formatted marker (:func:`_format_deleted_marker`) regardless of
-    nullability. ``filename`` is nullable but the contract still
-    emits the marker per Amendment 24 ruling — NULL would conflate
-    "author never named the file" with "author deleted the file".
+    nullability. ``filename`` and ``title`` are nullable but the contract
+    still emits the marker per Amendment 24 ruling — NULL would conflate
+    "author never named the file" with "author deleted the file". ``title``
+    is the name the author gave the material, or a test written in the
+    system: left behind, it would label the deleted row wherever its costs
+    still count.
 
     On soft-delete the underlying S3 object is asynchronously
     hard-deleted via the ``s3_cleanup`` ARQ task (Phase 1 KD3
@@ -244,12 +247,13 @@ async def scrub_authored_document(document: Any) -> None:
     cannot see a soft-deleted row that still carries the un-scrubbed
     values.
 
-    Both columns share the same marker instance — single
+    The columns share the same marker instance — single
     ``datetime.now(UTC)`` call per scrub invocation so the timestamp
     is identical across columns of the same row.
     """
     marker = _format_deleted_marker()
     document.filename = marker
+    document.title = marker
     document.source_url = marker
 
 

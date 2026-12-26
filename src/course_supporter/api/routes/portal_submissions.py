@@ -344,6 +344,7 @@ async def get_portal_test(
     in the student's tenant, in a course they are enrolled in — one 404 for
     every way of failing them. The same 404 for a task that is not a published
     test written in the system (task 07b): the form is its version in force.
+    Only then readiness: a published test being processed or failed is 409.
     """
     _, published = await _published_test(session, student, authored_document_id)
     return structure_response(answer_sheet(published))
@@ -365,7 +366,8 @@ async def submit_portal_test(
     """Answer a test with its answers, from the student's session (task 07).
 
     The access gates of a file submission and the test routes' gate — a
-    published test written in the system, or a missing task — then the test's
+    published test written in the system, or a missing task (404) — then
+    readiness (409 while it is being processed or failed), then the test's
     own doors, each with its code (``{"code", "details"}``). A refused submission
     stores nothing; the review is read in the portal, as for a file; the same
     answers sent twice are two attempts.
@@ -476,7 +478,12 @@ async def _require_units(
 async def _answerable_task(
     session: AsyncSession, student: StudentContext, authored_document_id: uuid.UUID
 ) -> AuthoredDocument:
-    """The gates of a file submission: access (one 404), then readiness (409)."""
+    """The gates of a review's price: access (one 404), then readiness (409).
+
+    The estimate route asks through here, for a test as for any other task. A
+    submission does not: a file has the gates of its own route, which also ask
+    for a ready summary, and the test routes have :func:`_published_test`.
+    """
     task_doc = await _accessible_task(session, student, authored_document_id)
     _require_ready(task_doc)
     return task_doc

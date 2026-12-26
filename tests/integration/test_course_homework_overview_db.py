@@ -1100,12 +1100,14 @@ class TestNoTexts:
 
 # ── Speed ───────────────────────────────────────────────────────────────────
 
-SUMMARY_QUERIES = 8
-"""The course, its tree, its tasks, the two lists in force, the works, the
-tally of criteria, the count of service students left out."""
-TABLE_QUERIES = 7
-"""The course, its tree, its tasks, the page of students, their count, the
-count of service students left out, the works of the page."""
+SUMMARY_QUERIES = 9
+"""The course, its tree, its tasks, their summaries' titles, the two lists in
+force, the works, the tally of criteria, the count of service students left
+out."""
+TABLE_QUERIES = 8
+"""The course, its tree, its tasks, their summaries' titles, the page of
+students, their count, the count of service students left out, the works of the
+page."""
 
 
 class _Counter:

@@ -294,6 +294,35 @@ class TestYtDlpFailureLog:
         [entry] = logs
         assert "No supported JavaScript runtime" in entry["stderr"]
 
+    async def test_author_sees_no_warning_when_yt_dlp_dies_silently(self) -> None:
+        """Killed before printing an error: only warnings are in stderr."""
+        with (
+            patch(_RUN_TARGET, _yt_dlp(-9, b"")),
+            capture_logs() as logs,
+            pytest.raises(UnsupportedFormatError, match="no error message") as caught,
+        ):
+            await probe_intake_duration_sec("https://youtu.be/x")
+
+        assert "JavaScript" not in str(caught.value)
+        assert "No supported JavaScript runtime" in logs[0]["stderr"]
+
+    async def test_url_secrets_stay_out_of_the_log(self) -> None:
+        error = (
+            b"ERROR: Unsupported URL: "
+            b"https://user:PASSW@cdn.example.com/a.html?token=SIGNED&x=1#frag\n"
+        )
+        with (
+            patch(_RUN_TARGET, _yt_dlp(1, b"", error)),
+            capture_logs() as logs,
+            pytest.raises(UnsupportedFormatError),
+        ):
+            await probe_intake_duration_sec("https://cdn.example.com/a.html")
+
+        stderr = logs[0]["stderr"]
+        assert "Unsupported URL: https://cdn.example.com/a.html?..." in stderr
+        assert "PASSW" not in stderr
+        assert "SIGNED" not in stderr
+
     async def test_successful_calls_log_nothing(self, tmp_path: Path) -> None:
         (tmp_path / "source.mp4").write_bytes(b"video")
         with capture_logs() as logs:

@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -110,6 +111,11 @@ _ERR_TAIL = 1024
 # explains the failure (a missing JavaScript runtime, an outdated version) is
 # printed BEFORE the error, and several warnings can pile up between the two.
 _YT_DLP_LOG_TAIL = 4096
+
+# yt-dlp repeats the source URL in its errors, and any host is accepted there:
+# a signed link carries its access in the credentials or in the query.
+_URL_CREDENTIALS = re.compile(r"(?<=://)[^\s/?#@]+@")
+_URL_QUERY = re.compile(r"(https?://[^\s?#]+)[?#][^\s'\"]*")
 
 
 def _proportional_timeout(
@@ -226,12 +232,16 @@ def _log_yt_dlp_failure(operation: str, returncode: int, stderr: bytes) -> None:
     Both yt-dlp commands run WITHOUT ``--no-warnings``: its warnings often name
     the real cause, while the error itself says only that a format is not
     available. Called on failure only, so successful calls stay silent.
+    Credentials and queries are cut out of URLs before the text is truncated;
+    a YouTube video id survives, since yt-dlp prints it on its own.
     """
+    text = _URL_CREDENTIALS.sub("", stderr.decode(errors="replace"))
+    text = _URL_QUERY.sub(r"\1?...", text)
     logger.warning(
         "yt_dlp_failed",
         operation=operation,
         returncode=returncode,
-        stderr=stderr.decode(errors="replace")[-_YT_DLP_LOG_TAIL:].strip(),
+        stderr=text[-_YT_DLP_LOG_TAIL:].strip(),
     )
 
 
@@ -240,15 +250,16 @@ def _yt_dlp_error_text(stderr: bytes) -> str:
 
     That message reaches the author (the 422 ``details``, the job's
     ``error_message``), so the operator-facing warnings printed before the
-    error are left to the log.
+    error are left to the log. Output without an ``ERROR:`` line (a crash, a
+    killed process) is not shown at all, since it may hold nothing but warnings.
 
     >>> _yt_dlp_error_text(b"WARNING: no JS runtime\nERROR: Private video\n")
     'ERROR: Private video\n'
-    >>> _yt_dlp_error_text(b"Traceback: boom")
-    'Traceback: boom'
+    >>> _yt_dlp_error_text(b"WARNING: no JS runtime\n")
+    'no error message'
     """
-    text = stderr.decode(errors="replace")
-    return text[max(text.find("ERROR:"), 0) :][-_ERR_TAIL:]
+    _, marker, error = stderr.decode(errors="replace").partition("ERROR:")
+    return (marker + error)[-_ERR_TAIL:] if marker else "no error message"
 
 
 async def download_video(url: str, dest_dir: Path) -> Path:

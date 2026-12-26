@@ -103,8 +103,9 @@ _FRAME_EXTRACT_REALTIME_BUDGET = 1.0  # wall-clock budget per second of video
 _FRAME_EXTRACT_TIMEOUT_CAP_SEC = 10800.0
 _SINGLE_FRAME_TIMEOUT_SEC = 30.0
 
-# Bytes of stderr surfaced in error messages — the *tail*, since ffmpeg /
-# yt-dlp print version/config banners first and the actual error last.
+# Characters of stderr surfaced in error messages — the *tail*, since ffmpeg
+# prints version/config banners first and the actual error last. For yt-dlp it
+# bounds the text that starts at ``ERROR:`` (see ``_yt_dlp_error_text``).
 _ERR_TAIL = 1024
 
 # The log line for a failed yt-dlp call keeps a longer tail: the warning that
@@ -112,10 +113,10 @@ _ERR_TAIL = 1024
 # printed BEFORE the error, and several warnings can pile up between the two.
 _YT_DLP_LOG_TAIL = 4096
 
-# yt-dlp repeats the source URL in its errors, and any host is accepted there:
-# a signed link carries its access in the credentials or in the query.
+# yt-dlp repeats the source URL in its errors, and any host or scheme can appear
+# there: a signed link carries its access in the credentials or in the query.
 _URL_CREDENTIALS = re.compile(r"(?<=://)[^\s/?#@]+@")
-_URL_QUERY = re.compile(r"(https?://[^\s?#]+)[?#][^\s'\"]*")
+_URL_QUERY = re.compile(r"([a-z][a-z0-9+.-]*://[^\s?#]+)[?#][^\s'\"]*", re.IGNORECASE)
 
 
 def _proportional_timeout(

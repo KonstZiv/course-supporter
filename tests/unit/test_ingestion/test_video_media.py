@@ -306,11 +306,12 @@ class TestYtDlpFailureLog:
         assert "JavaScript" not in str(caught.value)
         assert "No supported JavaScript runtime" in logs[0]["stderr"]
 
-    async def test_url_secrets_stay_out_of_the_log(self) -> None:
+    @pytest.mark.parametrize("scheme", ["https", "HTTPS", "ftp", "rtmp"])
+    async def test_url_secrets_stay_out_of_the_log(self, scheme: str) -> None:
         error = (
-            b"ERROR: Unsupported URL: "
-            b"https://user:PASSW@cdn.example.com/a.html?token=SIGNED&x=1#frag\n"
-        )
+            f"ERROR: Unsupported URL: {scheme}://user:PASSW@cdn.example.com/a.html"
+            "?token=SIGNED&x=1#frag\n"
+        ).encode()
         with (
             patch(_RUN_TARGET, _yt_dlp(1, b"", error)),
             capture_logs() as logs,
@@ -319,7 +320,7 @@ class TestYtDlpFailureLog:
             await probe_intake_duration_sec("https://cdn.example.com/a.html")
 
         stderr = logs[0]["stderr"]
-        assert "Unsupported URL: https://cdn.example.com/a.html?..." in stderr
+        assert f"Unsupported URL: {scheme}://cdn.example.com/a.html?..." in stderr
         assert "PASSW" not in stderr
         assert "SIGNED" not in stderr
 

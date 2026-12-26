@@ -115,8 +115,8 @@ _YT_DLP_LOG_TAIL = 4096
 
 # yt-dlp repeats the source URL in its errors, and any host or scheme can appear
 # there: a signed link carries its access in the credentials or in the query.
-_URL_CREDENTIALS = re.compile(r"(?<=://)[^\s/?#@]+@")
-_URL_QUERY = re.compile(r"([a-z][a-z0-9+.-]*://[^\s?#]+)[?#][^\s'\"]*", re.IGNORECASE)
+_URL_CREDENTIALS = re.compile(r"(?<=://)[^\s/?#]+@")
+_URL_QUERY = re.compile(r"([a-z][a-z0-9+.-]*://[^\s?#]+)[?#]\S*", re.IGNORECASE)
 
 
 def _proportional_timeout(
@@ -227,17 +227,30 @@ async def _run(cmd: list[str], *, timeout_sec: float) -> tuple[int, bytes, bytes
     return returncode, out, err
 
 
+def _without_url_secrets(text: str) -> str:
+    """Cut credentials and the query out of every URL in ``text``.
+
+    Everything yt-dlp failures leave behind goes through here: the log line and
+    the exception message, which travels on to the author, to the job's
+    ``error_message`` and to the worker log. Callers clean BEFORE truncating, so
+    a cut never leaves a query without the URL it is recognised by. A secret
+    inside the path cannot be told from an ordinary path and stays.
+
+    >>> _without_url_secrets("for https://me:pw@cdn.example.com/a.mp4?sig=x: no")
+    'for https://cdn.example.com/a.mp4?... no'
+    """
+    return _URL_QUERY.sub(r"\1?...", _URL_CREDENTIALS.sub("", text))
+
+
 def _log_yt_dlp_failure(operation: str, returncode: int, stderr: bytes) -> None:
     """Log what yt-dlp wrote to stderr, warnings included, for a failed call.
 
     Both yt-dlp commands run WITHOUT ``--no-warnings``: its warnings often name
     the real cause, while the error itself says only that a format is not
     available. Called on failure only, so successful calls stay silent.
-    Credentials and queries are cut out of URLs before the text is truncated;
-    a YouTube video id survives, since yt-dlp prints it on its own.
+    A YouTube video id survives the URL cleaning: yt-dlp prints it on its own.
     """
-    text = _URL_CREDENTIALS.sub("", stderr.decode(errors="replace"))
-    text = _URL_QUERY.sub(r"\1?...", text)
+    text = _without_url_secrets(stderr.decode(errors="replace"))
     logger.warning(
         "yt_dlp_failed",
         operation=operation,
@@ -259,7 +272,8 @@ def _yt_dlp_error_text(stderr: bytes) -> str:
     >>> _yt_dlp_error_text(b"WARNING: no JS runtime\n")
     'no error message'
     """
-    _, marker, error = stderr.decode(errors="replace").partition("ERROR:")
+    text = _without_url_secrets(stderr.decode(errors="replace"))
+    _, marker, error = text.partition("ERROR:")
     return (marker + error)[-_ERR_TAIL:] if marker else "no error message"
 
 
@@ -295,7 +309,8 @@ async def download_video(url: str, dest_dir: Path) -> Path:
         _log_yt_dlp_failure("download", rc, err)
         raise CategorisedProcessingError(
             ErrorCategory.EXTERNAL_SOURCE_UNAVAILABLE,
-            f"yt-dlp download failed (code {rc}) for {url}: {_yt_dlp_error_text(err)}",
+            f"yt-dlp download failed (code {rc}) for {_without_url_secrets(url)}: "
+            f"{_yt_dlp_error_text(err)}",
         )
     # Filesystem inspection off the event loop (ASYNC240).
     try:
@@ -312,7 +327,7 @@ def _resolve_download(dest_dir: Path, url: str) -> Path:
     if not candidates:
         raise CategorisedProcessingError(
             ErrorCategory.EXTERNAL_SOURCE_UNAVAILABLE,
-            f"yt-dlp produced no output file for {url}.",
+            f"yt-dlp produced no output file for {_without_url_secrets(url)}.",
         )
     video_path = max(candidates, key=lambda p: p.stat().st_size)
 
@@ -453,7 +468,8 @@ async def probe_intake_duration_sec(url: str) -> float:
     if rc != 0:
         _log_yt_dlp_failure("duration_probe", rc, err)
         raise UnsupportedFormatError(
-            f"yt-dlp metadata probe failed (code {rc}) for {url}: "
+            f"yt-dlp metadata probe failed (code {rc}) for "
+            f"{_without_url_secrets(url)}: "
             f"{_yt_dlp_error_text(err)}"
         )
     try:
@@ -461,13 +477,14 @@ async def probe_intake_duration_sec(url: str) -> float:
     except json.JSONDecodeError as exc:
         _log_yt_dlp_failure("duration_probe", rc, err)
         raise UnsupportedFormatError(
-            f"yt-dlp returned invalid metadata JSON for {url}: {exc}."
+            f"yt-dlp returned invalid metadata JSON for "
+            f"{_without_url_secrets(url)}: {exc}."
         ) from exc
     duration = data.get("duration")
     if not isinstance(duration, (int, float)) or isinstance(duration, bool):
         _log_yt_dlp_failure("duration_probe", rc, err)
         raise UnsupportedFormatError(
-            f"yt-dlp could not determine a duration for {url} "
+            f"yt-dlp could not determine a duration for {_without_url_secrets(url)} "
             f"(live stream or unsupported)."
         )
     return float(duration)

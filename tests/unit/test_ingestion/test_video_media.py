@@ -324,6 +324,40 @@ class TestYtDlpFailureLog:
         assert "PASSW" not in stderr
         assert "SIGNED" not in stderr
 
+    @pytest.mark.parametrize(
+        ("operation", "rc", "out"),
+        [
+            ("probe", 1, b""),
+            ("probe", 0, b"not json"),
+            ("probe", 0, b'{"duration": null}'),
+            ("download", 1, b""),
+            ("download", 0, b""),
+        ],
+    )
+    async def test_url_secrets_stay_out_of_the_exception(
+        self, operation: str, rc: int, out: bytes, tmp_path: Path
+    ) -> None:
+        """The text goes to the author, ``error_message`` and the worker log."""
+        url = (
+            "https://user:PA@SSW@cdn.example.com/a.html?name='x'&X-Amz-Signature=SIGNED"
+        )
+        error = f"ERROR: Unsupported URL: {url}\n".encode() if rc else b""
+        with (
+            patch(_RUN_TARGET, _yt_dlp(rc, out, error)),
+            capture_logs() as logs,
+            pytest.raises(ProcessingError) as caught,
+        ):
+            if operation == "probe":
+                await probe_intake_duration_sec(url)
+            else:
+                await download_video(url, tmp_path)
+
+        text = str(caught.value)
+        assert "https://cdn.example.com/a.html?..." in text
+        for secret in ("PA@", "SSW", "SIGNED"):
+            assert secret not in text
+            assert secret not in str(logs)
+
     async def test_successful_calls_log_nothing(self, tmp_path: Path) -> None:
         (tmp_path / "source.mp4").write_bytes(b"video")
         with capture_logs() as logs:

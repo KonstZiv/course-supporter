@@ -116,7 +116,10 @@ _YT_DLP_LOG_TAIL = 4096
 # yt-dlp repeats the source URL in its errors, and any host or scheme can appear
 # there: a signed link carries its access in the credentials or in the query.
 _URL_CREDENTIALS = re.compile(r"(?<=://)[^\s/?#]+@")
-_URL_QUERY = re.compile(r"([a-z][a-z0-9+.-]*://[^\s?#]+)[?#]\S*", re.IGNORECASE)
+# Matches a URL whether or not it has a query, so that every character is
+# consumed once: the text can hold a URL of any length, and a pattern that gives
+# up and retries from the next character takes quadratic time on the event loop.
+_URL_QUERY = re.compile(r"(://[^\s?#]*)([?#]\S*)?")
 
 
 def _proportional_timeout(
@@ -239,7 +242,10 @@ def _without_url_secrets(text: str) -> str:
     >>> _without_url_secrets("for https://me:pw@cdn.example.com/a.mp4?sig=x: no")
     'for https://cdn.example.com/a.mp4?... no'
     """
-    return _URL_QUERY.sub(r"\1?...", _URL_CREDENTIALS.sub("", text))
+    return _URL_QUERY.sub(
+        lambda url: url[1] + ("?..." if url[2] else ""),
+        _URL_CREDENTIALS.sub("", text),
+    )
 
 
 def _log_yt_dlp_failure(operation: str, returncode: int, stderr: bytes) -> None:

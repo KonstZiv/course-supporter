@@ -9,6 +9,7 @@ orchestration (download / probe / extract) runs in the
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -25,6 +26,7 @@ from course_supporter.ingestion.video_pipeline.media import (
     _FRAME_EXTRACT_TIMEOUT_CAP_SEC,
     _FRAME_EXTRACT_TIMEOUT_FLOOR_SEC,
     _parse_probe,
+    _without_url_secrets,
     audio_extract_timeout_for,
     download_video,
     frame_extract_timeout_for,
@@ -357,6 +359,18 @@ class TestYtDlpFailureLog:
         for secret in ("PA@", "SSW", "SIGNED"):
             assert secret not in text
             assert secret not in str(logs)
+
+    @pytest.mark.parametrize(
+        "text",
+        ["a" * 40_000, "https://e.com/" + "a" * 40_000, "://" * 40_000, "@" * 40_000],
+        ids=["word", "url", "separators", "at-signs"],
+    )
+    def test_url_cleaning_is_linear(self, text: str) -> None:
+        """The author picks the URL, and the cleaning runs on the event loop."""
+        started = time.perf_counter()
+        assert _without_url_secrets(text) == text
+        # Linear: about a millisecond. Quadratic: several seconds.
+        assert time.perf_counter() - started < 1.0
 
     async def test_successful_calls_log_nothing(self, tmp_path: Path) -> None:
         (tmp_path / "source.mp4").write_bytes(b"video")

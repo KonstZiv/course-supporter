@@ -592,15 +592,22 @@ class AuthoredDocumentUpdateRequest(BaseModel):
     title: (
         Annotated[
             str,
-            StringConstraints(strip_whitespace=True, min_length=1, max_length=200),
+            # Postgres holds no NUL in a text: refused here, not at the flush.
+            StringConstraints(
+                strip_whitespace=True,
+                min_length=1,
+                max_length=200,
+                pattern=r"^[^\x00]*$",
+            ),
         ]
         | None
     ) = Field(
         default=None,
         description=(
             "The author's name for the material: 1-200 characters once the "
-            "edges are trimmed. Pass ``null`` to go back to the automatic name "
-            "(``summary_title``). Omit the field to keep the current value."
+            "edges are trimmed, no NUL among them. Pass ``null`` to go back to "
+            "the automatic name (``summary_title``). Omit the field to keep the "
+            "current value."
         ),
     )
 

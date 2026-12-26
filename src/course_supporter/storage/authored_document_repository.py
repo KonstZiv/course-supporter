@@ -75,9 +75,10 @@ class AuthoredDocumentRepository:
                 omitted by abbreviation — D17 acknowledged deviation).
                 Populated alongside ``raw_hash`` from the same buffer
                 via ``len(upload_bytes)``. ``None`` for URL-only paths.
-            title: The name both trees show (task 07b, decision 7) — a test
-                written in the system has one; ``None`` leaves a material to
-                its filename.
+            title: The name its author gives it, shown before any other
+                (task 07b, decision 7) — a test written in the system has one;
+                ``None`` leaves a material to its active summary's title, and
+                to its filename until it has one.
 
         Returns:
             The newly created AuthoredDocument.

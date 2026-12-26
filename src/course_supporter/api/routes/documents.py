@@ -72,6 +72,7 @@ from course_supporter.enqueue import (
     enqueue_ingestion,
 )
 from course_supporter.homework.reference_service import ReadOnlyQueue
+from course_supporter.homework.test_object import DraftBody
 from course_supporter.homework.test_object_service import TestObjectService
 from course_supporter.homework.test_yaml import (
     MAX_BODY_BYTES,
@@ -1543,6 +1544,34 @@ async def get_document(
     return response
 
 
+async def _check_written_test_title(
+    session: AsyncSession, document: AuthoredDocument, title: str | None
+) -> None:
+    """Refuse a name a written test's own routes would not take.
+
+    The test's YAML file carries the name, and reading it back screens it
+    (``screen_texts``): a name let in here unscreened would make the file the
+    system itself wrote unreadable to it.
+    """
+    if title is None:
+        raise draft_refused(
+            DraftRefusedError(
+                DraftRefusalCode.TEST_FIELD_INVALID,
+                "title is empty; a test written in the system has no summary "
+                "to be named by",
+                RefusalPlace(),
+            )
+        )
+    service = TestObjectService(session, ReadOnlyQueue())
+    language = await service.course_language(document.course_root_id)
+    try:
+        screen_texts(
+            LoadedDraft(title=title, body=DraftBody(questions=())), language=language
+        )
+    except SecurityRejectedError as exc:
+        raise security_rejected(exc) from exc
+
+
 @router.patch("/documents/{document_id}")
 async def update_document(
     document_id: uuid.UUID,
@@ -1563,7 +1592,9 @@ async def update_document(
     ``TEST_OBJECT_TYPE_FIXED``, a ``material_role`` other than
     ``educational`` is 422 ``TEST_OBJECT_ROLE_FIXED`` (task 07c), a ``title``
     of ``null`` is 422 ``TEST_FIELD_INVALID``, as a test's file without a name
-    is: it has no summary to be called by. No other material becomes a test by
+    is: it has no summary to be called by. Its new name passes the text screens
+    its own routes read a name through, and is 400 ``SECURITY_REJECTED`` if one
+    refuses it. No other material becomes a test by
     ``task_type: test`` — 422 ``TEST_IS_AN_OBJECT``.
     """
     document_repo = AuthoredDocumentRepository(session)
@@ -1618,15 +1649,8 @@ async def update_document(
         )
 
     if "title" in fields_set:
-        if body.title is None and document.source_type == SourceType.TEST_OBJECT.value:
-            raise draft_refused(
-                DraftRefusedError(
-                    DraftRefusalCode.TEST_FIELD_INVALID,
-                    "title is empty; a test written in the system has no summary "
-                    "to be named by",
-                    RefusalPlace(),
-                )
-            )
+        if document.source_type == SourceType.TEST_OBJECT.value:
+            await _check_written_test_title(session, document, body.title)
         document = await document_repo.update_title(document, title=body.title)
 
     await session.commit()

@@ -412,6 +412,19 @@ class TestTheAuthorsRename:
         assert refused.status_code == 422, refused.text
         assert (await _read(f"/documents/{world.task}"))["title"] == _AUTHORS
 
+    @pytest.mark.parametrize("which", ["task", "written"])
+    async def test_a_name_the_database_cannot_hold_is_refused(
+        self, world: World, which: str
+    ) -> None:
+        """Postgres takes no NUL in a text: a refusal, not a server error."""
+        document: uuid.UUID = getattr(world, which)
+        before = (await _read(f"/documents/{document}"))["title"]
+
+        refused = await _rename(document, title="Моя\x00назва")
+
+        assert refused.status_code == 422, refused.text
+        assert (await _read(f"/documents/{document}"))["title"] == before
+
     async def test_the_length_is_counted_after_trimming(self, world: World) -> None:
         longest = "н" * 200
 
@@ -443,6 +456,18 @@ class TestTheAuthorsRename:
         renamed = await _rename(world.written, title="Тест про функції")
         assert renamed.status_code == 200, renamed.text
         assert renamed.json()["title"] == "Тест про функції"
+
+    async def test_a_written_tests_name_is_screened_as_its_own_routes_screen_it(
+        self, world: World
+    ) -> None:
+        """A hidden direction mark: its own YAML file with it would be refused."""
+        hidden = "Тест \u202eпро функції"
+
+        refused = await _rename(world.written, title=hidden)
+
+        assert refused.status_code == 400, refused.text
+        assert refused.json()["detail"]["code"] == "SECURITY_REJECTED"
+        assert (await _read(f"/documents/{world.written}"))["title"] == _TEST_NAME
 
 
 class TestWhatTheStudentSees:

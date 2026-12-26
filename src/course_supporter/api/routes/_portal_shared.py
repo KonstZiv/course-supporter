@@ -517,9 +517,11 @@ def material_label(
     title is none. A test written in the system always has a ``title`` —
     nothing creates it without, and it has no summary to be named by.
 
-    One helper for every surface (6.HC), so the homework-cost drill-down
+    One helper for these surfaces (6.HC), so the homework-cost drill-down
     composes the SAME task label the portal materials tree shows (same house
-    rule as :func:`curated_verdict`). Field-based rather than doc-based so the
+    rule as :func:`curated_verdict`). The spending reports are not among them:
+    ``billing.costs.task_titles`` still names a task by its ``title`` or its
+    filename, never by its summary. Field-based rather than doc-based so the
     cost route, which holds only the aggregated raw columns, can call it
     without materialising an ORM object. ``summary_title`` has no default: a
     caller that does not read it would call the same material something else.

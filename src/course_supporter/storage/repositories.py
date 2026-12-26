@@ -13,9 +13,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from course_supporter.cost_kinds import CostKind
 from course_supporter.jobs import JOB_SUBJECT_TYPE, JobType
 from course_supporter.review_metrics import REVIEW_METRICS_ACTION
+from course_supporter.storage.document_summary_repository import (
+    ACTIVE_SUMMARY_OF_DOCUMENT,
+)
 from course_supporter.storage.orm import (
     AuthoredDocument,
     CourseNode,
+    DocumentSummary,
     ExternalServiceCall,
     HomeworkSubmission,
     Job,
@@ -152,15 +156,17 @@ class HomeworkByCourseRow(NamedTuple):
 class HomeworkByTaskRow(NamedTuple):
     """One task (AuthoredDocument) in the /cost/homework/course/{id} breakdown.
 
-    Carries the raw label fields (``title``/``filename``/``source_type``/
-    ``order``) rather than a composed label: the display label is composed in
-    the route layer via the shared ``material_label`` helper (an api-layer
-    projection the storage layer must not import). ``is_deleted`` flags a
-    soft-deleted task — shown, not filtered (its processing cost still counts).
+    Carries the raw label fields (``title``/``summary_title``/``filename``/
+    ``source_type``/``order``) rather than a composed label: the display label
+    is composed in the route layer via the shared ``material_label`` helper (an
+    api-layer projection the storage layer must not import). ``is_deleted``
+    flags a soft-deleted task — shown, not filtered (its processing cost still
+    counts).
     """
 
     authored_document_id: uuid.UUID
     title: str | None
+    summary_title: str | None
     filename: str | None
     source_type: str
     order: int
@@ -693,13 +699,15 @@ class HomeworkCostRepository:
         ``authored_document_id``. Soft-deleted tasks are INCLUDED — the
         ``AuthoredDocument`` join is by id with no ``deleted_at`` filter, so a
         soft-deleted task keeps its row and cost; ``is_deleted`` flags it for
-        the UI marker. Raw label fields are returned for the route to compose
-        the T4a-identical display label.
+        the UI marker. Raw label fields are returned — the active summary's
+        title among them, by the same query — for the route to compose the
+        display label the portal's tree shows.
         """
         stmt = (
             select(
                 AuthoredDocument.id.label("authored_document_id"),
                 AuthoredDocument.title.label("title"),
+                DocumentSummary.title.label("summary_title"),
                 AuthoredDocument.filename.label("filename"),
                 AuthoredDocument.source_type.label("source_type"),
                 AuthoredDocument.order.label("order"),
@@ -713,6 +721,7 @@ class HomeworkCostRepository:
                 AuthoredDocument,
                 HomeworkSubmission.authored_document_id == AuthoredDocument.id,
             )
+            .outerjoin(DocumentSummary, ACTIVE_SUMMARY_OF_DOCUMENT)
             .where(
                 HomeworkSubmission.tenant_id == tenant_id,
                 HomeworkSubmission.course_node_id == course_node_id,
@@ -723,6 +732,7 @@ class HomeworkCostRepository:
             .group_by(
                 AuthoredDocument.id,
                 AuthoredDocument.title,
+                DocumentSummary.title,
                 AuthoredDocument.filename,
                 AuthoredDocument.source_type,
                 AuthoredDocument.order,
@@ -737,6 +747,7 @@ class HomeworkCostRepository:
             HomeworkByTaskRow(
                 authored_document_id=row.authored_document_id,
                 title=row.title,
+                summary_title=row.summary_title,
                 filename=row.filename,
                 source_type=row.source_type,
                 order=row.order,

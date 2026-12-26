@@ -522,6 +522,20 @@ class AuthoredDocumentRepository:
         await self._session.flush()
         return entry
 
+    async def update_title(
+        self, entry: AuthoredDocument, *, title: str | None
+    ) -> AuthoredDocument:
+        """Update the author's name for an already-loaded entry.
+
+        Args:
+            entry: Entry ORM model to update.
+            title: The name the author gives it, or None to hand the naming
+                back to the active summary.
+        """
+        entry.title = title
+        await self._session.flush()
+        return entry
+
     # ── Private helpers ──
 
     async def _invalidate_node_chain(self, node_id: uuid.UUID) -> None:

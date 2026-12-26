@@ -19,9 +19,10 @@ blast-radius assessment; Phase 2.1 is not that phase.
 from __future__ import annotations
 
 import uuid
-from typing import Any
+from collections.abc import Collection
+from typing import Any, Final, NamedTuple
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from course_supporter.storage.cascade import (
@@ -31,6 +32,29 @@ from course_supporter.storage.cascade import (
 from course_supporter.storage.content_hash import ContentHashService
 from course_supporter.storage.document_segment_repository import fit_to_column
 from course_supporter.storage.orm import AuthoredDocument, DocumentSummary
+
+ACTIVE_SUMMARY_OF_DOCUMENT: Final[ColumnElement[bool]] = and_(
+    DocumentSummary.authored_document_id == AuthoredDocument.id,
+    DocumentSummary.deleted_at.is_(None),
+)
+"""ON clause of a query over documents that also wants their summary's words.
+
+At most one row per document (the partial unique index), so an outer join on it
+never multiplies what the query sums. ``AuthoredDocument.summary`` is no
+substitute: it does not leave out the soft-deleted summaries a reprocessing
+leaves behind.
+"""
+
+
+class SummaryNames(NamedTuple):
+    """What a document's active summary calls it; a blank text is ``None``."""
+
+    title: str | None
+    description: str | None
+
+
+NO_SUMMARY_NAMES: Final = SummaryNames(title=None, description=None)
+"""For a document without an active summary."""
 
 
 class DocumentSummaryRepository:
@@ -71,6 +95,34 @@ class DocumentSummaryRepository:
         )
         result = await self._session.execute(stmt)
         return result.scalar_one_or_none()
+
+    async def active_names(
+        self, document_ids: Collection[uuid.UUID]
+    ) -> dict[uuid.UUID, SummaryNames]:
+        """The title and the description of each document's active summary.
+
+        One query for the whole batch, none for an empty one; a document
+        without an active summary is absent.
+        """
+        if not document_ids:
+            return {}
+        rows = await self._session.execute(
+            select(
+                DocumentSummary.authored_document_id,
+                DocumentSummary.title,
+                DocumentSummary.description,
+            ).where(
+                DocumentSummary.authored_document_id.in_(document_ids),
+                DocumentSummary.deleted_at.is_(None),
+            )
+        )
+        return {
+            document_id: SummaryNames(
+                title=title.strip() or None,
+                description=(description or "").strip() or None,
+            )
+            for document_id, title, description in rows.tuples()
+        }
 
     async def create(
         self,

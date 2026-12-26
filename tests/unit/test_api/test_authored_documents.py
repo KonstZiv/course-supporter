@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import uuid
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -30,6 +31,9 @@ from course_supporter.storage.authored_document_repository import (
 )
 from course_supporter.storage.course_node_repository import CourseNodeRepository
 from course_supporter.storage.database import get_session
+from course_supporter.storage.document_summary_repository import (
+    DocumentSummaryRepository,
+)
 from course_supporter.storage.project_base_repository import ProjectBaseRepository
 
 STUB_TENANT = TenantContext(
@@ -123,6 +127,9 @@ def _mock_entry(
     # A column since task 07b, None for a document without a name; a bare
     # MagicMock would hand the response a mock instead.
     entry.title = None
+    # No columns of a document: the route reads them from its active summary.
+    entry.summary_title = None
+    entry.summary_description = None
     entry.language = None
     entry.order = order
     entry.state = state
@@ -154,6 +161,17 @@ def _mock_job(job_id: uuid.UUID | None = None) -> MagicMock:
     job.id = job_id or uuid.uuid4()
     job.error_category = None
     return job
+
+
+@pytest.fixture(autouse=True)
+def no_summaries() -> Iterator[None]:
+    """The names query of the routes: here no document has a summary.
+
+    The mocked session cannot answer it; what a summary adds is read from a
+    live database in ``tests/integration/test_material_names_db.py``.
+    """
+    with patch.object(DocumentSummaryRepository, "active_names", return_value={}):
+        yield
 
 
 @pytest.fixture()

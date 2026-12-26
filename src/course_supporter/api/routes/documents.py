@@ -26,6 +26,7 @@ import asyncio
 import contextlib
 import hashlib
 import uuid
+from collections.abc import Sequence
 from typing import Annotated, Any, Final
 
 import structlog
@@ -75,8 +76,10 @@ from course_supporter.homework.test_object_service import TestObjectService
 from course_supporter.homework.test_yaml import (
     MAX_BODY_BYTES,
     MAX_TITLE_CHARS,
+    DraftRefusalCode,
     DraftRefusedError,
     LoadedDraft,
+    RefusalPlace,
     load_test_yaml,
     screen_texts,
 )
@@ -110,6 +113,7 @@ from course_supporter.storage.cascade import CascadeDeleteService, build_cascade
 from course_supporter.storage.content_hash import ContentHashService
 from course_supporter.storage.course_node_repository import CourseNodeRepository
 from course_supporter.storage.document_summary_repository import (
+    NO_SUMMARY_NAMES,
     DocumentSummaryRepository,
 )
 from course_supporter.storage.job_repository import JobRepository
@@ -1235,6 +1239,27 @@ async def confirm_upload(
     return response
 
 
+async def _document_responses(
+    session: AsyncSession, documents: Sequence[AuthoredDocument]
+) -> list[AuthoredDocumentResponse]:
+    """The author's view of documents, with their active summaries' words.
+
+    One query for the whole list. ``pending_job`` must be loaded on each
+    document, as for any read of ``processing_phase``.
+    """
+    names = await DocumentSummaryRepository(session).active_names(
+        [document.id for document in documents]
+    )
+    responses = []
+    for document in documents:
+        response = AuthoredDocumentResponse.model_validate(document)
+        found = names.get(document.id, NO_SUMMARY_NAMES)
+        response.summary_title = found.title
+        response.summary_description = found.description
+        responses.append(response)
+    return responses
+
+
 @router.get("/nodes/{node_id}/documents")
 async def list_documents(
     node_id: uuid.UUID,
@@ -1249,7 +1274,7 @@ async def list_documents(
 
     repo = AuthoredDocumentRepository(session)
     documents = await repo.get_for_node(node_id)
-    return [AuthoredDocumentResponse.model_validate(d) for d in documents]
+    return await _document_responses(session, documents)
 
 
 @router.post("/documents/{document_id}/base", status_code=202)
@@ -1514,7 +1539,8 @@ async def get_document(
     # AuthoredDocument column (denormalised at creation by
     # ``_resolve_course_root_id``) via ``from_attributes`` — no read-time
     # resolution, no migration. Root-level docs read it == course_node_id.
-    return AuthoredDocumentResponse.model_validate(document)
+    [response] = await _document_responses(session, [document])
+    return response
 
 
 @router.patch("/documents/{document_id}")
@@ -1524,17 +1550,21 @@ async def update_document(
     tenant: PrepDep,
     session: SessionDep,
 ) -> AuthoredDocumentResponse:
-    """Update document metadata (material_role and/or task_type).
+    """Update document metadata (title, material_role and/or task_type).
 
     Only fields explicitly sent in the request body are updated.
     Pass ``task_type: null`` to clear the task flag; omit the field
-    to keep the current value.
+    to keep the current value. A ``title`` is the author's own name for the
+    material, which no reprocessing changes; ``title: null`` drops it, and the
+    material is called by its active summary again.
 
-    A test written in the system keeps its kind and its role, and a refused
-    request changes nothing: a ``task_type`` other than ``test`` is 422
+    A test written in the system keeps its kind, its role and a name, and a
+    refused request changes nothing: a ``task_type`` other than ``test`` is 422
     ``TEST_OBJECT_TYPE_FIXED``, a ``material_role`` other than
-    ``educational`` is 422 ``TEST_OBJECT_ROLE_FIXED`` (task 07c). No other
-    material becomes a test by ``task_type: test`` — 422 ``TEST_IS_AN_OBJECT``.
+    ``educational`` is 422 ``TEST_OBJECT_ROLE_FIXED`` (task 07c), a ``title``
+    of ``null`` is 422 ``TEST_FIELD_INVALID``, as a test's file without a name
+    is: it has no summary to be called by. No other material becomes a test by
+    ``task_type: test`` — 422 ``TEST_IS_AN_OBJECT``.
     """
     document_repo = AuthoredDocumentRepository(session)
     node_repo = CourseNodeRepository(session)
@@ -1587,6 +1617,18 @@ async def update_document(
             document, task_type=body.task_type
         )
 
+    if "title" in fields_set:
+        if body.title is None and document.source_type == SourceType.TEST_OBJECT.value:
+            raise draft_refused(
+                DraftRefusedError(
+                    DraftRefusalCode.TEST_FIELD_INVALID,
+                    "title is empty; a test written in the system has no summary "
+                    "to be named by",
+                    RefusalPlace(),
+                )
+            )
+        document = await document_repo.update_title(document, title=body.title)
+
     await session.commit()
 
     logger.info(
@@ -1599,7 +1641,8 @@ async def update_document(
     # L3: load the in-flight Job so ``processing_phase`` derives without a
     # lazy load (Рат.6). Single-doc read path → one extra select, not N+1.
     await session.refresh(document, ["pending_job"])
-    return AuthoredDocumentResponse.model_validate(document)
+    [response] = await _document_responses(session, [document])
+    return response
 
 
 @router.delete("/documents/{document_id}", status_code=204)

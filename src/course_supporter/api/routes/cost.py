@@ -364,6 +364,7 @@ async def get_homework_cost_course(
                 authored_document_id=row.authored_document_id,
                 task_label=material_label(
                     title=row.title,
+                    summary_title=row.summary_title,
                     filename=row.filename,
                     source_type=row.source_type,
                     order=row.order,

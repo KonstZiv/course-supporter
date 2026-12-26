@@ -500,20 +500,30 @@ def curated_recovered_encoding(submission: HomeworkSubmission) -> str | None:
 
 
 def material_label(
-    *, title: str | None, filename: str | None, source_type: str, order: int
+    *,
+    title: str | None,
+    summary_title: str | None,
+    filename: str | None,
+    source_type: str,
+    order: int,
 ) -> str:
-    """Display label for an authored document: its title, else the filename,
-    else a derived ``{source_type} #{order}``.
+    """Display label for an authored document: the name its author gave it, else
+    the title of its active summary, else the filename, else a derived
+    ``{source_type} #{order}``.
 
-    The title is the name both trees show (task 07b, decision 7), and a test
-    written in the system always has one: nothing creates it without. A
-    document without a title keeps the label it had — byte-identical to the
-    prior
-    ``portal_courses._material_label`` (Phase 6 T4a). Extracted here (6.HC) so
-    the homework-cost drill-down composes the SAME task label the portal
-    materials tree shows — one source, no duplicated format string (same house
+    ``title`` is the author's word only: the summary's title is read when the
+    label is composed and never copied into that column, so a reprocessing
+    renames a document its author left alone and no other. A blank summary
+    title is none. A test written in the system always has a ``title`` —
+    nothing creates it without, and it has no summary to be named by.
+
+    One helper for every surface (6.HC), so the homework-cost drill-down
+    composes the SAME task label the portal materials tree shows (same house
     rule as :func:`curated_verdict`). Field-based rather than doc-based so the
     cost route, which holds only the aggregated raw columns, can call it
-    without materialising an ORM object.
+    without materialising an ORM object. ``summary_title`` has no default: a
+    caller that does not read it would call the same material something else.
     """
-    return title or filename or f"{source_type} #{order}"
+    return (
+        title or (summary_title or "").strip() or filename or f"{source_type} #{order}"
+    )

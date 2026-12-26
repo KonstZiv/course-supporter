@@ -207,7 +207,8 @@ again.
 
 In a file submission (`POST /api/v1/homework/submit`), send **file names in UTF-8**. A name in another
 encoding cannot be recognised: it is read distorted, or the submission is refused. The name is checked
-before anything is saved; letters of any alphabet, spaces and emoji are allowed.
+before anything is saved; letters of any alphabet, spaces and emoji are allowed. Zero-width invisible
+spaces do not get a name refused: they are only flagged.
 
 #### `suspicious_file_name` {#suspicious_file_name}
 

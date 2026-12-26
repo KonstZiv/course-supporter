@@ -539,7 +539,7 @@ COPIES = (
     "Копія Копія credentials.json",
     ".env (1) (1)",
     "server (1).pem (1) (2)",
-    f"credentials{' (1)' * 60}.json",
+    f"credentials{' (1)' * 59}.json",  # 252 characters, near the most a disk holds
 )
 
 

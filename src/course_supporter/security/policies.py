@@ -465,7 +465,7 @@ _TEXT_FILE_NAME_GLOBS: Final[tuple[str, ...]] = ("Dockerfile.*",)
 # only named, with the reason. So is a file with such a name in an author's
 # archive of code (``ingestion/code.py``). The one ``.env`` sibling that is a
 # template by convention is read as text instead. Matched against the
-# lower-cased name, without the mark of a copy (:data:`_COPY_MARK`).
+# lower-cased name, without the marks of a copy (:data:`_COPY_MARK`).
 _SECRET_FILE_NAME_GLOBS: Final[tuple[str, ...]] = (
     # Environment files: ``.env``, ``.env.local``, ``prod.env``, direnv's.
     ".env",
@@ -491,12 +491,11 @@ _SECRET_FILE_NAME_EXCEPTIONS: Final[frozenset[str]] = frozenset({".env.example"}
 
 # What a browser, a cloud disk or a file manager adds to the name of a copy:
 # ``Copy of `` in front, or before the extension ``(1)``, ``-1``, `` 2``,
-# `` - Copy``, `` — копія (2)``, ``(copy)``. The bounds keep the search linear
-# in a name an archive may make 64 KB long.
+# `` - Copy``, `` — копія (2)``, ``(copy)``; to a copy of a copy, once more.
 _COPY_MARK: Final[re.Pattern[str]] = re.compile(
-    r"^(?:copy(?:\s?\(\d{1,3}\))?\sof|копія|копия)\s"
-    r"|(?:(?:[\s_\u2013\u2014-]{1,3}\(?|\()(?:copy|копія|копия)\)?)?"
-    r"(?:\s?\(\d{1,3}\)|[\s_-]\d{1,3})?"
+    r"^(?:(?:copy(?:\s?\(\d{1,3}\))?\sof|копія|копия)\s)+"
+    r"|(?:(?:[\s_\u2013\u2014-]{1,3}\(?|\()(?:copy|копія|копия)"
+    r"(?:\s\d{1,3}(?=\)))?\)?|\s?\(\d{1,3}\)|[\s_-]\d{1,3})+"
     r"(?=(?:\.[^.]*)?$)"
 )
 
@@ -521,7 +520,9 @@ def is_secret_file_name(path: str) -> bool:
     Checked before :func:`is_text_file_name` wherever both apply: a secret is
     decided by its name alone, whatever else the name would allow.
     """
-    name = _COPY_MARK.sub("", _basename(path).lower())
+    name = _basename(path).lower()
+    if len(name) <= 255:  # No disk holds a longer one; an archive may, to 64 KB.
+        name = _COPY_MARK.sub("", name)
     if name in _SECRET_FILE_NAME_EXCEPTIONS:
         return False
     return any(fnmatchcase(name, glob) for glob in _SECRET_FILE_NAME_GLOBS)

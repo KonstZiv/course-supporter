@@ -58,7 +58,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import structlog
 from pydantic import ValidationError
 
-from course_supporter.llm.prompt_loader_md import as_read, escape_marks
+from course_supporter.llm.prompt_loader_md import UNSEEN, as_read, escape_marks
 from course_supporter.security.exceptions import SafetyValidationError
 from course_supporter.security.schemas import SafetyResult, ScreenFlag
 from course_supporter.security.text_screen import render_flags_for_stage2
@@ -80,9 +80,11 @@ _PARSE_ERROR_PREVIEW_CHARS = 200
 # The heading of the platform's list of unopened files (``homework/doors.py``).
 # The homework prompt tells the classifier that what stands under it is not the
 # student's, and the list itself never comes here (``DoorReading.safety_text``):
-# a heading found in the data was typed by whoever wrote the data.
+# a heading found in the data was typed by whoever wrote the data. Around its
+# words stand up to 32 characters that are seen and any number that are not.
+_GAP = rf"(?:{UNSEEN}*+[^\w{UNSEEN}]){{0,32}}+{UNSEEN}*+"
 _PLATFORM_HEADING = re.compile(
-    rf"=(?=\W{{0,32}}{as_read('NOT')}\W{{1,32}}{as_read('OPENED')})", re.IGNORECASE
+    rf"=(?={_GAP}{as_read('NOT')}{_GAP}{as_read('OPENED')})", re.IGNORECASE
 )
 
 

@@ -890,7 +890,6 @@ async def arq_process_homework(
     from course_supporter.security.schemas import (
         CourseContext,
         SecurityContext,
-        Stage1RejectionResult,
     )
     from course_supporter.security.stage1 import run_stage1
     from course_supporter.security.stage2 import run_stage2_safety_check
@@ -1119,20 +1118,7 @@ async def arq_process_homework(
                         stage1_recovered_encoding = stage1_result.recovered_encoding
                         door_flags = (*stage1_result.flags, *door_flags)
                     except SecurityRejectedError as stage1_exc:
-                        # Stage 1 rejection persists as Stage1RejectionResult
-                        # (synthetic shape; ``source='stage1'`` discriminates from
-                        # Stage 2 SafetyResult per KD-1.2-I).
-                        rejection = Stage1RejectionResult(
-                            category=stage1_exc.category,
-                            detail=stage1_exc.detail,
-                        )
-                        await hw_repo.store_safety_result(
-                            sid, rejection.model_dump(mode="json")
-                        )
-                        await hw_repo.update_status(
-                            sid, "rejected", error_message=stage1_exc.detail
-                        )
-                        await session.commit()
+                        await persist_door_refusal(session, hw_repo, sid, stage1_exc)
                         log.warning(
                             "homework_rejected_stage1",
                             category=stage1_exc.category.value,

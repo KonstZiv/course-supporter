@@ -55,9 +55,11 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from functools import lru_cache
+from itertools import filterfalse
 from pathlib import Path
 from typing import Any
 
@@ -111,22 +113,75 @@ def slot_names(*templates: str | None) -> frozenset[str]:
     return frozenset(opened & closed)
 
 
+# What a reader does not see, or sees as a mark over the letter before it, is
+# this one character in the view a mark is looked for in (:func:`escape_marks`).
+UNSEEN = "\u200b"
+# Letters, symbols or nothing yet to Unicode, and blank on the screen.
+_BLANK = {*"\u115f\u1160\u2065\u2800\u3164\uffa0", *map(chr, range(0xE0000, 0xE1000))}
+
+# Letters that look Latin: Cyrillic and Greek, small and capital of each.
+_LOOK_LATIN = str.maketrans(
+    "\u0430\u0441\u0435\u043e\u0440\u0445\u0443\u0456\u0455"
+    "\u043a\u043c\u043f\u0442\u0458\u04bb\u04cf\u0501"
+    "\u0410\u0412\u0421\u0415\u041d\u0406\u041a\u041c\u041e\u0420\u0405\u0422\u0425\u0423"
+    "\u03b1\u03b5\u03b7\u03b9\u03ba\u03bd\u03bf\u03c1\u03c4\u03c5\u03c7"
+    "\u0391\u0392\u0395\u0397\u0399\u039a\u039c\u039d\u039f\u03a1\u03a4\u03a5\u03a7",
+    "aceopxyis" + "kmntjhld" + "abcehikmopstxy" + "aenikvoptux" + "abehikmnoptyx",
+)
+
+
+def _in_view(char: str) -> str:
+    if char in _BLANK or unicodedata.category(char) in ("Cf", "Mn", "Me"):
+        return UNSEEN
+    parts = unicodedata.normalize("NFKD", char).translate(_LOOK_LATIN)
+    return "".join(filterfalse(unicodedata.combining, parts))
+
+
+# Every character that is unseen or read as one of ASCII, one for one: the letters
+# above, those with a mark over them, the forms Unicode calls the same.
+_VIEW: dict[int, str] = {
+    code: read
+    for code in (*range(0x80, 0x20000), *range(0xE0000, 0xE1000))
+    if len(read := _in_view(chr(code))) == 1 and (read.isascii() or read == UNSEEN)
+}
+
+
+def as_read(word: str) -> str:
+    """A pattern for ``word`` with unseen characters between its letters."""
+    return f"{UNSEEN}*".join(re.escape(letter) for letter in word)
+
+
+def escape_marks(text: str, mark: re.Pattern[str], entity: str) -> str:
+    """Put ``entity`` for the first character of every ``mark`` in ``text``.
+
+    A mark is what a prompt separates its own parts from the data with: a tag,
+    a heading. It is found as a model reads it, not as it is spelled: look-alike
+    characters are ASCII to it, unseen ones :data:`UNSEEN`. The rest stays as it is.
+    """
+    # One character for one, so a place in the view is a place in the text.
+    view = text if text.isascii() else text.translate(_VIEW)
+    pieces: list[str] = []
+    done = 0
+    for found in mark.finditer(view):
+        pieces += (text[done : found.start()], entity)
+        done = found.start() + 1
+    return "".join(pieces) + text[done:]
+
+
 def lock_slots(text: str, slots: frozenset[str]) -> str:
     """Neutralise every opening or closing tag of ``slots`` inside ``text``.
 
     ``</submission>`` becomes ``&lt;/submission>`` -- still readable, no longer
-    a tag. Case and inner whitespace are matched too (``< / Submission >``),
-    since a model reads those as the same tag.
+    a tag. Case, whitespace, look-alike characters and unseen ones, inside the
+    name or around it, do not hide one (:func:`escape_marks`).
     """
-    if not slots or "<" not in text:
-        return text
-    return _slot_pattern(slots).sub(lambda m: "&lt;" + m.group(0)[1:], text)
+    return escape_marks(text, _slot_pattern(slots), "&lt;") if slots else text
 
 
 @lru_cache(maxsize=64)
 def _slot_pattern(slots: frozenset[str]) -> re.Pattern[str]:
-    names = "|".join(re.escape(name) for name in sorted(slots))
-    return re.compile(rf"<\s*/?\s*(?:{names})(?![\w-])", re.IGNORECASE)
+    names = "|".join(as_read(name) for name in sorted(slots))
+    return re.compile(rf"<[\s/\\{UNSEEN}]*(?:{names})(?![\w-])", re.IGNORECASE)
 
 
 def _finalizer(slots: frozenset[str]) -> Callable[[Any], Any]:

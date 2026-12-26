@@ -43,6 +43,7 @@ driver for tenant-specific overrides emerges.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
@@ -461,8 +462,10 @@ _TEXT_FILE_NAME_GLOBS: Final[tuple[str, ...]] = ("Dockerfile.*",)
 
 # Files that may hold a secret. In a student's archive and in a project they
 # are never read, never stored in a snapshot and never shown to a model --
-# only named, with the reason. The one ``.env`` sibling that is a template by
-# convention is read as text instead. Matched against the lower-cased name.
+# only named, with the reason. So is a file with such a name in an author's
+# archive of code (``ingestion/code.py``). The one ``.env`` sibling that is a
+# template by convention is read as text instead. Matched against the
+# lower-cased name, without the marks of a copy (:data:`_COPY_MARK`).
 _SECRET_FILE_NAME_GLOBS: Final[tuple[str, ...]] = (
     # Environment files: ``.env``, ``.env.local``, ``prod.env``, direnv's.
     ".env",
@@ -486,6 +489,16 @@ _SECRET_FILE_NAME_GLOBS: Final[tuple[str, ...]] = (
 )
 _SECRET_FILE_NAME_EXCEPTIONS: Final[frozenset[str]] = frozenset({".env.example"})
 
+# What a browser, a cloud disk or a file manager adds to the name of a copy:
+# ``Copy of `` in front, or before the extension ``(1)``, ``-1``, `` 2``,
+# `` - Copy``, `` — копія (2)``, ``(copy)``; to a copy of a copy, once more.
+_COPY_MARK: Final[re.Pattern[str]] = re.compile(
+    r"^(?:(?:copy(?:\s?\(\d{1,3}\))?\sof|копія|копия)\s)+"
+    r"|(?:(?:[\s_\u2013\u2014-]{1,3}\(?|\()(?:copy|копія|копия)"
+    r"(?:\s\d{1,3}(?=\)))?\)?|\s?\(\d{1,3}\)|[\s_-]\d{1,3})+"
+    r"(?=(?:\.[^.]*)?$)"
+)
+
 
 def _basename(path: str) -> str:
     return PurePosixPath(path).name
@@ -494,8 +507,10 @@ def _basename(path: str) -> str:
 def is_text_file_name(path: str) -> bool:
     """Is ``path`` a file without a text extension that is read as text?"""
     name = _basename(path)
-    return name in TEXT_FILE_NAMES or any(
-        fnmatchcase(name, glob) for glob in _TEXT_FILE_NAME_GLOBS
+    return (
+        name in TEXT_FILE_NAMES
+        or name.lower() in _SECRET_FILE_NAME_EXCEPTIONS
+        or any(fnmatchcase(name, glob) for glob in _TEXT_FILE_NAME_GLOBS)
     )
 
 
@@ -505,8 +520,9 @@ def is_secret_file_name(path: str) -> bool:
     Checked before :func:`is_text_file_name` wherever both apply: a secret is
     decided by its name alone, whatever else the name would allow.
     """
-    name = _basename(path)
+    name = _basename(path).lower()
+    if len(name) <= 255:  # No disk holds a longer one; an archive may, to 64 KB.
+        name = _COPY_MARK.sub("", name)
     if name in _SECRET_FILE_NAME_EXCEPTIONS:
         return False
-    lowered = name.lower()
-    return any(fnmatchcase(lowered, glob) for glob in _SECRET_FILE_NAME_GLOBS)
+    return any(fnmatchcase(name, glob) for glob in _SECRET_FILE_NAME_GLOBS)

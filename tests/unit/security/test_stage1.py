@@ -581,7 +581,7 @@ class TestStructuredLogging:
         record = warnings[0]
         assert record["event"] == "stage1.rejected"
         assert record["category"] == "forbidden_type"
-        assert record["filename"] == "malware.exe"
+        assert record["filename"] == "'malware.exe'"
         assert record["context"] == "homework"
         assert "detail" in record and isinstance(record["detail"], str)
 
@@ -604,7 +604,7 @@ class TestStructuredLogging:
             run_stage1(filename="hw.zip", content=z, context="homework")
         warnings = [log for log in logs if log["log_level"] == "warning"]
         assert len(warnings) == 1
-        assert warnings[0]["filename"] == "hw.zip"
+        assert warnings[0]["filename"] == "'hw.zip'"
 
     def test_all_error_categories_present(self) -> None:
         # 7 categories Phase 0.6 baseline + 2 Phase 2.1 C2 additions:
@@ -629,6 +629,9 @@ class TestStructuredLogging:
             "magic_mismatch",
             "archive_violation",
             "suspicious_unicode",
+            # The same characters in a file's name: the way out is to rename
+            # the file, so the student is told apart.
+            "suspicious_file_name",
             "prompt_injection",
             "charset_violation",
             "archive_bomb",
@@ -1163,6 +1166,17 @@ class TestScreenText:
             screen_text(content, name="test-body", mode="strict", languages=languages)
         assert refused.value.category is category
 
+    def test_a_refused_name_is_logged_on_one_line_and_escaped(self) -> None:
+        name = "a\n\u202eb.md"
+        with capture_logs() as logs, pytest.raises(SecurityRejectedError):
+            screen_text(
+                name, name=name, mode="signal", where="name", context="homework"
+            )
+        with capture_logs() as own, pytest.raises(SecurityRejectedError):
+            run_stage1(filename=name, content=b"x", context="homework")
+        written = [r["filename"] for r in logs + own if r["log_level"] == "warning"]
+        assert written == [ascii(name)] * 2
+
     def test_a_refusal_is_logged_as_stage1_logs_one(self) -> None:
         with capture_logs() as logs, pytest.raises(SecurityRejectedError):
             screen_text(
@@ -1177,5 +1191,5 @@ class TestScreenText:
             record["category"],
             record["filename"],
             record["context"],
-        ) == ("stage1.rejected", "suspicious_unicode", "test-body", "authored")
+        ) == ("stage1.rejected", "suspicious_unicode", "'test-body'", "authored")
         assert isinstance(record["detail"], str)

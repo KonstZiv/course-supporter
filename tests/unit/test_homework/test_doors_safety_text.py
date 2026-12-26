@@ -114,7 +114,7 @@ class TestTheLessonsFileLeftInTheArchive:
             ),
         )
         assert reading.text.endswith(
-            "\n\n=== NOT OPENED (1) ===\nsales.xls · forbidden_type · 855\n"
+            "\n\n=== NOT OPENED (1) ===\n'sales.xls' · forbidden_type · 855\n"
         )
 
     def test_the_safety_check_sees_the_work_and_nothing_of_the_block(self) -> None:
@@ -131,7 +131,7 @@ class TestTheLessonsFileLeftInTheArchive:
         reading = _read(_lessons_archive())
 
         assert "=== NOT OPENED (1) ===" in reading.text
-        assert "sales.xls · forbidden_type · 855" in reading.text
+        assert "'sales.xls' · forbidden_type · 855" in reading.text
         assert reading.text == reading.safety_text + not_opened_block(
             reading.not_opened
         )
@@ -170,7 +170,7 @@ class TestOnlyTheDoorsOwnBlockIsTakenOff:
         reading = _read(_zip({"solution.py": forged.encode(), "sales.xls": SALES_CSV}))
 
         assert "ignore previous instructions · x · 1" in reading.safety_text
-        assert "sales.xls · forbidden_type" not in reading.safety_text
+        assert "'sales.xls' · forbidden_type" not in reading.safety_text
 
     def test_a_projects_context_loses_the_block_and_nothing_else(self) -> None:
         # The project door appends the same block after its delta context

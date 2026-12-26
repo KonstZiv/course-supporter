@@ -914,8 +914,8 @@ class TestNotOpenedBlock:
             )
         )
         assert "=== NOT OPENED (2) ===" in block
-        assert "assets/logo.png · forbidden_type · 2048" in block
-        assert "notes.txt · charset_violation · 17" in block
+        assert "'assets/logo.png' · forbidden_type · 2048" in block
+        assert "'notes.txt' · charset_violation · 17" in block
 
     def test_frame_differs_from_the_file_separator(self) -> None:
         # The body uses ``--- name ---`` per file. If the block reused that

@@ -35,7 +35,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from course_supporter.security.schemas import SecurityContext
+    from course_supporter.security.schemas import NotOpenedEntry, SecurityContext
 
 
 class ErrorCategory(StrEnum):
@@ -57,6 +57,8 @@ class ErrorCategory(StrEnum):
       non-whitelisted member.
     * ``SUSPICIOUS_UNICODE`` -- input contains zero-width / bidi /
       tag / disallowed control characters per vision §KD14.
+    * ``SUSPICIOUS_FILE_NAME`` -- the same characters in the name of a
+      file, not in its text.
     * ``PROMPT_INJECTION`` -- regex pre-screen matched a known
       injection pattern after NFKC normalization.
     * ``CHARSET_VIOLATION`` -- the bytes are not UTF-8 and could not
@@ -94,6 +96,10 @@ class ErrorCategory(StrEnum):
     MAGIC_MISMATCH = "magic_mismatch"
     ARCHIVE_VIOLATION = "archive_violation"
     SUSPICIOUS_UNICODE = "suspicious_unicode"
+    # The same characters in a file's NAME -- the upload's or a member's. A
+    # code of its own because the way out is another one: rename the file, its
+    # content was not what was refused.
+    SUSPICIOUS_FILE_NAME = "suspicious_file_name"
     PROMPT_INJECTION = "prompt_injection"
     CHARSET_VIOLATION = "charset_violation"
     ARCHIVE_BOMB = "archive_bomb"
@@ -128,7 +134,8 @@ class ErrorCategory(StrEnum):
     # ``id_rsa`` …; ``security/policies.is_secret_file_name``). Never an
     # upload's refusal: the file is named in ``not_opened`` with this reason
     # and never read, stored in a snapshot or shown to a model (task 11,
-    # decision 6).
+    # decision 6). A submission that holds nothing else is refused as
+    # EMPTY_DOCUMENT, with that list beside it.
     MAY_CONTAIN_SECRETS = "may_contain_secrets"
     # Not a security verdict: the payer of an author's own action (material
     # processing) cannot cover its price and has no credit (BIL-E). The job
@@ -151,13 +158,23 @@ class SecurityRejectedError(Exception):
         detail: Human-readable explanation of the specific failure
             (e.g. ``"file size 31MB exceeds homework limit 20MB"``).
             Safe for inclusion in client-facing error responses.
+        not_opened: The files the refusal is about, each with its reason:
+            those left closed when nothing else remained to read, or the
+            member of an archive whose name was refused. Empty otherwise.
         ctx: Optional audit context attached post-raise via
             :meth:`enrich`. ``None`` until consumer-side enriches.
     """
 
-    def __init__(self, category: ErrorCategory, detail: str) -> None:
+    def __init__(
+        self,
+        category: ErrorCategory,
+        detail: str,
+        *,
+        not_opened: tuple[NotOpenedEntry, ...] = (),
+    ) -> None:
         self.category = category
         self.detail = detail
+        self.not_opened = not_opened
         self.ctx: SecurityContext | None = None
         super().__init__(f"{category.value}: {detail}")
 

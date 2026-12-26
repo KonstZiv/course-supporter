@@ -31,8 +31,10 @@ dependencies = [
     "beautifulsoup4>=4.13",
     # Object storage (MinIO / S3)
     "aiobotocore>=2.15",
-    # Ingestion: video (download)
-    "yt-dlp>=2024.0",
+    # Ingestion: video (download). The ``default`` extra brings ``yt-dlp-ejs``,
+    # the solver scripts YouTube extraction runs on a JavaScript runtime (deno,
+    # installed in both Dockerfiles); without the pair formats go missing.
+    "yt-dlp[default]>=2026.12.12",
     # Observability
     "structlog>=25.1",
     # Config

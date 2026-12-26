@@ -74,6 +74,16 @@ RUN printf 'Types: deb\nURIs: http://deb.debian.org/debian\nSuites: sid\nCompone
     && rm -f /etc/apt/sources.list.d/sid.sources /etc/apt/preferences.d/libmagic-sid \
     && rm -rf /var/lib/apt/lists/*
 
+# JavaScript runtime for yt-dlp (YouTube extraction needs one; the solver scripts
+# come from the ``yt-dlp-ejs`` package in the lock). yt-dlp looks for ``deno`` on
+# PATH by default, so no flag is passed. BOTH images carry it: this one probes a
+# video's duration at intake, the worker downloads the video. Pinned to v2.9.10 by
+# multi-arch digest; update via a dedicated PR changing both Dockerfiles together.
+# ``deno --version`` is a build-time gate: a binary that cannot run on this base
+# fails the build instead of silently dropping formats at runtime.
+COPY --from=denoland/deno:bin-2.9.10@sha256:dcadea25f8b10026c9242f00d966e51563ef3adaee5d25cc9d2ae416835980c6 /deno /usr/local/bin/deno
+RUN deno --version
+
 RUN groupadd -r app && useradd -r -g app -d /app app
 WORKDIR /app
 RUN mkdir -p /app/.cache && chown app:app /app/.cache

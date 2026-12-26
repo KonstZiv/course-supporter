@@ -106,6 +106,11 @@ _SINGLE_FRAME_TIMEOUT_SEC = 30.0
 # yt-dlp print version/config banners first and the actual error last.
 _ERR_TAIL = 1024
 
+# The log line for a failed yt-dlp call keeps a longer tail: the warning that
+# explains the failure (a missing JavaScript runtime, an outdated version) is
+# printed BEFORE the error, and several warnings can pile up between the two.
+_YT_DLP_LOG_TAIL = 4096
+
 
 def _proportional_timeout(
     duration_sec: float, *, floor: float, budget: float, cap: float
@@ -215,6 +220,37 @@ async def _run(cmd: list[str], *, timeout_sec: float) -> tuple[int, bytes, bytes
     return returncode, out, err
 
 
+def _log_yt_dlp_failure(operation: str, returncode: int, stderr: bytes) -> None:
+    """Log what yt-dlp wrote to stderr, warnings included, for a failed call.
+
+    Both yt-dlp commands run WITHOUT ``--no-warnings``: its warnings often name
+    the real cause, while the error itself says only that a format is not
+    available. Called on failure only, so successful calls stay silent.
+    """
+    logger.warning(
+        "yt_dlp_failed",
+        operation=operation,
+        returncode=returncode,
+        stderr=stderr.decode(errors="replace")[-_YT_DLP_LOG_TAIL:].strip(),
+    )
+
+
+def _yt_dlp_error_text(stderr: bytes) -> str:
+    r"""Return the part of yt-dlp's stderr that goes into the exception message.
+
+    That message reaches the author (the 422 ``details``, the job's
+    ``error_message``), so the operator-facing warnings printed before the
+    error are left to the log.
+
+    >>> _yt_dlp_error_text(b"WARNING: no JS runtime\nERROR: Private video\n")
+    'ERROR: Private video\n'
+    >>> _yt_dlp_error_text(b"Traceback: boom")
+    'Traceback: boom'
+    """
+    text = stderr.decode(errors="replace")
+    return text[max(text.find("ERROR:"), 0) :][-_ERR_TAIL:]
+
+
 async def download_video(url: str, dest_dir: Path) -> Path:
     """Download a video *stream* from ``url`` via yt-dlp (Krok 1, URL path).
 
@@ -238,20 +274,24 @@ async def download_video(url: str, dest_dir: Path) -> Path:
         str(_MAX_VIDEO_DOWNLOAD_BYTES),
         "--no-playlist",
         "--quiet",
-        "--no-warnings",
         "-o",
         out_template,
         url,
     ]
     rc, _out, err = await _run(cmd, timeout_sec=_DOWNLOAD_TIMEOUT_SEC)
     if rc != 0:
+        _log_yt_dlp_failure("download", rc, err)
         raise CategorisedProcessingError(
             ErrorCategory.EXTERNAL_SOURCE_UNAVAILABLE,
-            f"yt-dlp download failed (code {rc}) for {url}: "
-            f"{err.decode(errors='replace')[-_ERR_TAIL:]}",
+            f"yt-dlp download failed (code {rc}) for {url}: {_yt_dlp_error_text(err)}",
         )
     # Filesystem inspection off the event loop (ASYNC240).
-    return await asyncio.to_thread(_resolve_download, dest_dir, url)
+    try:
+        return await asyncio.to_thread(_resolve_download, dest_dir, url)
+    except CategorisedProcessingError:
+        # Exit code 0 yet no file: yt-dlp skipped the video on its own.
+        _log_yt_dlp_failure("download", rc, err)
+        raise
 
 
 def _resolve_download(dest_dir: Path, url: str) -> Path:
@@ -395,23 +435,25 @@ async def probe_intake_duration_sec(url: str) -> float:
         "--skip-download",
         "--no-playlist",
         "--quiet",
-        "--no-warnings",
         url,
     ]
     rc, out, err = await _run(cmd, timeout_sec=_INTAKE_METADATA_TIMEOUT_SEC)
     if rc != 0:
+        _log_yt_dlp_failure("duration_probe", rc, err)
         raise UnsupportedFormatError(
             f"yt-dlp metadata probe failed (code {rc}) for {url}: "
-            f"{err.decode(errors='replace')[-_ERR_TAIL:]}"
+            f"{_yt_dlp_error_text(err)}"
         )
     try:
         data = json.loads(out)
     except json.JSONDecodeError as exc:
+        _log_yt_dlp_failure("duration_probe", rc, err)
         raise UnsupportedFormatError(
             f"yt-dlp returned invalid metadata JSON for {url}: {exc}."
         ) from exc
     duration = data.get("duration")
     if not isinstance(duration, (int, float)) or isinstance(duration, bool):
+        _log_yt_dlp_failure("duration_probe", rc, err)
         raise UnsupportedFormatError(
             f"yt-dlp could not determine a duration for {url} "
             f"(live stream or unsupported)."

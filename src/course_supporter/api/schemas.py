@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import unicodedata
 import uuid
 from collections.abc import Iterable
 from datetime import date, datetime
@@ -569,6 +570,29 @@ class NodeWithDocumentsResponse(BaseModel):
     updated_at: datetime = Field(description="When this node was last modified.")
 
 
+MAX_MATERIAL_TITLE_CHARS: Final = 200
+"""What the column ``authored_documents.title`` holds."""
+
+_INVISIBLE_CATEGORIES: Final = frozenset({"Cf", "Zs", "Zl", "Zp"})
+"""Unicode categories without a glyph: format characters and the separators."""
+
+
+def _a_name_to_read(title: str) -> str:
+    """Refuse a title with nothing to see in it, or too long once in NFC.
+
+    The title is stored in NFC (the route's text screen returns it so), and a
+    few characters are longer there than as typed.
+    """
+    if all(unicodedata.category(char) in _INVISIBLE_CATEGORIES for char in title):
+        msg = "title has no visible character"
+        raise ValueError(msg)
+    stored = len(unicodedata.normalize("NFC", title))
+    if stored > MAX_MATERIAL_TITLE_CHARS:
+        msg = f"title has {stored} characters; at most {MAX_MATERIAL_TITLE_CHARS}"
+        raise ValueError(msg)
+    return title
+
+
 class AuthoredDocumentUpdateRequest(BaseModel):
     """Request body for PATCH /documents/{document_id}.
 
@@ -592,22 +616,23 @@ class AuthoredDocumentUpdateRequest(BaseModel):
     title: (
         Annotated[
             str,
-            # Postgres holds no NUL in a text: refused here, not at the flush.
+            # A name is one line, and Postgres holds no NUL in a text.
             StringConstraints(
                 strip_whitespace=True,
                 min_length=1,
-                max_length=200,
-                pattern=r"^[^\x00]*$",
+                max_length=MAX_MATERIAL_TITLE_CHARS,
+                pattern=r"^[^\x00\n\r\u2028\u2029]*$",
             ),
+            AfterValidator(_a_name_to_read),
         ]
         | None
     ) = Field(
         default=None,
         description=(
-            "The author's name for the material: 1-200 characters once the "
-            "edges are trimmed, no NUL among them. Pass ``null`` to go back to "
-            "the automatic name (``summary_title``). Omit the field to keep the "
-            "current value."
+            "The author's name for the material: one line of 1-200 characters "
+            "once the edges are trimmed, a visible one among them. Pass "
+            "``null`` to go back to the automatic name (``summary_title``). "
+            "Omit the field to keep the current value."
         ),
     )
 

@@ -72,7 +72,6 @@ from course_supporter.enqueue import (
     enqueue_ingestion,
 )
 from course_supporter.homework.reference_service import ReadOnlyQueue
-from course_supporter.homework.test_object import DraftBody
 from course_supporter.homework.test_object_service import TestObjectService
 from course_supporter.homework.test_yaml import (
     MAX_BODY_BYTES,
@@ -106,6 +105,7 @@ from course_supporter.security.policies import (
     get_max_size_for_extension,
 )
 from course_supporter.security.stage1 import archive_kind_for_filename
+from course_supporter.security.text_screen import screen_text
 from course_supporter.services.s3_cleanup_orchestration import enqueue_s3_cleanup
 from course_supporter.storage.authored_document_repository import (
     AuthoredDocumentRepository,
@@ -1544,30 +1544,15 @@ async def get_document(
     return response
 
 
-async def _check_written_test_title(
-    session: AsyncSession, document: AuthoredDocument, title: str | None
-) -> None:
-    """Refuse a name a written test's own routes would not take.
+def _screened_title(title: str) -> str:
+    """The name as the text screen returns it, in NFC, or its refusal.
 
-    The test's YAML file carries the name, and reading it back screens it
-    (``screen_texts``): a name let in here unscreened would make the file the
-    system itself wrote unreadable to it.
+    The screen a test's own routes read its name through, for every material:
+    a student reads the name in the course tree whatever it names, and a test's
+    YAML file carries it back to that very screen.
     """
-    if title is None:
-        raise draft_refused(
-            DraftRefusedError(
-                DraftRefusalCode.TEST_FIELD_INVALID,
-                "title is empty; a test written in the system has no summary "
-                "to be named by",
-                RefusalPlace(),
-            )
-        )
-    service = TestObjectService(session, ReadOnlyQueue())
-    language = await service.course_language(document.course_root_id)
     try:
-        screen_texts(
-            LoadedDraft(title=title, body=DraftBody(questions=())), language=language
-        )
+        return screen_text(title, name="title", mode="strict", context="authored").text
     except SecurityRejectedError as exc:
         raise security_rejected(exc) from exc
 
@@ -1585,16 +1570,16 @@ async def update_document(
     Pass ``task_type: null`` to clear the task flag; omit the field
     to keep the current value. A ``title`` is the author's own name for the
     material, which no reprocessing changes; ``title: null`` drops it, and the
-    material is called by its active summary again.
+    material is called by its active summary again. The name passes the strict
+    text screen, 400 ``SECURITY_REJECTED`` if it refuses it, and is stored as
+    the screen returns it.
 
     A test written in the system keeps its kind, its role and a name, and a
     refused request changes nothing: a ``task_type`` other than ``test`` is 422
     ``TEST_OBJECT_TYPE_FIXED``, a ``material_role`` other than
     ``educational`` is 422 ``TEST_OBJECT_ROLE_FIXED`` (task 07c), a ``title``
     of ``null`` is 422 ``TEST_FIELD_INVALID``, as a test's file without a name
-    is: it has no summary to be called by. Its new name passes the text screens
-    its own routes read a name through, and is 400 ``SECURITY_REJECTED`` if one
-    refuses it. No other material becomes a test by
+    is: it has no summary to be called by. No other material becomes a test by
     ``task_type: test`` — 422 ``TEST_IS_AN_OBJECT``.
     """
     document_repo = AuthoredDocumentRepository(session)
@@ -1649,9 +1634,17 @@ async def update_document(
         )
 
     if "title" in fields_set:
-        if document.source_type == SourceType.TEST_OBJECT.value:
-            await _check_written_test_title(session, document, body.title)
-        document = await document_repo.update_title(document, title=body.title)
+        if body.title is None and document.source_type == SourceType.TEST_OBJECT.value:
+            raise draft_refused(
+                DraftRefusedError(
+                    DraftRefusalCode.TEST_FIELD_INVALID,
+                    "title is empty; a test written in the system has no summary "
+                    "to be named by",
+                    RefusalPlace(),
+                )
+            )
+        title = None if body.title is None else _screened_title(body.title)
+        document = await document_repo.update_title(document, title=title)
 
     await session.commit()
 
@@ -1714,7 +1707,7 @@ async def delete_document(
          atomicity).
        * Class-level ``__scrub_callable__`` (AuthoredDocument →
          ``scrub_authored_document`` emitting KD3 marker per
-         hotfix-4) clears ``filename`` + ``source_url``.
+         hotfix-4) clears ``filename`` + ``title`` + ``source_url``.
          DocumentSummary + DocumentSegment descendants are no-op in
          Phase 1 — Amendment 16 defers their scrub callables to
          Phase 2.x and pipeline does not write to these tables yet,

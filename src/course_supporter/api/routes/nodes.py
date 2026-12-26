@@ -562,8 +562,8 @@ async def delete_node(
          clears KD3 fields per type: CourseNode →
          ``scrub_course_node`` (``title`` + ``description`` ← KD3
          marker per hotfix-4); AuthoredDocument →
-         ``scrub_authored_document`` (``filename`` + ``source_url`` ←
-         KD3 marker).
+         ``scrub_authored_document`` (``filename`` + ``title`` +
+         ``source_url`` ← KD3 marker).
     4. Hand off to ``enqueue_s3_cleanup`` — helper persists a
        ``s3_cleanup`` Job row, commits cascade + Job atomically
        (QQ5 boundary), then dispatches the ARQ task post-commit

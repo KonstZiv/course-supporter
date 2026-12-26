@@ -21,12 +21,16 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from structlog.testing import capture_logs
 
+from course_supporter.api.routes._portal_shared import material_label
 from course_supporter.api.tasks import arq_ingest_material
 from course_supporter.models.source import SourceType
 from course_supporter.storage.authored_document_repository import (
     AuthoredDocumentRepository,
 )
 from course_supporter.storage.course_node_repository import CourseNodeRepository
+from course_supporter.storage.document_summary_repository import (
+    DocumentSummaryRepository,
+)
 from course_supporter.storage.job_repository import JobRepository
 from course_supporter.storage.orm import DocumentSegment, DocumentSummary, Job
 
@@ -497,18 +501,35 @@ class TestReprocessKeepsWhatWasThere:
         reported = [e["summary_id"] for e in logs if e["event"] == _ORPHAN_EVENT]
         assert reported == [str(left.summaries[0])]
 
+    @pytest.mark.parametrize(
+        ("authors", "label"),
+        [("Моя назва", "Моя назва"), (None, "t")],
+        ids=["named-by-its-author", "unnamed"],
+    )
     async def test_successful_reprocess_replaces_both(
         self,
         session_factory: async_sessionmaker[AsyncSession],
         committed_seeds: dict[str, uuid.UUID],
+        authors: str | None,
+        label: str,
     ) -> None:
+        """And leaves ``title`` to the author: their name, or none at all."""
+        material_id = committed_seeds["material_id"]
+        async with session_factory() as session:
+            repo = AuthoredDocumentRepository(session)
+            document = await repo.get_by_id(material_id)
+            assert document is not None
+            await repo.update_title(document, title=authors)
+            await session.commit()
         await _run_ingest(session_factory, committed_seeds, _mock_processors())
-        before = await _active_ids(session_factory, committed_seeds["material_id"])
+        before = await _active_ids(session_factory, material_id)
+        assert await _title_and_label(session_factory, material_id) == (authors, label)
 
         second = await _run_ingest(session_factory, committed_seeds, _mock_processors())
 
         assert second == "complete"
-        after = await _active_ids(session_factory, committed_seeds["material_id"])
+        assert await _title_and_label(session_factory, material_id) == (authors, label)
+        after = await _active_ids(session_factory, material_id)
         assert len(after.summaries) == 1
         assert len(after.segments) == 2
         assert not set(after.summaries) & set(before.summaries)
@@ -632,6 +653,23 @@ async def _active_ids(
         return _ActiveIds(
             summaries=list(summaries.scalars()), segments=list(segments.scalars())
         )
+
+
+async def _title_and_label(
+    session_factory: async_sessionmaker[AsyncSession], material_id: uuid.UUID
+) -> tuple[str | None, str]:
+    """The author's name as stored, and what every surface calls the material."""
+    async with session_factory() as session:
+        document = await AuthoredDocumentRepository(session).get_by_id(material_id)
+        names = await DocumentSummaryRepository(session).active_names([material_id])
+    assert document is not None
+    return document.title, material_label(
+        title=document.title,
+        summary_title=names[material_id].title,
+        filename=document.filename,
+        source_type=document.source_type,
+        order=document.order,
+    )
 
 
 async def _run_ingest(

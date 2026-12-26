@@ -40,6 +40,7 @@ from course_supporter.feedback_kinds import (
     FeedbackTargetKind,
     FeedbackValue,
 )
+from course_supporter.homework.test_yaml import MAX_TITLE_CHARS
 from course_supporter.storage.database import get_session
 from course_supporter.storage.document_summary_repository import (
     DocumentSummaryRepository,
@@ -54,6 +55,7 @@ from course_supporter.storage.orm import (
     StudentEnrollment,
     Tenant,
 )
+from course_supporter.storage.test_object_repository import TestObjectRepository
 from tests._helpers.course_node_factory import make_root_course_node
 
 pytestmark = pytest.mark.requires_db
@@ -62,6 +64,8 @@ _FILE = "01-hw-pro.md"
 _BARE_FILE = "02-notes.md"
 _SUMMARY = "Вступ до функцій"
 _DESCRIPTION = "Що таке функція, навіщо вона потрібна і як її викликати."
+_READING = "Області видимості"
+_READING_DESCRIPTION = "Де видно змінну і звідки її можна змінити."
 _AUTHORS = "Моя назва"
 _TEST_NAME = "Тест до лекції 3"
 _COST_USD = 0.25
@@ -71,12 +75,15 @@ _CALLED_AT = datetime(2026, 4, 1, 12, 0, tzinfo=UTC)
 
 @dataclass(frozen=True)
 class World:
-    """One course: a processed task, one without a summary, a written test."""
+    """One course: a processed task and one without a summary, a processed
+    reading material, a test written in the system.
+    """
 
     tenant: uuid.UUID
     course: uuid.UUID
     task: uuid.UUID
     bare: uuid.UUID
+    reading: uuid.UUID
     written: uuid.UUID
     student: uuid.UUID
 
@@ -195,6 +202,12 @@ async def world(
             task_type="task",
             order=1,
         )
+        reading = document(
+            source_type="text",
+            source_url="https://example.test/scopes.md",
+            filename="03-scopes.md",
+            order=3,
+        )
         written = document(
             source_type="test_object",
             source_url="test-object:",
@@ -203,7 +216,7 @@ async def world(
             order=2,
         )
         student = Student(tenant_id=tenant.id, external_id=f"s-{uuid.uuid4().hex[:6]}")
-        session.add_all([task, bare, written, student])
+        session.add_all([task, bare, reading, written, student])
         await session.flush()
         session.add(StudentEnrollment(student_id=student.id, course_node_id=course.id))
         for answered in (task, bare):
@@ -220,10 +233,17 @@ async def world(
             course=course.id,
             task=task.id,
             bare=bare.id,
+            reading=reading.id,
             written=written.id,
             student=student.id,
         )
     await _process(session_factory, built.task, title=_SUMMARY)
+    await _process(
+        session_factory,
+        built.reading,
+        title=_READING,
+        description=_READING_DESCRIPTION,
+    )
 
     yield built
 
@@ -530,6 +550,22 @@ class TestTheAuthorsRename:
         assert renamed.status_code == 200, renamed.text
         assert renamed.json()["title"] == composed
 
+    @pytest.mark.parametrize("which", ["task", "written"])
+    async def test_the_length_is_counted_once_normalized(
+        self, world: World, which: str
+    ) -> None:
+        """Typed decomposed, the longest name is twice as many characters."""
+        longest = "йї" * (MAX_TITLE_CHARS // 2)
+        decomposed = unicodedata.normalize("NFD", longest)
+        assert len(decomposed) == 2 * MAX_TITLE_CHARS
+
+        renamed = await _rename(getattr(world, which), title=decomposed)
+        assert renamed.status_code == 200, renamed.text
+        assert renamed.json()["title"] == longest
+
+        refused = await _rename(getattr(world, which), title=f"{decomposed}!")
+        assert refused.status_code == 422, refused.text
+
 
 class TestDeletion:
     """A deleted material forgets the author's name with its file's."""
@@ -575,56 +611,115 @@ class TestAHiddenMaterial:
         ],
         ids=["methodological", "awaiting-author"],
     )
+    @pytest.mark.parametrize(
+        ("which", "words"),
+        [("task", (_SUMMARY,)), ("reading", (_READING, _READING_DESCRIPTION))],
+        ids=["task", "reading"],
+    )
     async def test_neither_the_tree_nor_its_own_route_says_a_word_of_it(
         self,
         world: World,
         session_factory: async_sessionmaker[AsyncSession],
+        which: str,
+        words: tuple[str, ...],
         hidden: dict[str, Any],
     ) -> None:
+        document: uuid.UUID = getattr(world, which)
         tree = f"/portal/courses/{world.course}/materials"
         shown = await _request("GET", tree)
-        assert _SUMMARY in shown.text and _DESCRIPTION in shown.text
+        assert all(word in shown.text for word in words)
         async with session_factory() as session:
             await session.execute(
                 update(AuthoredDocument)
-                .where(AuthoredDocument.id == world.task)
+                .where(AuthoredDocument.id == document)
                 .values(**hidden)
             )
             await session.commit()
 
         listed = await _request("GET", tree)
-        opened = await _request("GET", f"/portal/materials/{world.task}")
+        opened = await _request("GET", f"/portal/materials/{document}")
 
         assert (listed.status_code, opened.status_code) == (200, 404)
         for body in (listed.text, opened.text):
-            assert _SUMMARY not in body
-            assert _DESCRIPTION not in body
-            assert str(world.task) not in body
+            assert not any(word in body for word in words)
+            assert str(document) not in body
 
 
 class TestWhatTheStudentSees:
-    """The description under the name is the active summary's."""
+    """The active summary's description: under a reading material, not a task."""
 
     async def test_the_description_of_the_active_summary(
         self, world: World, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        item = await _portal_item(world, world.task)
-        assert item["description"] == _DESCRIPTION
+        item = await _portal_item(world, world.reading)
+        assert (item["kind"], item["description"]) == ("material", _READING_DESCRIPTION)
 
-        await _process(session_factory, world.task, title="Нова", description="Інший.")
-        item = await _portal_item(world, world.task)
+        await _process(
+            session_factory, world.reading, title="Нова", description="Інший."
+        )
+        item = await _portal_item(world, world.reading)
         assert item["description"] == "Інший."
 
+    async def test_a_task_is_named_by_its_summary_but_not_described(
+        self, world: World
+    ) -> None:
+        """Made from the task's own text, it can hint at the answer expected."""
+        item = await _portal_item(world, world.task)
+
+        assert (item["kind"], item["label"], item["description"]) == (
+            "task",
+            _SUMMARY,
+            None,
+        )
+
+    async def test_neither_is_a_test_written_in_the_system(
+        self, world: World, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """None has a summary today; one that had would keep it to its author."""
+        await _process(session_factory, world.written, title=_SUMMARY)
+        async with session_factory() as session:
+            await TestObjectRepository(session).publish(
+                world.written,
+                language="ukr",
+                body={},
+                content_digest="c" * 64,
+                answers_digest="a" * 64,
+                publication_digest="p" * 64,
+            )
+            await session.commit()
+
+        item = await _portal_item(world, world.written)
+
+        assert (item["kind"], item["label"], item["description"]) == (
+            "task",
+            _TEST_NAME,
+            None,
+        )
+
+    async def test_the_flag_that_makes_a_task_decides(self, world: World) -> None:
+        """A reading material turned into a task loses the description, and back."""
+        await _rename(world.reading, task_type="short_task")
+        assert (await _portal_item(world, world.reading))["description"] is None
+
+        await _rename(world.reading, task_type=None)
+        item = await _portal_item(world, world.reading)
+        assert item["description"] == _READING_DESCRIPTION
+
     async def test_none_without_a_summary(self, world: World) -> None:
+        await _rename(world.bare, task_type=None)
+
         item = await _portal_item(world, world.bare)
-        assert item["description"] is None
+
+        assert (item["kind"], item["description"]) == ("material", None)
 
     async def test_a_blank_description_is_none(
         self, world: World, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        await _process(session_factory, world.task, title=_SUMMARY, description=" \n")
+        await _process(
+            session_factory, world.reading, title=_READING, description=" \n"
+        )
 
-        item = await _portal_item(world, world.task)
+        item = await _portal_item(world, world.reading)
 
         assert item["description"] is None
 

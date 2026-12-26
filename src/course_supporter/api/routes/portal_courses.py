@@ -25,7 +25,9 @@ A test is shown only once it is written in the system and published (task 07b,
 decision 8): before its first publication every test route answers it as a
 missing task, and so they answer a test written as a file (decision 11). A
 document is labelled by the name its author gave it, else by its active
-summary's title (:func:`material_label`), and carries that summary's description.
+summary's title (:func:`material_label`), and a reading material carries that
+summary's description. A task does not: its summary is made from the task's own
+text and can hint at the answer expected.
 """
 
 from __future__ import annotations
@@ -275,7 +277,9 @@ def _project_document(
     """Project one document to the curated item, attaching a task overlay.
 
     ``names`` is what the document's active summary calls it: the label of a
-    document its author has not named, and the description under the label.
+    document its author has not named, and the description under the label of a
+    reading material. A task shows none: it can hint at the answer expected, and
+    the author cannot correct it.
 
     A project task also carries ``task_type`` and its active ``base`` descriptor
     (KD18 P5) so the portal renders the base-download + echo affordance without a
@@ -296,7 +300,7 @@ def _project_document(
             source_type=doc.source_type,
             order=doc.order,
         ),
-        description=names.description,
+        description=None if is_task else names.description,
         source_type=doc.source_type,
         order=doc.order,
         task_type=doc.task_type,

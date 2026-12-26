@@ -42,6 +42,7 @@ from course_supporter.homework.criteria_form import (
 from course_supporter.homework.test_completeness import IncompleteCode
 from course_supporter.homework.test_object import PublicationState
 from course_supporter.homework.test_object_service import DraftCheckState
+from course_supporter.homework.test_yaml import MAX_TITLE_CHARS
 from course_supporter.language import (
     InvalidLanguageError,
     LanguageEntry,
@@ -570,8 +571,12 @@ class NodeWithDocumentsResponse(BaseModel):
     updated_at: datetime = Field(description="When this node was last modified.")
 
 
-MAX_MATERIAL_TITLE_CHARS: Final = 200
-"""What the column ``authored_documents.title`` holds."""
+_TITLE_INPUT_CHARS: Final = 4 * MAX_TITLE_CHARS
+"""How long a title may arrive: no letter decomposes into more than four characters.
+
+Only keeps an oversized text from being normalized; the limit of the name
+itself is ``MAX_TITLE_CHARS``, once in NFC.
+"""
 
 _INVISIBLE_CATEGORIES: Final = frozenset({"Cf", "Zs", "Zl", "Zp"})
 """Unicode categories without a glyph: format characters and the separators."""
@@ -580,15 +585,15 @@ _INVISIBLE_CATEGORIES: Final = frozenset({"Cf", "Zs", "Zl", "Zp"})
 def _a_name_to_read(title: str) -> str:
     """Refuse a title with nothing to see in it, or too long once in NFC.
 
-    The title is stored in NFC (the route's text screen returns it so), and a
-    few characters are longer there than as typed.
+    The title is stored in NFC (the route's text screen returns it so), where a
+    name typed in decomposed letters is shorter, and a few characters longer.
     """
     if all(unicodedata.category(char) in _INVISIBLE_CATEGORIES for char in title):
         msg = "title has no visible character"
         raise ValueError(msg)
     stored = len(unicodedata.normalize("NFC", title))
-    if stored > MAX_MATERIAL_TITLE_CHARS:
-        msg = f"title has {stored} characters; at most {MAX_MATERIAL_TITLE_CHARS}"
+    if stored > MAX_TITLE_CHARS:
+        msg = f"title has {stored} characters; at most {MAX_TITLE_CHARS}"
         raise ValueError(msg)
     return title
 
@@ -620,7 +625,7 @@ class AuthoredDocumentUpdateRequest(BaseModel):
             StringConstraints(
                 strip_whitespace=True,
                 min_length=1,
-                max_length=MAX_MATERIAL_TITLE_CHARS,
+                max_length=_TITLE_INPUT_CHARS,
                 pattern=r"^[^\x00\n\r\u2028\u2029]*$",
             ),
             AfterValidator(_a_name_to_read),
@@ -630,9 +635,9 @@ class AuthoredDocumentUpdateRequest(BaseModel):
         default=None,
         description=(
             "The author's name for the material: one line of 1-200 characters "
-            "once the edges are trimmed, a visible one among them. Pass "
-            "``null`` to go back to the automatic name (``summary_title``). "
-            "Omit the field to keep the current value."
+            "once the edges are trimmed and the text is in NFC, a visible one "
+            "among them. Pass ``null`` to go back to the automatic name "
+            "(``summary_title``). Omit the field to keep the current value."
         ),
     )
 
@@ -3564,7 +3569,8 @@ class PortalMaterialItem(BaseModel):
 
     ``kind`` discriminates (mirroring the T3 descriptor so the FE consumes one
     flat contract): ``material`` (``task_type`` IS NULL) carries no overlay;
-    ``task`` (``task_type`` IS NOT NULL) carries the submission overlay.
+    ``task`` (``task_type`` IS NOT NULL) carries the submission overlay and no
+    ``description``.
     ``task_type`` and ``base`` (KD18 P5) let the portal render the project
     affordance (base download + echo) without a second call.
     """
@@ -3581,7 +3587,8 @@ class PortalMaterialItem(BaseModel):
     )
     description: str | None = Field(
         default=None,
-        description="What the document is about, from its summary; null without one.",
+        description="What a reading material is about, from its summary; null "
+        "without one, and always null when ``kind=task``.",
     )
     source_type: str = Field(description="video / presentation / text / web / audio.")
     order: int = Field(description="0-based position among sibling documents.")

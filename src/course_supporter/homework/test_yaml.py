@@ -141,6 +141,8 @@ MAX_BODY_BYTES: Final[int] = 256 * 1024
 """The largest YAML test, in bytes (section 6.2)."""
 
 MAX_TITLE_CHARS: Final[int] = 200
+"""A name: a test's and any other material's, for they share a column."""
+
 MAX_QUESTIONS: Final[int] = 200
 MAX_QUESTION_CHARS: Final[int] = 2_000
 MAX_OPTION_CHARS: Final[int] = 500

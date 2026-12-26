@@ -417,7 +417,20 @@ class TestTextExtensionsDerived:
 
     def test_text_conveyor_and_screened_set_agree(self) -> None:
         routed_as_text = {e for e, c in HOMEWORK_CONVEYORS.items() if c == "text"}
-        assert routed_as_text == _TEXT_EXTENSIONS
+        # The one text format only an author may send.
+        assert routed_as_text == _TEXT_EXTENSIONS - {"markdown"}
+
+    def test_every_text_format_of_the_author_is_screened(self) -> None:
+        """Nothing admitted as text gets past the screen, as .markdown did."""
+        unscreened = AUTHORED_POLICY.allowed_extensions - _TEXT_EXTENSIONS
+        assert {
+            ext
+            for ext in unscreened
+            if any(
+                family.startswith("text/")
+                for family in _EXTENSION_TO_MIME_FAMILIES[ext]
+            )
+        } == set()
 
 
 class TestCsvIsData:

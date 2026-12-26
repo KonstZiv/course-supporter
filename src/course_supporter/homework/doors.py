@@ -225,10 +225,16 @@ async def persist_door_refusal(
     submission_id: uuid.UUID,
     exc: SecurityRejectedError,
 ) -> None:
-    """Store a refusal at the doors the way Stage 1's own refusal is stored."""
+    """Store a refusal at the doors, whichever door it was.
+
+    As a :class:`~course_supporter.security.schemas.Stage1RejectionResult`:
+    ``source='stage1'`` tells it from a Stage 2 verdict in the same column.
+    """
     from course_supporter.security.schemas import Stage1RejectionResult
 
-    rejection = Stage1RejectionResult(category=exc.category, detail=exc.detail)
+    rejection = Stage1RejectionResult(
+        category=exc.category, detail=exc.detail, not_opened=list(exc.not_opened)
+    )
     await hw_repo.store_safety_result(submission_id, rejection.model_dump(mode="json"))
     await hw_repo.update_status(submission_id, "rejected", error_message=exc.detail)
     await session.commit()
@@ -355,13 +361,19 @@ def not_opened_block(entries: Sequence[NotOpenedEntry]) -> str:
     ``--- name ---`` file separator: a different frame, one block, and no body
     after each name, so the model cannot mistake the list for more work to
     grade. Reasons stay service keys — the Mentor is a black box here and its
-    prompts are not touched; the human wording lives on the portal.
+    prompts are not touched; the human wording lives on the portal. A name is
+    the student's to choose, so it is shown as Stage 2's hint shows one
+    (``security/text_screen.py::shown_source``) and adds no line to the block.
 
     For the models that review the work only: the safety check never reads it
     (:attr:`DoorReading.safety_text`), and it stays the LAST thing in the text
     so that one ``removesuffix`` takes it off again.
     """
+    from course_supporter.security.text_screen import shown_source
+
     if not entries:
         return ""
-    lines = "\n".join(f"{e.arcname} · {e.reason.value} · {e.size}" for e in entries)
+    lines = "\n".join(
+        f"{shown_source(e.arcname)} · {e.reason.value} · {e.size}" for e in entries
+    )
     return f"\n\n=== NOT OPENED ({len(entries)}) ===\n{lines}\n"

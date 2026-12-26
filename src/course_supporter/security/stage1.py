@@ -27,10 +27,12 @@ runs only when ``run_stage1`` returns successfully.
 3. **Size cap** -- ``len(content)`` against the extension-specific
    limit; ``get_max_size_for_extension`` resolves the video,
    presentation and primary-format (archive / document) overrides.
-4. **Magic / extension match** -- ``verify_extension_matches_content``
+4. **The upload's own name** -- in ``signal`` mode, through the same screen
+   as a text: it reaches the models as an archive member's does. A name that
+   says the file may hold a secret leaves it unopened, so the submission is
+   refused as ``EMPTY_DOCUMENT``, like an archive with nothing readable left.
+5. **Magic / extension match** -- ``verify_extension_matches_content``
    (also rejects empty content).
-5. **The upload's own name** -- in ``signal`` mode, through the same screen
-   as a text: it reaches the models as an archive member's does.
 6. **Conveyor dispatch** -- the policy's ``conveyors`` table decides
    which of the three paths below the input takes. A context with no
    table (authored) runs the archive and text paths only.
@@ -118,14 +120,17 @@ from course_supporter.security.policies import (
     CODE_EXTENSIONS,
     ContextPolicy,
     Conveyor,
-    ScreenMode,
     get_max_size_for_extension,
     is_secret_file_name,
     is_text_file_name,
     policy_for,
 )
 from course_supporter.security.schemas import NotOpenedEntry, ScreenFlag
-from course_supporter.security.text_screen import ScreenedText, screen_text
+from course_supporter.security.text_screen import (
+    screen_member_name,
+    screen_text,
+    shown_source,
+)
 
 # Extensions decoded and run through the text content pipeline (charset,
 # unicode hard-reject, prompt-injection pre-screen).
@@ -143,7 +148,16 @@ from course_supporter.security.text_screen import ScreenedText, screen_text
 # screening; nothing here narrows it. Locked by
 # ``TestTextExtensionsDerived`` (empty set difference), which guards the
 # CONSTRUCTION rather than the values.
-_TEXT_EXTENSIONS: frozenset[str] = _PROSE | _DATA | CODE_EXTENSIONS
+#
+# ``markdown`` is the author's alone: the homework policy does not admit it, so
+# it is in none of the three sets, and it is markdown all the same.
+_TEXT_EXTENSIONS: frozenset[str] = _PROSE | _DATA | CODE_EXTENSIONS | {"markdown"}
+
+# Screened for encoding and characters, not for injection phrases. The patterns
+# take an honest lesson for an attack ("You are now a new member of the team",
+# No. 13 and No. 28 of the review of 17.12); until they are mended ``markdown``
+# is spared the refusal it never met before.
+_PHRASES_NOT_SCREENED: Final[frozenset[str]] = frozenset({"markdown"})
 
 
 logger = structlog.get_logger(__name__)
@@ -293,17 +307,29 @@ def run_stage1(
                 ),
             )
 
+        # The name of the upload reaches the models as a member's does, so it
+        # meets the same screen and the same rule for secrets. The strict side
+        # never screened names and does not start here.
+        name_flags: tuple[ScreenFlag, ...] = ()
+        if policy.text_screen_mode == "signal":
+            name_flags = screen_text(
+                filename, name=filename, mode=policy.text_screen_mode, where="name"
+            ).flags
+            if is_secret_file_name(filename):
+                raise SecurityRejectedError(
+                    ErrorCategory.EMPTY_DOCUMENT,
+                    f"{filename!r} may hold a secret by its name and was not opened",
+                    not_opened=(
+                        NotOpenedEntry(
+                            arcname=filename,
+                            reason=ErrorCategory.MAY_CONTAIN_SECRETS,
+                            size=len(content),
+                        ),
+                    ),
+                )
+
         verify_extension_matches_content(filename, content)
         detected_mime = detect_mime_type(content)
-
-        # The name of the upload reaches the models as a member's does, so it
-        # meets the same screen. The strict side never screened names and does
-        # not start here.
-        name_flags = (
-            _screen_name(filename, mode=policy.text_screen_mode)
-            if policy.text_screen_mode == "signal"
-            else ()
-        )
 
         conveyor = None if policy.conveyors is None else policy.conveyors.get(ext)
 
@@ -343,6 +369,7 @@ def run_stage1(
                 name=filename,
                 mode=policy.text_screen_mode,
                 languages=languages,
+                phrases=ext not in _PHRASES_NOT_SCREENED,
             )
             nfc_text, recovered_encoding = screened.text, screened.encoding
             flags = screened.flags
@@ -362,7 +389,7 @@ def run_stage1(
         logger.warning(
             "stage1.rejected",
             category=exc.category.value,
-            filename=filename,
+            filename=shown_source(filename),
             context=context,
             detail=exc.detail,
         )
@@ -494,7 +521,12 @@ def _handle_archive_input(
             # the list of what was not opened -- so it meets the same screen
             # as the member's text (task 11, decision 7): a direction override
             # in a name refuses the submission, a trigger phrase is a flag.
-            flags.extend(_screen_name(entry.arcname, mode=mode))
+            size = (
+                entry.declared_size
+                if isinstance(entry, ClassifiedEntry)
+                else len(entry.content)
+            )
+            flags.extend(screen_member_name(entry.arcname, mode=mode, size=size))
             if is_secret_file_name(entry.arcname):
                 # Named, never read (decision 6): whatever else the name or
                 # the extension would allow, this file is not opened.
@@ -502,9 +534,7 @@ def _handle_archive_input(
                     NotOpenedEntry(
                         arcname=entry.arcname,
                         reason=ErrorCategory.MAY_CONTAIN_SECRETS,
-                        size=entry.declared_size
-                        if isinstance(entry, ClassifiedEntry)
-                        else len(entry.content),
+                        size=size,
                     )
                 )
                 continue
@@ -561,6 +591,7 @@ def _handle_archive_input(
                     name=entry.arcname,
                     mode=mode,
                     languages=languages,
+                    phrases=entry_ext not in _PHRASES_NOT_SCREENED,
                 )
             except SecurityRejectedError as exc:
                 # The split that defines the soft mode: a file saved in the
@@ -602,6 +633,7 @@ def _handle_archive_input(
                 f"archive {filename!r} contains no readable file "
                 f"({len(not_opened)} set aside)"
             ),
+            not_opened=tuple(not_opened),
         )
 
     return Stage1Result(
@@ -767,9 +799,3 @@ def archive_kind_for_filename(
 def _is_text_extension(extension: str) -> bool:
     """``True`` if ``extension`` requires the text-content pipeline."""
     return extension.lower() in _TEXT_EXTENSIONS
-
-
-def _screen_name(name: str, *, mode: ScreenMode) -> tuple[ScreenFlag, ...]:
-    """A file's name -- the upload's or a member's -- through the text screen."""
-    screened: ScreenedText = screen_text(name, name=name, mode=mode, where="name")
-    return screened.flags

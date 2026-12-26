@@ -16,8 +16,8 @@ last_updated: 2026-12-25
 
 The machine-readable specification of all routes is in the API description: [api.pythoncourse.me/openapi.json](https://api.pythoncourse.me/openapi.json).
 Below is a guide for a school platform that submits students' work through the API: how to accept
-answers to a test, what is checked in a student's comment, and how to accept a student's replies to a
-review.
+answers to a test, which file names are accepted, what is checked in a student's comment, and how to
+accept a student's replies to a review.
 
 ## A test as a submission {#tests}
 
@@ -202,6 +202,20 @@ can keep the handling: tell the student the test is not ready yet, and try later
 **422.** The answers name a question or option that the test does not have; `details` lists them.
 Compare the answers with the reading of the test — question numbers and option labels — and send them
 again.
+
+## The file name {#file-name}
+
+In a file submission (`POST /api/v1/homework/submit`), send **file names in UTF-8**. A name in another
+encoding cannot be recognised: it is read distorted, or the submission is refused. The name is checked
+before anything is saved; letters of any alphabet, spaces and emoji are allowed. Zero-width invisible
+spaces do not get a name refused: they are only flagged.
+
+#### `suspicious_file_name` {#suspicious_file_name}
+
+**422.** The name of the file was refused, not its content; `details` gives the reason: the name is not
+in UTF-8, or it has hidden, control or text direction characters. Ask the student to rename the file
+and send it again. If a file inside an archive has such a name, the submission is accepted, and the
+check refuses it later and names that file: it is the one to rename, not the archive.
 
 ## A student's comment {#student-note}
 

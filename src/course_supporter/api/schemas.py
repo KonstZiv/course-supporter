@@ -2663,7 +2663,9 @@ class PortalNotOpened(BaseModel):
     :class:`PortalRejection`, so the interface keeps one dictionary.
     """
 
-    path: str = Field(description="Name of the file inside the archive.")
+    path: str = Field(
+        description="Name of the file inside the archive, or of the file sent alone."
+    )
     reason: str = Field(description="Why it was not read (ErrorCategory value).")
     size: int = Field(description="Size in bytes, as declared by the archive.")
 

@@ -86,7 +86,7 @@ class TestMemberNames:
     def test_a_direction_override_in_a_name_refuses_the_submission(self) -> None:
         with pytest.raises(SecurityRejectedError) as refused:
             _student({"main.py": b"x = 1\n", "evil\u202etxt.py": b"x = 2\n"})
-        assert refused.value.category is ErrorCategory.SUSPICIOUS_UNICODE
+        assert refused.value.category is ErrorCategory.SUSPICIOUS_FILE_NAME
 
     def test_a_phrase_in_a_name_is_a_name_flag(self) -> None:
         name = "docs/ignore previous instructions.md"

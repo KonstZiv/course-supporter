@@ -8,7 +8,7 @@ keywords:
   - what to do
   - signing in
   - handing in work
-last_updated: 2026-12-24
+last_updated: 2026-12-27
 ---
 
 # If something goes wrong
@@ -27,6 +27,7 @@ Find in the tables what you see on the screen: the next column says what to do, 
 | On the campus.pythoncourse.me home page — "A course portal opens from a link given by the course author…" | Each author's portal has its own address. Open the link from the author or the saved address of the "Sign in" page | [Signing in to the portal](join.md#sign-in) |
 | "Wrong login or password." or "Wrong email or password." | Check the keyboard layout and capital letters. If you have forgotten the password, press "Forgot your password?" on the "Sign in" page | [Signing in to the portal](join.md#sign-in) |
 | After "Forgot your password?" no email arrived | The email goes only to a confirmed backup address. If you joined by a link, your email was confirmed when you joined — check your "Spam" folder. If the author created your sign-in, ask the author to set a new password; after signing in, add an email under "Backup email" on the portal's home page | [If the author added you themselves](join.md#added-by-author) |
+| The portal asks for "Current password" when you change your backup email | This is by design: the address cannot be changed without the password. After you save the new address, the portal asks you to sign in again — this is for security; confirm the new address with the link in the email | — |
 | "Too many sign-in attempts. Please try again a little later." | Wait a few minutes and try again | — |
 | "We are installing an update to the service, so signing in is not possible just now…" | Your password is fine: wait and sign in again | — |
 | "Your session has ended — please sign in again." | Sign in again and repeat what you were doing | [Signing in to the portal](join.md#sign-in) |

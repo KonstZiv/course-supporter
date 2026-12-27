@@ -10,7 +10,7 @@ keywords:
   - methodological material
   - processing states
   - upload errors
-last_updated: 2026-12-15
+last_updated: 2026-12-27
 ---
 
 # Materials
@@ -137,6 +137,14 @@ What is being processed right now, you can see in the "Recent jobs (Останн
 
 <!-- frame 14: the "Materials history (Історія матеріалів)" page with several rows -->
 
+## Material name {#name}
+
+After processing, the platform names a material itself by its content. Students see this name in the portal and you see it in the panel; under the name the panel shows the kind of material and the file name.
+
+To give your own name, click the pencil icon next to the material's name: one line, up to 200 characters. If you leave the field empty, the name the platform composed comes back. Reprocessing does not change your name.
+
+The material's name is also shown in students' submissions, reviews and the homework cost breakdown. Under the name of an educational material the student sees a short description of its content; for tasks we show no description.
+
 ## If a material is not accepted or not processed {#problems}
 
 A refusal comes in one of two places: during upload — the app does not accept the file, or after it — the material gets the "Error" state. The table shows what the most common messages mean.
@@ -182,6 +190,8 @@ You cannot replace the file in a material that is already uploaded. To update a 
 The platform does not recognise repeats: the same file uploaded twice will be processed twice, units will be charged twice, and two identical materials will appear in the section. Do not upload a file a second time just in case.
 
 Deleting a material, like adding a new one, changes the section: if the Methodist has already written its description, the "materials changed" label appears on the section card. The same label appears on the sections above it. To see it, refresh the page. What this means for the Methodist — in the section [The section description](how-it-works.md#summary).
+
+While a task is being reprocessed — or if reprocessing failed — students cannot submit it: the portal says the task is not ready yet. After successful processing, submission is available again. Work already submitted and its reviews stay with the student.
 
 ## Who pays for processing {#cost}
 

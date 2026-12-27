@@ -8,7 +8,7 @@ keywords:
   - archive
   - file roles
   - programming courses
-last_updated: 2026-12-03
+last_updated: 2026-12-27
 ---
 
 # Materials with code
@@ -42,7 +42,7 @@ Do not make everything full. The more full files there are, the more expensive b
 
 ## Confirm the roles {#confirm}
 
-After uploading, the platform analyses the project and proposes the roles itself: your own code — "Full", everything else — "Not essential to the topic". It never proposes the "Auxiliary" role — only you set it. Until the roles are confirmed, the material is in the "Awaiting confirmation (Очікує підтвердження)" state, and processing does not start.
+After uploading, the platform analyses the project and proposes the roles itself: your own code — "Full", everything else — "Not essential to the topic". It never proposes the "Auxiliary" role — only you set it. Until the roles are confirmed, the material is in the "Awaiting confirmation (Очікує підтвердження)" state, and processing does not start. Students do not see such a material until you confirm the roles and processing is finished.
 
 1. Open the section panel and press "Confirm roles (Підтвердити ролі)" in the material's row.
 2. On the "File roles of the material (Ролі файлів матеріалу)" page, review the list and change the roles where needed. To set a role for all files of a folder at once, use "Set for the whole folder: (Задати всій теці:)".

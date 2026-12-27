@@ -8,7 +8,7 @@ keywords:
   - authors
   - students
   - work review
-last_updated: 2026-11-22
+last_updated: 2026-12-27
 ---
 
 # Course Supporter
@@ -39,7 +39,7 @@ The Mentor runs on a large language model trained on a very large body of texts 
 
 The platform does not sell courses: there is no charge for access to a course. You pay for the review of your work with a prepaid package: the cost of a review depends on the size and complexity of the work, and the platform shows the estimated cost before it starts.
 
-Access to a course is given by its author: they send you a link to the portal, a login and a password.
+Access to a course is given by its author: they send you a link where you sign up and create your own login and password, or they give you a ready login and password.
 
 **Coming soon!** You will be able to describe your wishes for reviews once — and the Mentor will take them into account in every piece of your work.
 

@@ -22,7 +22,7 @@ from course_supporter.api.routes._portal_shared import (
     curated_structure,
     curated_verdict,
 )
-from course_supporter.api.schemas import PortalVerdict
+from course_supporter.api.schemas import PortalPassRule, PortalVerdict
 from course_supporter.homework import earlier_review, text_result
 from course_supporter.homework.attempt_dedup import _version_1_review
 from course_supporter.homework.webhook import build_reviewed_payload
@@ -210,7 +210,11 @@ class TestCuratedStructure:
 
         verdict = curated_verdict(noisy, score=90)
 
-        assert verdict == PortalVerdict(passed=True, correctness="partially_correct")
+        assert verdict == PortalVerdict(
+            passed=True,
+            correctness="partially_correct",
+            pass_rule=PortalPassRule(threshold=80, required_unmet=False),
+        )
 
 
 class TestTheWebhook:

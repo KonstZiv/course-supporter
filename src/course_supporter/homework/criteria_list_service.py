@@ -12,7 +12,8 @@ Interface:
     :func:`choose_in_force` — the rule "the author's edit for this version,
     else the model's ready list for this version", on rows already read. The
     one place the rule lives; :func:`load_in_force` reads the rows and applies
-    it. The author's routes call it directly; today's review and the
+    it. :func:`author_edit_in_force` is its first half alone, for the portal's
+    tree. The author's routes call it directly; today's review and the
     evaluation stage of task 09b, through :meth:`CriteriaListService.get_or_compose`.
     :meth:`CriteriaListService.get_or_compose` — for a review: the list in
     force, composed on a miss, or :class:`CriteriaUnavailable` with a reason.
@@ -237,6 +238,31 @@ class CriteriaComposer(Protocol):
     def prompt_hash(self) -> str: ...
 
 
+def author_edit_in_force(
+    document: AuthoredDocument, override: TaskCriteriaOverride | None
+) -> CriteriaInForce | None:
+    """The author's edit, when it was written for the document's current version.
+
+    An edit of an earlier version is not carried over (``TASK.md`` 3.6). For
+    a reader that needs only what the author's own marks decide — the pass
+    threshold — and not the model's list.
+
+    Raises:
+        pydantic.ValidationError: The stored edit does not read.
+    """
+    if (
+        override is None
+        or override.deleted_at is not None
+        or not _is_current(override, document)
+    ):
+        return None
+    return CriteriaInForce(
+        criteria=author_criteria_from_document(override.criteria),
+        layer=CriteriaLayer.AUTHOR,
+        source_id=override.id,
+    )
+
+
 def choose_in_force(
     document: AuthoredDocument,
     *,
@@ -245,25 +271,17 @@ def choose_in_force(
 ) -> CriteriaInForce | None:
     """The list in force for the document's current version, or None.
 
-    The author's edit wins when it was written for this version; an edit of an
-    earlier version is not carried over (``TASK.md`` 3.6). Otherwise the
-    model's list, if it is ready and composed for this version.
+    The author's edit wins when it is in force (:func:`author_edit_in_force`).
+    Otherwise the model's list, if it is ready and composed for this version.
 
     Args:
         document: The task, with its current ``content_hash`` and ``task_type``.
         machine: The task's live ``task_criteria_lists`` row, if any.
         override: The task's live ``task_criteria_overrides`` row, if any.
     """
-    if (
-        override is not None
-        and override.deleted_at is None
-        and _is_current(override, document)
-    ):
-        return CriteriaInForce(
-            criteria=author_criteria_from_document(override.criteria),
-            layer=CriteriaLayer.AUTHOR,
-            source_id=override.id,
-        )
+    edited = author_edit_in_force(document, override)
+    if edited is not None:
+        return edited
     if (
         machine is not None
         and machine.deleted_at is None

@@ -39,6 +39,16 @@ class DraftAndLatest(NamedTuple):
     publication_digest: str | None
 
 
+class PublishedTest(NamedTuple):
+    """What a student is told of a published test before opening it.
+
+    ``pass_threshold`` is ``None`` when its author set no pass mark.
+    """
+
+    pass_threshold: int | None
+    question_count: int
+
+
 class TestObjectRepository:
     """Storage for a test written in the system: one draft, published versions."""
 
@@ -155,22 +165,34 @@ class TestObjectRepository:
         """A published version by its id — what a submission names."""
         return await self._session.get(TestVersion, version_id)
 
-    async def published_among(
+    async def latest_published(
         self, authored_document_ids: Collection[uuid.UUID]
-    ) -> set[uuid.UUID]:
-        """Which of these tests have been published — one query for a whole tree.
+    ) -> dict[uuid.UUID, PublishedTest]:
+        """What the latest version of each published test asks — one query.
 
-        No ids, no query: a tree without a test written in the system asks
-        nothing.
+        A test never published is absent. The questions themselves stay in the
+        database. No ids, no query: a tree without a test written in the system
+        asks nothing.
         """
         if not authored_document_ids:
-            return set()
+            return {}
         stmt = (
-            select(TestVersion.authored_document_id)
+            select(
+                TestVersion.authored_document_id,
+                TestVersion.body["pass_threshold"].as_integer(),
+                func.jsonb_array_length(TestVersion.body["questions"]),
+            )
             .where(TestVersion.authored_document_id.in_(authored_document_ids))
-            .distinct()
+            .order_by(TestVersion.authored_document_id, TestVersion.version.desc())
+            .distinct(TestVersion.authored_document_id)
         )
-        return set((await self._session.execute(stmt)).scalars())
+        rows = await self._session.execute(stmt)
+        return {
+            document_id: PublishedTest(
+                pass_threshold=pass_threshold, question_count=question_count
+            )
+            for document_id, pass_threshold, question_count in rows
+        }
 
     async def drafts_with_latest_digests(
         self, authored_document_ids: Collection[uuid.UUID]

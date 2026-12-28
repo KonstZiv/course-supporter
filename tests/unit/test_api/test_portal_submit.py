@@ -656,7 +656,11 @@ class TestPortalReadList:
             "recovered_encoding",
             "attempt_no",
         }
-        assert item["verdict"] == {"passed": True, "correctness": "correct"}
+        assert item["verdict"] == {
+            "passed": True,
+            "correctness": "correct",
+            "pass_rule": None,
+        }
         assert "review_markdown" not in item
 
     async def test_enrolled_no_attempts_empty(self, client: AsyncClient) -> None:
@@ -827,7 +831,11 @@ class TestPortalReadDetail:
         }
         assert data["status"] == "completed"
         assert data["score"] == 87
-        assert data["verdict"] == {"passed": True, "correctness": "correct"}
+        assert data["verdict"] == {
+            "passed": True,
+            "correctness": "correct",
+            "pass_rule": None,
+        }
         assert data["review_markdown"] == "## Good work\nWell done."
         assert data["delta"] is None
         # This fixture is a pre-rebuild review: a layered trace, not a

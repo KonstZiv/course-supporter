@@ -650,12 +650,23 @@ async def test_a_deletion_waits_for_the_copy_being_recorded(
 
 
 @pytest.mark.parametrize("what", ["document", "section"])
+@pytest.mark.parametrize(
+    "check_ends_after",
+    [pytest.param(0.3, id="before"), pytest.param(2.0, id="after")],
+)
 async def test_a_deletion_during_the_safety_check_cancels_the_run(
-    world: World, client: httpx.AsyncClient, paid: PaidSteps, what: str
+    world: World,
+    client: httpx.AsyncClient,
+    paid: PaidSteps,
+    what: str,
+    check_ends_after: float,
 ) -> None:
     """The run holds its job's row through the check, then writes the material's.
 
-    A deletion that took the two rows the other way round would deadlock.
+    A deletion that took the two rows the other way round would deadlock. The
+    database breaks off the side whose wait reaches ``deadlock_timeout`` (1 s)
+    while the deadlock stands: the deletion when the check ends before that, the
+    run when it ends after.
     """
     document, original = await world.upload("lecture.txt", _TXT.encode("cp1251"))
     path = {
@@ -666,7 +677,7 @@ async def test_a_deletion_during_the_safety_check_cancels_the_run(
 
     async def check(*_: Any, **__: Any) -> SafetyResult:
         deletions.append(asyncio.create_task(client.delete(path)))
-        await asyncio.sleep(0.3)
+        await asyncio.sleep(check_ends_after)
         return SafetyResult(is_safe=True, violations=[], confidence=0.9, reasoning="")
 
     paid.safety.side_effect = check

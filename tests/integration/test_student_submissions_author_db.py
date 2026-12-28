@@ -1211,7 +1211,11 @@ class TestDetail:
         assert body["structure"] is None
         assert body["criteria"] == []
         assert body["pass_rule"] is None
-        assert body["verdict"] == {"passed": True, "correctness": "correct"}
+        assert body["verdict"] == {
+            "passed": True,
+            "correctness": "correct",
+            "pass_rule": None,
+        }
         assert body["review_markdown"] == "# Old review"
 
     async def test_a_test_and_a_refused_work_have_nothing_to_judge_by(

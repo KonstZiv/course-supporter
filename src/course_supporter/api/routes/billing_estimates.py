@@ -54,6 +54,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from course_supporter.api.deps import get_current_student, get_session
+from course_supporter.api.routes._portal_shared import portal_not_opened
 from course_supporter.api.routes.portal_submissions import _answerable_task
 from course_supporter.api.schemas import (
     NodeSummaryGenerateRequest,
@@ -324,9 +325,10 @@ async def estimate_portal_review(
 
     The access gates of a submission (one 404), then readiness: a task being
     processed or failed is 409, as a submission to it is. A file the doors
-    refuse is 422 with the doors' reason, as the submission would be. The price
-    is the one the submission's gate asks for, with the language of the form
-    (``response_language``) the same way.
+    refuse is 422 with the doors' reason, as the submission would be, and with
+    the files the refusal is about (``not_opened``), as the stored attempt
+    names them. The price is the one the submission's gate asks for, with the
+    language of the form (``response_language``) the same way.
     """
     from course_supporter.security.exceptions import SecurityRejectedError
 
@@ -345,7 +347,16 @@ async def estimate_portal_review(
         except SecurityRejectedError as exc:
             raise HTTPException(
                 status_code=422,
-                detail={"code": exc.category.value, "details": str(exc)},
+                detail={
+                    "code": exc.category.value,
+                    "details": str(exc),
+                    "not_opened": [
+                        shown.model_dump()
+                        for shown in portal_not_opened(
+                            [entry.model_dump(mode="json") for entry in exc.not_opened]
+                        )
+                    ],
+                },
             ) from exc
     quote = await review_quote(
         session,

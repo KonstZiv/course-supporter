@@ -18,6 +18,7 @@ from pydantic import ValidationError
 
 from course_supporter.api.schemas import (
     PortalNotOpened,
+    PortalPassRule,
     PortalPresentation,
     PortalRejection,
     PortalVerdict,
@@ -153,6 +154,19 @@ def version_1_outcome(
     return passed, correctness(score or 0)
 
 
+def _curated_pass_rule(structure: ReviewStructureV1) -> PortalPassRule | None:
+    """The pass rule the review recorded, as the student needs it.
+
+    Read, never recounted: the thresholds may have changed since.
+    """
+    rule = structure.verdict.rule if structure.verdict is not None else None
+    if rule is None:
+        return None
+    return PortalPassRule(
+        threshold=rule.threshold, required_unmet=rule.basis == "author_musts_unmet"
+    )
+
+
 def curated_verdict(
     review_result: dict[str, object] | None,
     *,
@@ -182,7 +196,9 @@ def curated_verdict(
         if structure is None:
             return None
         passed, correct = version_1_outcome(structure, score)
-        return PortalVerdict(passed=passed, correctness=correct)
+        return PortalVerdict(
+            passed=passed, correctness=correct, pass_rule=_curated_pass_rule(structure)
+        )
     verdict = review_result.get("verdict")
     if not isinstance(verdict, dict):
         return None
@@ -456,7 +472,16 @@ def curated_not_opened(
     safety = submission.safety_result
     if not isinstance(safety, dict):
         return []
-    raw = safety.get("not_opened")
+    return portal_not_opened(safety.get("not_opened"))
+
+
+def portal_not_opened(raw: object) -> list[PortalNotOpened]:
+    """The files named in a stored ``not_opened`` list, in its order.
+
+    One conversion for a stored attempt and for a file refused before it became
+    one (``billing_estimates``), so the student reads the same thing of the
+    same file. An entry of another shape is left out.
+    """
     if not isinstance(raw, list):
         return []
     out: list[PortalNotOpened] = []

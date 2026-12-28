@@ -18,7 +18,15 @@ Refusals:
 Rate limits:
     :func:`limit` counts a request in Redis (``auth.rate_limits``) and turns an
     excess into 429 ``rate_limited`` with ``Retry-After``; the numbers of the
-    limits are not in the answer.
+    limits are not in the answer. Signup and resend also say which limit it was,
+    so the portal does not tell a person who tried once that they tried too
+    often::
+
+        {"detail": {"code": "rate_limited", "details": "...", "limit": "course"}}
+
+    ``limit`` is one of :class:`LimitKind`. Without the field: resend's own limit
+    of one letter a minute per request (there "too many attempts" is true), and
+    every other route.
 
 Client address:
     :func:`client_ip` is ``request.client.host`` — the application has no
@@ -62,6 +70,20 @@ class JoinRefusal(StrEnum):
     """Too many requests; try again after ``Retry-After`` seconds (429)."""
 
 
+class LimitKind(StrEnum):
+    """Which limit refused a signup or a resend (``detail.limit``)."""
+
+    COURSE = "course"
+    """The requests by this course link are used up for the day."""
+
+    EMAIL = "email"
+    """The confirm letters to this mailbox are used up for the day; says
+    nothing about whether the email is known here."""
+
+    NETWORK = "network"
+    """Too many requests from this network address."""
+
+
 STATUS: Final[dict[JoinRefusal, int]] = {
     JoinRefusal.COURSE_NOT_FOUND: 404,
     JoinRefusal.SIGNUP_NOT_FOUND: 404,
@@ -86,27 +108,36 @@ def refusal(
     *,
     headers: dict[str, str] | None = None,
     signup_id: str | None = None,
+    kind: LimitKind | None = None,
 ) -> HTTPException:
     """The refusal of ``code`` (module docstring): raise it.
 
     ``signup_id`` — the server's own id of a request, never a value the client
     sent — goes into the detail when the client needs it to continue (a login
-    taken at confirm: the portal asks for another login by that id).
+    taken at confirm: the portal asks for another login by that id). ``kind`` —
+    which limit refused — goes in as ``limit``.
     """
     detail: dict[str, str] = {"code": code.value, "details": _DETAILS[code]}
     if signup_id is not None:
         detail["signup_id"] = signup_id
+    if kind is not None:
+        detail["limit"] = kind.value
     return HTTPException(status_code=STATUS[code], detail=detail, headers=headers)
 
 
-def responses(*codes: JoinRefusal) -> dict[int | str, dict[str, Any]]:
-    """The OpenAPI ``responses`` of a route that refuses with ``codes``."""
+def responses(
+    *codes: JoinRefusal, limits: str | None = None
+) -> dict[int | str, dict[str, Any]]:
+    """The OpenAPI ``responses`` of a route that refuses with ``codes``;
+    ``limits`` describes ``detail.limit`` of its 429, if it has the field."""
     found: dict[int | str, dict[str, Any]] = {}
     for code in codes:
         listed = found.setdefault(
             STATUS[code], {"description": "Refused; detail.code:"}
         )
         listed["description"] += f" {code.value}"
+    if limits is not None:
+        found[STATUS[JoinRefusal.RATE_LIMITED]]["description"] += f". {limits}"
     return found
 
 
@@ -116,14 +147,22 @@ def client_ip(request: Request) -> str:
 
 
 async def limit(
-    limiter: RedisRateLimiter, name: str, subject: str, rule: RateLimit
+    limiter: RedisRateLimiter,
+    name: str,
+    subject: str,
+    rule: RateLimit,
+    *,
+    kind: LimitKind | None = None,
 ) -> None:
-    """Count one request; 429 ``rate_limited`` over the limit."""
+    """Count one request; 429 ``rate_limited`` over the limit, with ``kind`` as
+    ``detail.limit`` when given."""
     try:
         await limiter.hit(name, subject, rule)
     except RateLimitedError as exc:
         raise refusal(
-            JoinRefusal.RATE_LIMITED, headers={"Retry-After": str(exc.retry_after)}
+            JoinRefusal.RATE_LIMITED,
+            headers={"Retry-After": str(exc.retry_after)},
+            kind=kind,
         ) from exc
 
 

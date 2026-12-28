@@ -91,3 +91,8 @@ def configure_logging(
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
     logging.getLogger("openai").setLevel(logging.WARNING)
+
+
+def silence_job_arguments() -> None:
+    """Drop ARQ's INFO lines: the one that starts a job quotes its arguments."""
+    logging.getLogger("arq.worker").setLevel(logging.WARNING)

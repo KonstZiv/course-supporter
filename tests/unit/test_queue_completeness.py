@@ -11,7 +11,7 @@ Where a call that names no queue lands depends on who built the pool, which no
 reading of the call can tell. So the lock is read off the source, over every
 place that enqueues — each ``enqueue_job`` call and each reactivation dispatch:
 it names its queue, and the worker settings serving that queue register the
-function. A sibling of ``test_seam_completeness.py``, over the same two worker
+function. A sibling of ``test_seam_completeness.py``, over the same three worker
 settings.
 """
 
@@ -25,12 +25,15 @@ from arq.constants import default_queue_name
 from arq.worker import func as arq_function
 
 import course_supporter
+from course_supporter.mail_worker import MailWorkerSettings
+from course_supporter.queue_names import MAIL_QUEUE
 from course_supporter.worker import HomeworkWorkerSettings, WorkerSettings
 
 _PACKAGE = Path(course_supporter.__file__).parent
 
-# The one name a call may give a queue besides a literal: arq's own default.
-_QUEUE_NAMES = {"default_queue_name": default_queue_name}
+# The names a call may give a queue besides a literal: arq's own default and the
+# mail queue's constant.
+_QUEUE_NAMES = {"default_queue_name": default_queue_name, "MAIL_QUEUE": MAIL_QUEUE}
 
 # What enqueued when this lock was written — the positive control, so a scan
 # that silently found nothing could not pass the checks below.
@@ -124,7 +127,7 @@ def _served() -> dict[str, frozenset[str]]:
         getattr(settings, "queue_name", default_queue_name): frozenset(
             arq_function(fn).name for fn in settings.functions
         )
-        for settings in (WorkerSettings, HomeworkWorkerSettings)
+        for settings in (WorkerSettings, HomeworkWorkerSettings, MailWorkerSettings)
     }
 
 
@@ -133,7 +136,17 @@ def test_the_lock_finds_every_known_enqueue() -> None:
 
     assert _KNOWN_ENQUEUED.issubset(call.function for call in calls)
     assert _KNOWN_REACTIVATED.issubset(entry.function for entry in dispatches)
-    assert set(_served()) == {default_queue_name, "homework"}
+    assert set(_served()) == {default_queue_name, "homework", "mail"}
+
+
+def test_letters_are_put_on_the_mail_queue_only() -> None:
+    """The default worker still runs a letter an older version left on its
+    queue, but nothing puts a new one there: it would wait for an hour of video."""
+    calls, _ = _enqueues()
+
+    assert {_queue(c.queue) for c in calls if c.function == "arq_send_email"} == {
+        "mail"
+    }
 
 
 def test_every_enqueue_names_its_queue() -> None:

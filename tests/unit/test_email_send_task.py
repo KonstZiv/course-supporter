@@ -1,20 +1,23 @@
-"""Unit tests for arq_send_email (R1 SMTP microcycle).
+"""Unit tests for arq_send_email: what is tried again, what is final, what is logged.
 
-Mirrors the s3_cleanup transient-vs-permanent policy: permanent SMTP
-rejections are swallowed (logged), transient / connection errors propagate so
-ARQ's max_tries retry fires. ``send_email`` is patched — no real SMTP.
+``send_email`` is patched but in the connection tests; the same policy against a
+real server, Redis and ARQ is in ``tests/integration/test_mail_worker_redis.py``.
 """
 
 from __future__ import annotations
 
+import socket
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import aiosmtplib
 import pytest
 import structlog
+from arq import Retry
 from structlog.testing import capture_logs
 
+from course_supporter.config import get_settings
+from course_supporter.mail_worker import MailWorkerSettings
 from course_supporter.workers import email_send
 from course_supporter.workers.email_send import arq_send_email
 
@@ -92,57 +95,140 @@ class TestLanguageSelection:
         assert "30 minutes" in kwargs["body"]
 
 
-class TestPermanentSwallowed:
-    """5xx and recipients-refused are permanent — return, do not raise."""
+_RECIPIENT = "someone@private-mail.example"
+_SERVER_TEXT = f"<{_RECIPIENT}> says no"
 
+
+def _refused(code: int) -> aiosmtplib.SMTPRecipientsRefused:
+    return aiosmtplib.SMTPRecipientsRefused(
+        [aiosmtplib.SMTPRecipientRefused(code, _SERVER_TEXT, _RECIPIENT)]
+    )
+
+
+async def _send(attempt: int = 1, **override: Any) -> dict[str, Any]:
+    kwargs = {
+        "message_id": "password_reset",
+        "to": _RECIPIENT,
+        "context": _reset_context(),
+        **override,
+    }
+    return await arq_send_email({"job_try": attempt}, **kwargs)
+
+
+_TEMPORARY = [
+    pytest.param(aiosmtplib.SMTPDataError(451, _SERVER_TEXT), 451, id="4xx"),
+    pytest.param(_refused(450), 450, id="recipient-4xx"),
+    pytest.param(aiosmtplib.SMTPAuthenticationError(454, "later"), 454, id="login-4xx"),
+    pytest.param(aiosmtplib.SMTPServerDisconnected("gone"), None, id="disconnected"),
+    pytest.param(aiosmtplib.SMTPConnectError("refused"), None, id="connect"),
+    pytest.param(aiosmtplib.SMTPReadTimeoutError("slow"), None, id="read-timeout"),
+    pytest.param(TimeoutError(), None, id="budget"),
+    pytest.param(ConnectionResetError(), None, id="os-error"),
+]
+
+_FINAL = [
+    pytest.param(_refused(550), "warning", 550, id="recipient-550"),
+    pytest.param(
+        aiosmtplib.SMTPNotSupported("SMTPUTF8"), "warning", None, id="non-ascii-address"
+    ),
+    pytest.param(_refused(530), "error", 530, id="recipient-before-login"),
+    pytest.param(
+        aiosmtplib.SMTPAuthenticationError(535, "bad key"), "error", 535, id="login"
+    ),
+    pytest.param(
+        aiosmtplib.SMTPSenderRefused(553, "x", "us@x"), "error", 553, id="sender"
+    ),
+    pytest.param(
+        aiosmtplib.SMTPDataError(552, _SERVER_TEXT), "error", 552, id="service-limit"
+    ),
+    pytest.param(
+        aiosmtplib.SMTPException("STARTTLS not supported"), "error", None, id="no-tls"
+    ),
+    pytest.param(RuntimeError(_SERVER_TEXT), "error", None, id="our-mistake"),
+]
+
+
+class TestTemporary:
+    @pytest.mark.parametrize(("exc", "code"), _TEMPORARY)
     @patch(_SEND, new_callable=AsyncMock)
-    async def test_5xx_response_swallowed(self, mock_send: AsyncMock) -> None:
-        mock_send.side_effect = aiosmtplib.SMTPResponseException(550, "No such user")
-        result = await arq_send_email(
-            _ctx(),
-            message_id="password_reset",
-            to="ghost@example.com",
-            context=_reset_context(),
-        )
+    async def test_is_tried_again_after_a_growing_pause(
+        self, mock_send: AsyncMock, exc: Exception, code: int | None
+    ) -> None:
+        mock_send.side_effect = exc
+        pauses = []
+        with capture_logs() as logs:
+            for attempt in (1, 2, 3, 4):
+                with pytest.raises(Retry) as asked:
+                    await _send(attempt)
+                pauses.append(asked.value.defer_score)
+
+        assert pauses == [15_000, 60_000, 300_000, 900_000]
+        assert [(e["attempt"], e["code"]) for e in logs] == [
+            (n, code) for n in (1, 2, 3, 4)
+        ]
+        assert {e["log_level"] for e in logs} == {"warning"}
+        assert "private-mail" not in repr(logs)
+
+    @pytest.mark.parametrize(("exc", "code"), _TEMPORARY)
+    @patch(_SEND, new_callable=AsyncMock)
+    async def test_the_last_attempt_is_an_error(
+        self, mock_send: AsyncMock, exc: Exception, code: int | None
+    ) -> None:
+        mock_send.side_effect = exc
+        with capture_logs() as logs:
+            result = await _send(5)
+
         assert result["sent"] is False
-        assert "550" in result["error"]
-
-    @patch(_SEND, new_callable=AsyncMock)
-    async def test_recipients_refused_swallowed(self, mock_send: AsyncMock) -> None:
-        mock_send.side_effect = aiosmtplib.SMTPRecipientsRefused([])
-        result = await arq_send_email(
-            _ctx(),
-            message_id="password_reset",
-            to="ghost@example.com",
-            context=_reset_context(),
+        [line] = logs
+        assert (line["event"], line["log_level"]) == (
+            "email_send.attempts_exhausted",
+            "error",
         )
+        assert (line["message_id"], line["attempt"]) == ("password_reset", 5)
+        assert "private-mail" not in repr(logs) + repr(result)
+
+    async def test_a_refused_connection_is_tried_again(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Through the real transport: nothing listens on the port."""
+        with socket.socket() as taken:
+            taken.bind(("127.0.0.1", 0))  # bound, not listening: refused
+            monkeypatch.setattr(get_settings(), "smtp_host", "127.0.0.1")
+            monkeypatch.setattr(get_settings(), "smtp_port", taken.getsockname()[1])
+            with pytest.raises(Retry):
+                await _send()
+
+    def test_the_worker_allows_exactly_the_attempts_the_pauses_give(self) -> None:
+        assert MailWorkerSettings.max_tries == len(email_send.RETRY_PAUSES_S) + 1
+
+
+class TestFinal:
+    @pytest.mark.parametrize(("exc", "level", "code"), _FINAL)
+    @patch(_SEND, new_callable=AsyncMock)
+    async def test_is_not_tried_again_and_logged_once(
+        self, mock_send: AsyncMock, exc: Exception, level: str, code: int | None
+    ) -> None:
+        mock_send.side_effect = exc
+        with capture_logs() as logs:
+            result = await _send()
+
         assert result["sent"] is False
-
-
-class TestTransientPropagates:
-    """4xx and connection-level errors propagate so ARQ retries."""
-
-    @patch(_SEND, new_callable=AsyncMock)
-    async def test_4xx_response_propagates(self, mock_send: AsyncMock) -> None:
-        mock_send.side_effect = aiosmtplib.SMTPResponseException(421, "Try later")
-        with pytest.raises(aiosmtplib.SMTPResponseException):
-            await arq_send_email(
-                _ctx(),
-                message_id="password_reset",
-                to="s@example.com",
-                context=_reset_context(),
-            )
+        mock_send.assert_awaited_once()
+        [line] = logs
+        assert (line["log_level"], line["code"]) == (level, code)
+        assert "private-mail" not in repr(logs) + repr(result)
 
     @patch(_SEND, new_callable=AsyncMock)
-    async def test_connection_error_propagates(self, mock_send: AsyncMock) -> None:
-        mock_send.side_effect = aiosmtplib.SMTPServerDisconnected("gone")
-        with pytest.raises(aiosmtplib.SMTPServerDisconnected):
-            await arq_send_email(
-                _ctx(),
-                message_id="password_reset",
-                to="s@example.com",
-                context=_reset_context(),
-            )
+    async def test_a_mistake_in_a_template_is_an_error(
+        self, mock_send: AsyncMock
+    ) -> None:
+        with capture_logs() as logs:
+            result = await _send(context={"ttl": "30"})
+
+        assert result == {"sent": False, "error": "render_failed"}
+        mock_send.assert_not_awaited()
+        [line] = logs
+        assert line["log_level"] == "error" and line["exc_info"]
 
 
 class TestBadRecipient:

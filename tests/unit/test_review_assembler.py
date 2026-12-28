@@ -564,6 +564,39 @@ class TestCourseLinks:
         assert "}" not in assembled
 
 
+def reading_of(*places: tuple[str, str]) -> list[Reference]:
+    """Course links of the given materials and places, in that order."""
+    return [
+        Reference(
+            title=title,
+            position=Position(kind="paragraph", value=place),
+            segment_id=f"segment-{number}",
+        )
+        for number, (title, place) in enumerate(places)
+    ]
+
+
+def read_line(read: list[Reference]) -> str:
+    """The "read" line of a review whose one remark gives ``read``."""
+    review = review_with_a_course_link("ukr")
+    remark = review.new_remarks[0].model_copy(update={"read": read})
+    assembled = assemble_review(review.model_copy(update={"new_remarks": [remark]}))
+    [line] = [ln for ln in assembled.splitlines() if "Де почитати" in ln]
+    return line.removeprefix("- **Де почитати:** ")
+
+
+class TestOneMaterialIsNamedOnce:
+    """M-64: the places of one material stand under one title."""
+
+    @pytest.mark.xfail(strict=True, reason="M-64: the title is printed per place")
+    def test_two_places_of_one_material_name_it_once(self) -> None:
+        line = read_line(
+            reading_of(("Функції", "3"), ("Функції", "7"), ("Цикли", "1"))
+        )
+
+        assert line.count("Функції") == 1
+
+
 class TestPurity:
     def test_the_same_structure_gives_the_same_bytes(self) -> None:
         review = full_review("ukr")

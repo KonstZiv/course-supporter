@@ -359,6 +359,14 @@ class TestWhatIsKept:
 
         assert self._answered(said, kind=CommentKind.OBJECTION) == said
 
+    @pytest.mark.xfail(strict=True, reason="M-64: two sentences that disagree")
+    def test_a_sentence_of_another_kind_gives_way_to_the_right_one(self) -> None:
+        said = f"{_PHRASES.understood[CommentKind.QUESTION]} Рядок 3."
+
+        kept = self._answered(said, kind=CommentKind.OBJECTION)
+
+        assert kept == f"{_PHRASES.understood[CommentKind.OBJECTION]} Рядок 3."
+
     def test_an_answer_the_sentence_does_not_fit_with_is_kept_without_it(self) -> None:
         room = COMMENT_MAX_CHARS - len(_PHRASES.understood[CommentKind.COMMENT]) - 1
 

@@ -12,13 +12,18 @@ the door. Then each request the call register holds for the stage's first
 rung is rebuilt from it and its hash compared with the register's: a match
 means the record is byte for byte the input the stage was sent.
 
+Beside it the record keeps what the task's criteria would be composed from now
+(``composition``, M-66) — the author's guide and the section's three fields
+among it. No hash confirms that part: the composition may have run on another
+state of the course.
+
 Usage (from the repository root)::
 
     uv run python scripts/record_explanation_input.py SUBMISSION_ID --out RECORD.json
 
-``RECORD.json`` is what ``scripts/measure_explanation_prompt.py`` reads. It
-holds a student's work and the answer the stage kept: keep it out of the
-repository.
+``RECORD.json`` is what ``scripts/measure_explanation_prompt.py`` reads, for
+either stage. It holds a student's work, the answer the stage kept and the
+author's guide: keep it out of the repository.
 
 Exit code: 0 when the register confirms the record, 2 when it does not
 (the record is still written; ``provenance.verification`` says why).
@@ -31,6 +36,7 @@ import asyncio
 import json
 import sys
 import uuid
+from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -83,7 +89,7 @@ async def _record(submission_id: uuid.UUID) -> dict[str, Any]:
     verification = await verify_against_register(
         rebuilt, stage=stage, registry=registry
     )
-    return record_of(
+    record = record_of(
         rebuilt.shown,
         submission_id=str(submission_id),
         provenance={
@@ -94,6 +100,7 @@ async def _record(submission_id: uuid.UUID) -> dict[str, Any]:
             "stored_explanation": rebuilt.stored_explanation,
         },
     )
+    return {**record, "composition": asdict(rebuilt.composition)}
 
 
 def main(argv: list[str] | None = None) -> int:

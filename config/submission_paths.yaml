@@ -272,7 +272,13 @@ stages:
     # slot's JSON (homework/earlier_review.py, `read_work_changes`;
     # homework/work_blocks.py, MAX_CHANGE_LINES and MAX_CHANGE_CHARS). The
     # answer's form is v5's. v5 stays beside it as history.
-    prompt_ref: "prompts/review_explanation/v6.md"
+    # v7 (M-66, 2026-12-28): v6 with one marked rule, "The author's guide", and
+    # one marked slot, `<author_guide>` — what the author wrote for whoever
+    # reviews work in the task's section, at most 30 000 characters
+    # (homework/author_guide.py, MAX_GUIDE_CHARS). Both are rendered only when
+    # the section has a guide; without one the request is v6's byte for byte.
+    # v6 stays beside it as history.
+    prompt_ref: "prompts/review_explanation/v7.md"
     # The answer goes out with its schema (task 09a): strict on qwen3.7-max,
     # JSON mode on deepseek-flash.
     requires: [json_mode]
@@ -405,10 +411,12 @@ stages:
   # the author's code said in plain words. Ladder, flags, ratio and output
   # ceiling as on `review_explanation`. Last on every path of `project` since
   # chain K8, as above: the review is laid out from its answer and the
-  # verdicts by the text types' builder (homework/text_result.py).
+  # verdicts by the text types' builder (homework/text_result.py). v2 (M-66,
+  # 2026-12-28): v1 with the rule and the slot of the author's guide, as v7 of
+  # `review_explanation`; v1 stays beside it as history.
   project_review_explanation:
     deterministic: false
-    prompt_ref: "prompts/review_explanation_project/v1.md"
+    prompt_ref: "prompts/review_explanation_project/v2.md"
     requires: [json_mode]
     input_budget_ratio: 0.5
     record_output: false
@@ -527,9 +535,12 @@ stages:
   # remark was not right" is said only from a whole list. v6_with_replies stays
   # beside it. The evaluator version of `task` and `short_task` moves with it
   # (the prompt's hash is part of it); `project` stays.
+  # v8_with_replies (M-66, 2026-12-28) — v7_with_replies with v7's two marked
+  # regions of the author's guide, the same bytes. v7_with_replies stays beside
+  # it. The evaluator version of all three types moves with the three prompts.
   review_explanation_with_replies:
     deterministic: false
-    prompt_ref: "prompts/review_explanation/v7_with_replies.md"
+    prompt_ref: "prompts/review_explanation/v8_with_replies.md"
     requires: [json_mode]
     input_budget_ratio: 0.5
     record_output: false

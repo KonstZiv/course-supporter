@@ -188,17 +188,18 @@ class TestCheckedInPaths:
         )
         assert "course_link_lookup" not in model_stages(config)
 
-    def test_the_explanation_reads_prompt_v6(self, config: PathConfig) -> None:
+    def test_the_explanation_reads_prompt_v7(self, config: PathConfig) -> None:
         """2026-11-13: v3 drops the rule of the pass; task 13 (2026-11-23):
         v4 — the limits of examples and the remark made before; task 12b
         (2026-12-03): v5 — the rung of the hint; task 13b, step 2
         (2026-12-07): v6 — one cause, one remark, and the work's changed
-        blocks. v5, v4, v3, v2 (task 10, K5: the course links) and v1 stay as
-        history."""
+        blocks; M-66 (2026-12-28): v7 — the author's guide. v6, v5, v4, v3, v2
+        (task 10, K5: the course links) and v1 stay as history."""
         stage = config.stages["review_explanation"]
         assert isinstance(stage, ModelStage)
-        assert stage.prompt_ref == "prompts/review_explanation/v6.md"
+        assert stage.prompt_ref == "prompts/review_explanation/v7.md"
         assert stage.ceilings.money_usd == 0.24
+        assert Path("prompts/review_explanation/v6.md").is_file()
         assert Path("prompts/review_explanation/v5.md").is_file()
         assert Path("prompts/review_explanation/v4.md").is_file()
         assert Path("prompts/review_explanation/v3.md").is_file()
@@ -319,7 +320,7 @@ _PROJECT_STAGES = {
     ),
     "project_review_explanation": (
         "review_explanation",
-        "prompts/review_explanation_project/v1.md",
+        "prompts/review_explanation_project/v2.md",
         0.24,
     ),
 }

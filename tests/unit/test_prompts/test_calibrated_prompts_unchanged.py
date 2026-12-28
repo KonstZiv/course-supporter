@@ -39,6 +39,12 @@ remark" and the slot of the work's changed blocks
 (``test_explanation_prompt_v6.py``) — and v5 and v5_with_replies stay as the
 history. Their calibration is a paid measurement of v5 against v6, on the
 operator's word, before the merge.
+
+The prompts of M-66 (2026-12-28) — the composition's v5, the explanation's v7
+and v8_with_replies, the project's v2 — are pinned beside the ones before them
+as written: each is that one with the author's guide in marked regions
+(``test_author_guide_prompts.py``). Their calibration is a paid run of its own
+after this change; it may move the words of the regions, with new hashes here.
 """
 
 from __future__ import annotations
@@ -89,6 +95,21 @@ _PINNED = {
     ),
     "prompts/review_explanation/v7_with_replies.md": (
         "7354da175424f3589830c795d74501868caccbd4a39a55933a886977dc9ef30a"
+    ),
+    "prompts/review_explanation/v7.md": (
+        "9c13d17b8f62d7a99040492f42a80361470696a17da830ddaaeaafd21c0deba6"
+    ),
+    "prompts/review_explanation/v8_with_replies.md": (
+        "03b8f11459bab0c527a9a727b1aacaa25944b0a3e42926728a14fe2977243156"
+    ),
+    "prompts/review_explanation_project/v1.md": (
+        "c7d933baa239583991e3404be08a1f306bd7cf84b47c5e799a5fc5ab8ea82c3c"
+    ),
+    "prompts/review_explanation_project/v2.md": (
+        "ef33cf65682f7c35b91920fd0d6ef4926411a191ffb9c23b5acd3660e2844441"
+    ),
+    "prompts/criteria_decomposition/v5.md": (
+        "780976086e9d5b2bcdd8ad1848c1cbc640a67abb87d1e3125391281781722f4f"
     ),
 }
 

@@ -263,10 +263,11 @@ class TestTheRequestOfTheStage:
         until task 13b, step 2 (2026-12-07), which moved them to v6 and
         v6_with_replies (``test_explanation_prompt_v6.py``); v5 stays beside
         them as history."""
-        assert _the_stages_prompt() == "review_explanation/v6.md"
+        # M-66, 2026-12-28: test_author_guide_prompts.py
+        assert _the_stages_prompt() == "review_explanation/v7.md"
         assert (
             _the_stages_prompt("review_explanation_with_replies")
-            == "review_explanation/v7_with_replies.md"  # Z-5, 2026-12-19
+            == "review_explanation/v8_with_replies.md"
         )
         assert (_DIR / "v5.md").is_file()
         assert (_DIR / "v5_with_replies.md").is_file()

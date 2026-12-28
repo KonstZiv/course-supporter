@@ -7,27 +7,32 @@ format ``scripts/record_explanation_input.py`` writes. Here:
 
 * the record reads back to the agent's input and writes out to the same JSON;
 * each prompt is rendered by the real router for the stage's first rung,
-  pinned and limited as the path runs it, and nothing is sent: the system
-  messages are v5's and v6's own; v5's user message is the one its stage
-  sent, without the list of the work's changed blocks of task 13b, and v6's
-  is the same with that list in its slot (empty, or the record's);
+  pinned and limited as the path runs it, and nothing is sent: on a record
+  with an author's guide v6 renders the request its stage sent, without it, and
+  v7 the same with the guide in its slot; on one without, v7's is v6's;
 * one call per prompt over a provider double — no retry even on an answer
   the stage would refuse — priced by the registry and checked by the facts;
 * the summary and the answers land in the output folder;
 * the script's dry run prints the same, with no key and no call.
 
 Since task 13 (2026-11-23) the pair measured was v3 against v4, since task
-12b (2026-12-03) v4 against v5, and since task 13b (2026-12-07) it is v5
-against v6, on the same record. The pair of the stage with replies
-(``PROMPT_REFS_WITH_REPLIES``) needs replies a record does not keep: the
-stand of the replies sends it (``tests/unit/test_homework/test_replies_measure.py``).
+12b (2026-12-03) v4 against v5, since task 13b (2026-12-07) v5 against v6, and
+since M-66 (2026-12-28) it is v6 against v7, on the same record. The pair of
+the stage with replies (``PROMPT_REFS_WITH_REPLIES``) needs replies a record
+does not keep: the stand of the replies sends it
+(``tests/unit/test_homework/test_replies_measure.py``).
+
+The composition of the task's criteria is measured by the same script from the
+same record (``homework/composition_measure.py``, M-66): v4 against v5, each
+request the one the agent's own walk sends.
 """
 
 from __future__ import annotations
 
 import json
-from dataclasses import replace
+from dataclasses import asdict, replace
 from decimal import Decimal
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -35,21 +40,28 @@ from typing import Any, cast
 import pytest
 from scripts import measure_explanation_prompt
 
+from course_supporter.agents.criteria_decomposer import CriteriaDecomposerAgent
 from course_supporter.agents.review_explainer import RESPONSE_SCHEMA, render_context
+from course_supporter.homework import composition_measure
 from course_supporter.homework import explanation_measure as measure
+from course_supporter.homework.composition_input import CompositionInput
 from course_supporter.homework.path_config import ModelStage, load_path_config
 from course_supporter.homework.path_stages import _execution
 from course_supporter.homework.verdict_explanation import (
     ExampleLimits,
     PreviousRemark,
+    read_explanation,
 )
 from course_supporter.llm.error_categories import ErrorCategory
+from course_supporter.llm.ladder_config import LadderConfig, load_ladder_config
 from course_supporter.llm.prompt_loader_md import load_prompt
 from course_supporter.llm.providers.base import LLMProvider
 from course_supporter.llm.registry import ModelRegistryConfig, load_registry
 from course_supporter.llm.schemas import LLMRequest, LLMResponse, SchemaMode
+from course_supporter.llm.stage_router import StageRouter
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
+_GUIDE = "Методичка\n\nНе вимагайте type hints: їх ще не вчили."
 _RECORD = (
     _REPO_ROOT / "tests" / "fixtures" / "review_explanation" / "recorded_input.json"
 )
@@ -241,6 +253,14 @@ class TestTheRecord:
         assert read.work_changes == (lines if reads_the_list else None)
         assert read.hint_rungs == {"c4": 3}, "every one of them reads the rungs"
 
+    def test_the_guide_is_kept_and_read_back(self, record: dict[str, Any]) -> None:
+        """M-66: a record without the key reads as a section without a guide."""
+        shown = replace(measure.input_of(record), author_guide=_GUIDE)
+
+        assert "author_guide" not in record["input"]
+        assert measure.input_of(measure.record_of(shown)) == shown
+        assert measure.input_of(record).author_guide == ""
+
     def test_another_format_is_refused(self, record: dict[str, Any]) -> None:
         with pytest.raises(ValueError, match="not a recorded explanation input"):
             measure.input_of({**record, "format": "something/else"})
@@ -272,6 +292,7 @@ class TestRenderedWithoutTheNetwork:
             measure.input_of(record),
             hint_rungs={"c2": 2},
             work_changes=("changed: solution.py :: fibonacci",),
+            author_guide=_GUIDE,
         )
 
         sent = [
@@ -301,30 +322,28 @@ class TestRenderedWithoutTheNetwork:
             assert item.request.response_schema == RESPONSE_SCHEMA
             assert item.request.schema_mode is SchemaMode.STRICT
         assert measure.PROMPT_REFS == (
-            "prompts/review_explanation/v5.md",
             "prompts/review_explanation/v6.md",
+            "prompts/review_explanation/v7.md",
         )
-        v5, v6 = sent
-        assert v5.request is not None
+        v6, v7 = sent
         assert v6.request is not None
-        assert v5.request.system_prompt != v6.request.system_prompt
-        assert "### One cause, one remark" in (v6.request.system_prompt or "")
-        assert "**Ukrainian**" in (v6.request.system_prompt or "")
-        assert v5.request_hash != v6.request_hash
-        # v5's user message is its stage's, without the list; v6's shows it.
+        assert v7.request is not None
+        assert "### The author's guide\n" in (v7.request.system_prompt or "")
+        assert "author_guide" not in (v6.request.system_prompt or "")
+        assert "**Ukrainian**" in (v7.request.system_prompt or "")
+        assert v6.request_hash != v7.request_hash
+        # v6's user message is its stage's, without the guide; v7's shows it.
         assert not measure.same_user_message(sent)
-        assert "work_changes" not in v5.request.prompt
-        assert (
-            '<work_changes>\n["changed: solution.py :: fibonacci"]\n</work_changes>'
-            in v6.request.prompt
-        )
+        slot = f"\n<author_guide>\n{_GUIDE}\n</author_guide>"
+        assert v7.request.prompt.replace(slot, "", 1) == v6.request.prompt
+        assert slot in v7.request.prompt
         # Both show the rung (task 12b) and the limit of examples (task 13).
-        for request in (v5.request, v6.request):
+        for request in (v6.request, v7.request):
             assert request.prompt.count('"hint_rung": 2, "id": "c2"') == 1
             assert '"example_limit": 2' in request.prompt
         # The work and the course links went in whole.
-        assert shown.submission_text in v6.request.prompt
-        assert "Тестування з pytest" in v6.request.prompt
+        assert shown.submission_text in v7.request.prompt
+        assert "Тестування з pytest" in v7.request.prompt
 
 
 class TestOneCallPerPrompt:
@@ -344,7 +363,9 @@ class TestOneCallPerPrompt:
             provider=provider,
             prompt_base_path=_REPO_ROOT,
         )
-        return measure.measured(sent, shown.facts, registry=registry)
+        return measure.measured(
+            sent, partial(read_explanation, facts=shown.facts), registry=registry
+        )
 
     async def test_an_answer_is_priced_by_the_registry_and_checked(
         self, record: dict[str, Any], stage: ModelStage, registry: ModelRegistryConfig
@@ -362,7 +383,7 @@ class TestOneCallPerPrompt:
         assert len(provider.requests) == 1
         assert result.check == "agrees"
         assert (result.label, result.tokens_in, result.tokens_out) == (
-            "v6",
+            "v7",
             10_000,
             1_000,
         )
@@ -446,9 +467,7 @@ class TestTheOutput:
 
 class TestTheScriptsDryRun:
     @pytest.mark.parametrize(
-        "changes",
-        [(), ("changed: solution.py :: fibonacci",)],
-        ids=["a-record-without-a-change", "a-record-with-a-change"],
+        "guide", ["", _GUIDE], ids=["a-record-without-a-guide", "a-record-with-one"]
     )
     async def test_it_calls_nothing_and_says_whether_the_user_messages_are_the_same(
         self,
@@ -456,7 +475,7 @@ class TestTheScriptsDryRun:
         monkeypatch: pytest.MonkeyPatch,
         tmp_path: Path,
         record: dict[str, Any],
-        changes: tuple[str, ...],
+        guide: str,
     ) -> None:
         def no_providers(*_args: Any) -> None:
             raise AssertionError("a dry run builds no provider")
@@ -471,7 +490,7 @@ class TestTheScriptsDryRun:
                     replace(
                         measure.input_of(record),
                         hint_rungs={"c4": 3},
-                        work_changes=changes,
+                        author_guide=guide,
                     ),
                     submission_id=record["submission_id"],
                     provenance=record["provenance"],
@@ -487,8 +506,110 @@ class TestTheScriptsDryRun:
 
         out = capsys.readouterr().out
         assert code == 0
-        # v6's user message holds the slot of the changed blocks — empty or
-        # not — and v5's has none: never the same user message.
-        assert "user messages identical: False" in out
+        # v7 shows the guide, v6 has no slot for it; without one v7 is v6.
+        assert f"user messages identical: {not guide}" in out
         for ref in measure.PROMPT_REFS:
             assert f"{ref}: dashscope/qwen3.7-max" in out
+
+
+_COMPOSITION = CompositionInput(
+    task_title="Числа Фібоначчі",
+    task_description="Рекурсія",
+    task_text="Напишіть функцію fibonacci(n).",
+    task_type="task",
+    language="Ukrainian",
+    node_description="Рекурсія в Python.",
+    node_concepts=("Recursion",),
+    root_concepts=(),
+    author_guide=_GUIDE,
+    learning_objectives=("писати рекурсію",),
+    success_criteria=(),
+    common_mistakes=("немає базового випадку",),
+)
+_LIST = json.dumps(
+    {
+        "criteria": [
+            {
+                "text": "Є базовий випадок",
+                "evidence": "fibonacci(0) повертає 0",
+                "weight": "must",
+                "check_method": "model_verdict",
+                "concepts": [],
+                "mandatory_points": [],
+                "scope": "place",
+            }
+        ],
+        "contradictions": [],
+    },
+    ensure_ascii=False,
+)
+
+
+class TestTheComposition:
+    """The other stage of M-66, measured from the same record."""
+
+    @pytest.fixture()
+    def recorded(self, record: dict[str, Any]) -> dict[str, Any]:
+        whole = {**record, "composition": asdict(_COMPOSITION)}
+        return cast("dict[str, Any]", json.loads(json.dumps(whole)))
+
+    def test_the_record_reads_back_to_the_input(
+        self, record: dict[str, Any], recorded: dict[str, Any]
+    ) -> None:
+        assert composition_measure.composition_of(recorded) == _COMPOSITION
+        with pytest.raises(ValueError, match="record it again"):
+            composition_measure.composition_of(record)
+
+    async def test_the_request_is_the_agents_own(
+        self, registry: ModelRegistryConfig
+    ) -> None:
+        stage = load_ladder_config(_REPO_ROOT / "config").get_stage(
+            composition_measure.STAGE_NAME
+        )
+        provider = _Provider(_response(_LIST))
+        router = StageRouter(
+            LadderConfig(), {stage.ladder[0].provider: provider}, registry=registry
+        )
+        await CriteriaDecomposerAgent(router, stage=stage).compose(
+            **asdict(_COMPOSITION)
+        )
+
+        v4, v5 = [
+            await composition_measure.send_once(
+                _COMPOSITION, ref, stage=stage, registry=registry, provider=None
+            )
+            for ref in composition_measure.PROMPT_REFS
+        ]
+
+        assert [v5.request] == provider.requests
+        assert v5.prompt_ref == stage.prompt_ref
+        assert v4.request is not None
+        assert _GUIDE not in v4.request.prompt
+        assert "немає базового випадку" not in v4.request.prompt
+
+    async def test_the_script_measures_it_from_the_same_record(
+        self,
+        capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        recorded: dict[str, Any],
+    ) -> None:
+        path = tmp_path / "record.json"
+        path.write_text(json.dumps(recorded), encoding="utf-8")
+        providers = {"deepseek_thinking": _Provider(*[_response(_LIST)] * 2)}
+        monkeypatch.setattr(
+            measure_explanation_prompt, "create_providers", lambda _settings: providers
+        )
+        monkeypatch.chdir(_REPO_ROOT)
+        args = measure_explanation_prompt._arguments(
+            [str(path), "--stage", "criteria_decomposition", "--out", str(tmp_path)]
+        )
+
+        assert await measure_explanation_prompt._main(args) == 0
+
+        summary = json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))
+        assert [(c["label"], c["check"]) for c in summary["calls"]] == [
+            ("v4", "agrees"),
+            ("v5", "agrees"),
+        ]
+        assert (tmp_path / "v5.answer.json").is_file()

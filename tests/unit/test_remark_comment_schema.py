@@ -117,10 +117,14 @@ def test_the_evaluator_is_where_it_was() -> None:
     student's reply is the model's and the answer on the work opens with how
     it was understood. The rules alone, no prompt of a path's stage:
     ``ev1:5a48cf54eb7127a7`` -> ``ev1:c0f0abf1f6a48a2d``.
+
+    Moved on purpose by M-66 (2026-12-28): prompts v7 and v8_with_replies of
+    the explanation, which show the author's guide; the verdict rules stay 16:
+    ``ev1:c0f0abf1f6a48a2d`` -> ``ev1:77e6c647b8c968d1``.
     """
     shipped = load_path_config(_REPO_ROOT / "config" / "submission_paths.yaml")
 
     for task_type in (AssignmentType.TASK, AssignmentType.SHORT_TASK):
         version = evaluator_version(task_type, shipped, prompt_base_path=_REPO_ROOT)
-        assert version == "ev1:c0f0abf1f6a48a2d", task_type
+        assert version == "ev1:77e6c647b8c968d1", task_type
     assert criteria_verdicts.VERDICT_RULES_VERSION == 16

@@ -7,8 +7,8 @@ what an answer must agree with belong to
 :mod:`course_supporter.homework.verdict_explanation`; the stage that reads the
 verdicts and keeps the answer is :mod:`course_supporter.homework.review_explanation`.
 This module renders the request — with the prompt its stage names:
-``prompts/review_explanation/v6.md`` for a text type,
-``prompts/review_explanation_project/v1.md`` for a project (chain K4); the
+``prompts/review_explanation/v7.md`` for a text type,
+``prompts/review_explanation_project/v2.md`` for a project (chain K4); the
 same variables fill both — holds the answer's form and returns what the model
 said.
 
@@ -20,9 +20,7 @@ criterion are cut by the stage, not by the check here
 (:func:`~course_supporter.homework.verdict_explanation.drop_unshown_links`).
 
 The stage with the student's replies (task 12a, K4) renders
-``prompts/review_explanation/v7_with_replies.md`` (v6_with_replies until Z-5,
-2026-12-19: v6's with one block, the remark the student answered): the same
-variables and one
+``prompts/review_explanation/v8_with_replies.md``: the same variables and one
 more, ``replies`` — the threads under the remarks and the replies to answer
 now (:class:`~course_supporter.homework.student_replies.RepliesView`) — and
 asks through :meth:`ReviewExplainerAgent.explain_with_replies`, whose answer
@@ -59,6 +57,13 @@ cut at a few lines (``work_blocks.change_lines``), and the place of a remark
 can be among those not shown: a list that is cut carries
 ``work_changes_incomplete`` beside it, and v7 says so in a line of its own
 after the slot (:func:`~course_supporter.homework.work_blocks.is_cut`).
+Since M-66 (2026-12-28) every request also shows ``author_guide`` — the guide
+the author of the course wrote for whoever reviews work in the task's section
+(:func:`~course_supporter.homework.author_guide.load_author_guide`) — when the
+section has one, and the prompts are ``v7.md``, ``v8_with_replies.md`` and the
+project's ``v2.md``: the ones before them with one marked rule and one slot.
+The guide changes how a remark is worded, never a verdict; a request without
+one is the earlier prompt's byte for byte.
 
 The answer is held twice, as the evaluation's is. On the wire, by the strict
 schema of :class:`~course_supporter.homework.verdict_explanation.ExplanationAnswer`
@@ -183,6 +188,9 @@ class ExplanationInput:
             whose request has no slot for them and stays what it was. A
             list the last line of which counts blocks not shown is cut
             (:func:`~course_supporter.homework.work_blocks.is_cut`).
+        author_guide: The guide the author wrote for whoever reviews work in
+            the task's section (M-66), on every stage; ``""`` when the section
+            has none, and the request is then what it was.
     """
 
     task_title: str
@@ -197,6 +205,7 @@ class ExplanationInput:
     previous_remarks: Mapping[str, PreviousRemark] = field(default_factory=dict)
     hint_rungs: Mapping[str, int] = field(default_factory=dict)
     work_changes: tuple[str, ...] | None = None
+    author_guide: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -311,7 +320,8 @@ def render_context(shown: ExplanationInput) -> dict[str, Any]:
     hint's rung of a criterion (task 12b). ``work_changes`` is a variable of
     a text type's request alone (task 13b): the project's are what they were.
     ``work_changes_incomplete`` goes with it only when the list is cut (Z-5):
-    a request with a whole list has the variables it had.
+    a request with a whole list has the variables it had. ``author_guide``
+    (M-66) is a variable only when there is a guide.
     """
     context: dict[str, Any] = {
         "task_title": shown.task_title,
@@ -345,6 +355,8 @@ def render_context(shown: ExplanationInput) -> dict[str, Any]:
         context["work_changes"] = list(shown.work_changes)
         if is_cut(shown.work_changes):
             context["work_changes_incomplete"] = True
+    if shown.author_guide:
+        context["author_guide"] = shown.author_guide
     return context
 
 

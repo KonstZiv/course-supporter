@@ -337,11 +337,11 @@ class TestTheStand:
     async def test_the_pair_of_the_explanation_with_replies_is_sent(
         self, stages: dict[str, ModelStage], registry: ModelRegistryConfig
     ) -> None:
-        """Z-5: v6_with_replies beside the stage's own v7_with_replies, on one
-        plan of the replies, each rendered as its stage built it — both read
-        the slot of the changed blocks, v6's as v7's."""
+        """M-66: v7_with_replies beside the stage's own v8_with_replies, on one
+        plan of the replies, each rendered as its stage built it — v8 shows the
+        author's guide the record keeps, v7 has no slot for it."""
         evaluation, explanation = _records()
-        explanation["input"]["work_changes"] = ["changed: main.py :: fibonacci"]
+        explanation["input"]["author_guide"] = "Не вимагайте type hints."
         provider = _Answering(joke="Гарна спроба! Відповідь.")
 
         stand = await run_stand(
@@ -361,24 +361,24 @@ class TestTheStand:
             c for c in stand.calls if c.stage_name == "review_explanation_with_replies"
         ]
         assert [(c.label, c.prompt_ref) for c in explained] == [
-            ("explanation.with", "prompts/review_explanation/v7_with_replies.md"),
+            ("explanation.with", "prompts/review_explanation/v8_with_replies.md"),
             (
-                "explanation.with.v6_with_replies",
-                "prompts/review_explanation/v6_with_replies.md",
+                "explanation.with.v7_with_replies",
+                "prompts/review_explanation/v7_with_replies.md",
             ),
         ]
-        v7, v6 = [r for r in provider.requests if "<replies>" in r.prompt]
-        slot = '<work_changes>\n["changed: main.py :: fibonacci"]\n</work_changes>'
-        assert slot in v7.prompt
-        assert slot in v6.prompt
+        v8, v7 = [r for r in provider.requests if "<replies>" in r.prompt]
+        slot = "\n<author_guide>\nНе вимагайте type hints.\n</author_guide>"
+        assert slot in v8.prompt
+        assert v8.prompt.replace(slot, "", 1) == v7.prompt
 
         def replies(request: LLMRequest) -> str:
             return request.prompt.split("<replies>", 1)[1].split("</replies>", 1)[0]
 
-        assert replies(v7) == replies(v6), "one plan of the replies"
+        assert replies(v8) == replies(v7), "one plan of the replies"
         assert stand.checks == {
             "explanation.with": "agrees",
-            "explanation.with.v6_with_replies": "agrees",
+            "explanation.with.v7_with_replies": "agrees",
         }
 
     async def test_what_it_measures_and_writes(

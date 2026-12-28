@@ -45,6 +45,7 @@ from course_supporter.criteria_kinds import (
     VerdictValue,
     WeightCategory,
 )
+from course_supporter.homework.composition_measure import composition_of
 from course_supporter.homework.course_links import (
     CriterionLinks,
     FoundCourseLinks,
@@ -123,12 +124,13 @@ from course_supporter.storage.task_criteria_list_repository import (
 from course_supporter.storage.task_criteria_override_repository import (
     TaskCriteriaOverrideRepository,
 )
-from tests._helpers.author_guide import GUIDE_MARK, add_material
+from tests._helpers.author_guide import GUIDE_MARK, GUIDE_TEXT, add_material
 from tests._helpers.course_node_factory import make_root_course_node
 
 pytestmark = pytest.mark.requires_db
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
+_PROMPT_V7 = "prompts/review_explanation/v7.md"
 _WORK = "--- solution.py ---\ndef fibonacci(n):\n    return n\n"
 
 
@@ -1052,7 +1054,8 @@ _EMPTY_CHANGES_SLOT = (
 
 class TestTheStageSendsPromptV6:
     """Prompt v6 (task 13b, step 2), through the real router: the request is
-    v6's, rendered from the input the stage builds. On a first attempt its
+    v6's, rendered from the input the stage builds — by v7 since M-66, which is
+    v6 byte for byte in a section without a guide. On a first attempt its
     user message is v5's with the empty list of the work's changed blocks; on
     rows without a rung v5's is v4's — v3's with the limit of examples alone
     (task 13) — and each system message is another."""
@@ -1617,6 +1620,7 @@ class TestTheInputIsRebuiltFromWhatTheStageLeft:
         )
         return review_explainer.render_context(shown)
 
+    @pytest.mark.parametrize("guide", [False, True])
     async def test_the_rebuilt_request_is_the_one_the_register_holds(
         self,
         db_session: AsyncSession,
@@ -1624,7 +1628,12 @@ class TestTheInputIsRebuiltFromWhatTheStageLeft:
         submission_job: uuid.UUID,
         submission: HomeworkSubmission,
         doc: AuthoredDocument,
+        guide: bool,
     ) -> None:
+        if guide:
+            await add_material(
+                db_session, node_id=doc.course_node_id, root_id=doc.course_root_id
+            )
         sent = await self._run_the_stage(
             db_session, session_factory, submission_job, submission, doc
         )
@@ -1643,12 +1652,19 @@ class TestTheInputIsRebuiltFromWhatTheStageLeft:
         )
 
         assert verification["matched"] is True
-        assert verification["prompts"]["prompts/review_explanation/v6.md"]["rows"] == 1
+        assert verification["prompts"][_PROMPT_V7]["rows"] == 1
         assert review_explainer.render_context(rebuilt.shown) == sent
         assert rebuilt.stored_explanation is not None
         assert rebuilt.task_type == "task"
         # The record carries the input whole, and reads back to it.
         assert input_of(record_of(rebuilt.shown)) == rebuilt.shown
+        assert (GUIDE_MARK in rebuilt.shown.author_guide) is guide
+        # Beside it, what the task's criteria would be composed from (M-66).
+        assert rebuilt.composition.author_guide == rebuilt.shown.author_guide
+        assert rebuilt.composition.task_title == rebuilt.shown.task_title
+        whole = {"composition": dataclasses.asdict(rebuilt.composition)}
+        kept = json.loads(json.dumps(whole))
+        assert composition_of(kept) == rebuilt.composition
 
     async def test_a_file_changed_since_is_not_confirmed(
         self,
@@ -2031,7 +2047,6 @@ class TestAReadOfTheEarlierWorkThatFailsInTheDatabase:
 class TestTheAuthorsGuide:
     """The guide of the task's section, in the request that writes the review (M-66)."""
 
-    @pytest.mark.xfail(strict=True, reason="M-66: the explanation reads no guide")
     async def test_the_request_carries_the_guide(
         self,
         db_session: AsyncSession,
@@ -2053,5 +2068,25 @@ class TestTheAuthorsGuide:
         )
 
         (request,) = router.requests
-        rendered = load_prompt(context.stage.prompt_ref).render(**request["render"])
-        assert GUIDE_MARK in (rendered.user or "")
+        shown = f"Методичка\n\n{GUIDE_TEXT}"
+        assert request["render"]["author_guide"] == shown
+        rendered = load_prompt(_PROMPT_V7).render(**request["render"])
+        assert f"<author_guide>\n{shown}\n</author_guide>" in (rendered.user or "")
+
+    async def test_a_section_without_one_leaves_the_request_as_it_was(
+        self,
+        db_session: AsyncSession,
+        submission: HomeworkSubmission,
+        doc: AuthoredDocument,
+    ) -> None:
+        source_id = await _authors_list(db_session, doc)
+        await _verdicts(
+            db_session, submission, layer=CriteriaLayer.AUTHOR, source_id=source_id
+        )
+        router = _Router(_answer())
+        context = _context(db_session, router, submission)
+
+        await explain_verdicts(context, execution=_execution(context))
+
+        (request,) = router.requests
+        assert "author_guide" not in request["render"]

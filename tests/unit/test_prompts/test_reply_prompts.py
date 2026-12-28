@@ -64,7 +64,7 @@ from course_supporter.remark_kinds import CommentAuthor, CommentKind, CommentTop
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _EVALUATION = "prompts/criteria_evaluation/v1_with_replies.md"
-_EXPLANATION = "prompts/review_explanation/v7_with_replies.md"
+_EXPLANATION = "prompts/review_explanation/v8_with_replies.md"
 # The prompt the evaluation's stage with replies reads since task 13, K4.
 _EVALUATION_STAGE = "prompts/criteria_evaluation/v2_with_replies.md"
 
@@ -87,9 +87,12 @@ _EVALUATION_STAGE = "prompts/criteria_evaluation/v2_with_replies.md"
 # (b11987aa…) stays pinned as history in test_calibrated_prompts_unchanged.py.
 # Edited in place by the acceptance of #784 (M-53), before the roll-out: the line
 # of a cut list of changes (before: 2987f9f6…).
+# Moved on purpose to v8_with_replies by M-66 (2026-12-28): the author's guide;
+# v7_with_replies (7354da17…) stays pinned as history in
+# test_calibrated_prompts_unchanged.py.
 _NEW = {
     _EVALUATION: "5b90a8c0161c3c5806f75923489a768f818db368c51977a32070d5e2d3fe4865",
-    _EXPLANATION: "7354da175424f3589830c795d74501868caccbd4a39a55933a886977dc9ef30a",
+    _EXPLANATION: "03b8f11459bab0c527a9a727b1aacaa25944b0a3e42926728a14fe2977243156",
 }
 # sha256 of every prompt the other paths read, as on main before 12a K4; the
 # project's prompts as in project chain K8 (2026-11-22); the text types'
@@ -97,7 +100,9 @@ _NEW = {
 # from v4 to v5 by task 12b (2026-12-03) — v5 re-taken the same day, its rungs
 # 2 and 3 sharpened (before: 075d9e87…), and from v5 to v6 by task 13b, step 2
 # (2026-12-07; v5: eeacf41f…) — and their evaluation from v1 to v2 by task 13,
-# K4 (2026-11-23).
+# K4 (2026-11-23). The explanations moved on purpose by M-66 (2026-12-28), which
+# shows them the author's guide: the text types' from v6 (39d129b8…) to v7, the
+# project's from v1 (c7d933ba…) to v2.
 _CALIBRATED = {
     "prompts/safety_check/v2.md": (
         "04d5a1d0ddb18b58506a963e1744640c8aaca95340f37c7d68372702822ac9b7"
@@ -108,14 +113,14 @@ _CALIBRATED = {
     "prompts/criteria_evaluation/v2.md": (
         "0abf6466df31c8d2ac3c6ef356d74bfbb845af72c12010f3935103e9c45e8242"
     ),
-    "prompts/review_explanation/v6.md": (
-        "39d129b8d6e2292a3fdcd066f5cf63b9c58e06d467e510efc7b5e0bfef45781a"
+    "prompts/review_explanation/v7.md": (
+        "9c13d17b8f62d7a99040492f42a80361470696a17da830ddaaeaafd21c0deba6"
     ),
     "prompts/criteria_evaluation_project/v1.md": (
         "bcb9cdc0ebb8527d343ce4bd6b4e80427f1f2409f73c1e1ac5748d5032b6b9b7"
     ),
-    "prompts/review_explanation_project/v1.md": (
-        "c7d933baa239583991e3404be08a1f306bd7cf84b47c5e799a5fc5ab8ea82c3c"
+    "prompts/review_explanation_project/v2.md": (
+        "ef33cf65682f7c35b91920fd0d6ef4926411a191ffb9c23b5acd3660e2844441"
     ),
 }
 _WITH_REPLIES = {
@@ -290,6 +295,7 @@ class TestTheNewPrompts:
             "assignment_title",
             "assignment_description",
             "assignment_text",
+            "author_guide",
             "result",
             "verdicts",
             "course_links",

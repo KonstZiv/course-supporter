@@ -101,6 +101,37 @@ def _validation_feedback(exc: ValidationError) -> str:
     )
 
 
+def read_composition(content: str, *, task_type: str) -> _CompositionResponse:
+    """The drafts an answer holds, checked as every rung's answer is.
+
+    Raises:
+        StructuralRetryError: The answer is not of the form, or names a check
+            method a ``task_type`` assignment does not admit; the message is
+            the feedback the rung is asked again with.
+    """
+    admitted = check_methods_for(task_type)
+    try:
+        response = _CompositionResponse.model_validate_json(content)
+    except ValidationError as exc:
+        raise StructuralRetryError(_validation_feedback(exc)) from exc
+    for index, draft in enumerate(response.criteria):
+        if draft.check_method not in admitted:
+            logger.warning(
+                "criteria_decomposition_validation_failed",
+                error_type="check_method_not_admitted",
+                error_msg=draft.check_method.value,
+                error_loc=f"criteria.{index}.check_method",
+            )
+            raise StructuralRetryError(
+                f"criteria.{index}.check_method is "
+                f"{draft.check_method.value!r}, which a {task_type!r} "
+                "assignment does not admit; use one of "
+                f"{sorted(method.value for method in admitted)}. "
+                "Regenerate the response."
+            )
+    return response
+
+
 class CriteriaDecomposerAgent:
     """Compose a task version's criteria list from the task in its course (D11)."""
 
@@ -188,30 +219,10 @@ class CriteriaDecomposerAgent:
                 ``stop`` says whether it stopped at the output ceiling
                 (propagated for the caller to handle).
         """
-        admitted = check_methods_for(task_type)
         parsed: dict[str, _CompositionResponse] = {}
 
         def _validator(content: str) -> None:
-            try:
-                response = _CompositionResponse.model_validate_json(content)
-            except ValidationError as exc:
-                raise StructuralRetryError(_validation_feedback(exc)) from exc
-            for index, draft in enumerate(response.criteria):
-                if draft.check_method not in admitted:
-                    logger.warning(
-                        "criteria_decomposition_validation_failed",
-                        error_type="check_method_not_admitted",
-                        error_msg=draft.check_method.value,
-                        error_loc=f"criteria.{index}.check_method",
-                    )
-                    raise StructuralRetryError(
-                        f"criteria.{index}.check_method is "
-                        f"{draft.check_method.value!r}, which a {task_type!r} "
-                        "assignment does not admit; use one of "
-                        f"{sorted(method.value for method in admitted)}. "
-                        "Regenerate the response."
-                    )
-            parsed["response"] = response
+            parsed["response"] = read_composition(content, task_type=task_type)
 
         execution = StageExecution(
             stage=self._stage_config(),

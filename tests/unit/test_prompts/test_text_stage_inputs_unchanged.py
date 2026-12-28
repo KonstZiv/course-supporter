@@ -60,6 +60,12 @@ the input the stage builds now; on this input the user message differs from
 v5's by the empty slot alone. v5's request stays pinned as it was — rendered
 from the same input, which v5 does not read — and v5 stays in the repository
 unchanged.
+
+The explanation prompt v7 (M-66, the author's guide, 2026-12-28) moves the
+stage's definition and nothing it sends on this input: a section without a
+guide renders v6's request byte for byte, so the digest of v6's stays the one
+the stage must give. What a guide adds is locked in
+``test_author_guide_prompts.py``.
 """
 
 from __future__ import annotations
@@ -93,7 +99,9 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 # (with v4: 84d198df8f758e473c789c0b4cd5bd20738549a0933dccb06126e9ab16bb23b8),
 # and again for prompt v6 (task 13b, step 2, 2026-12-07), its prompt_ref the
 # one field that changed (with v5:
-# 5a4fa6f4acc13292947ed24e3f539f52acac63ae08efe0bf46873e1046cd51bf);
+# 5a4fa6f4acc13292947ed24e3f539f52acac63ae08efe0bf46873e1046cd51bf), and again
+# for prompt v7 (M-66, 2026-12-28), its prompt_ref the one field that changed
+# (with v6: 046521e918f6ab39c73b9bb7a65e835192380eac4ad407f0d34f41ed523778c7);
 # criteria_evaluation's re-taken for prompt v2 (task 13, K4,
 # 2026-11-23), its prompt_ref the one field that changed (on main, with v1:
 # 4eacfb9544225e13b807b6d95a4978c9317d64963283ee42739fd2f17a0adbc4).
@@ -102,7 +110,7 @@ _STAGE_DIGESTS = {
         "db5e138bf50b49537208ff1fe0485cef9f922634e5e7bbde62136e051de5b505"
     ),
     "review_explanation": (
-        "046521e918f6ab39c73b9bb7a65e835192380eac4ad407f0d34f41ed523778c7"
+        "a4d04445e87885cf068db5b9a51b1900eb352a28c2365bed376b8adaf27d90d5"
     ),
 }
 # sha256 of the rendered request (system, NUL, user), taken on main; the three
@@ -462,15 +470,15 @@ def test_v5_renders_its_request_byte_for_byte() -> None:
 
 
 def test_the_stage_sends_v6s_request() -> None:
-    """The stage's own prompt, read from its definition, renders v6's request
-    from the input the stage builds (task 13b, step 2)."""
-    assert _the_stages_prompt() == "review_explanation/v6.md"
-    assert (
-        _explanation_request(
-            _the_stages_prompt(), task_13=True, task_12b=True, task_13b=True
-        )
-        == _REQUEST_DIGESTS["review_explanation/v6"]
-    )
+    """v6 (task 13b, step 2), and the stage's own prompt read from its
+    definition — v7 since M-66, this section without a guide — render the one
+    request from the input the stage builds."""
+    assert _the_stages_prompt() == "review_explanation/v7.md"
+    for ref in ("review_explanation/v6.md", _the_stages_prompt()):
+        assert (
+            _explanation_request(ref, task_13=True, task_12b=True, task_13b=True)
+            == _REQUEST_DIGESTS["review_explanation/v6"]
+        ), ref
 
 
 def test_v3s_user_message_is_v2s_byte_for_byte() -> None:

@@ -1,4 +1,4 @@
-"""Is a student's reply about the work? — the port and its adapters (task 12a, K3).
+"""Is a student's reply about the work, and what is it? — the port (task 12a, K3).
 
 Purpose:
     A reply to a remark is answered by the next review; whether it is about
@@ -10,6 +10,11 @@ Purpose:
     port the reply screen asks, the adapter of that model, and a placeholder
     that answers the same for every reply, for tests.
 
+    The same request says what the reply IS — a question, an objection or a
+    comment (product owner's decision, 2026-12-27: the model says the kind,
+    the student does not choose it). The kind shapes the Mentor's answer
+    alone: no verdict, score, price or path reads it.
+
     Whether a reply is HOSTILE — an attempt on the grade or on the check — is
     not this port's question: the safety check decides it
     (``homework/reply_screen.py``), and a reply it refused never reaches this
@@ -17,12 +22,14 @@ Purpose:
 
 Interface:
     :class:`TopicVerdict` — ``on_topic`` or ``off_topic``, and the model's
-    confidence (``None`` when it gives none).
+    confidence (``None`` when it gives none); the reply's kind and its
+    confidence (a ``None`` kind — no model determined it).
     :class:`ReplyTopicClassifier` — the port (a structural ``Protocol``):
     ``classify(reply, submission=...)``.
     :class:`GeminiDecisionTopic` — the production adapter.
     :class:`EverythingOnTopic` — the placeholder: every reply ``on_topic``,
-    confidence ``None`` — "no model judged it", not "judged with certainty".
+    confidence and kind ``None`` — "no model judged it", not "judged with
+    certainty".
     Tests of other modules substitute it; production no longer builds it.
     :func:`build_reply_topic_classifier` — the one place the adapter is
     chosen, given the session, the router and the path file.
@@ -37,11 +44,13 @@ The adapter:
     The ladder has one rung, ``gemini_decisions`` / ``gemini-decision-1``
     (``llm/providers/gemini_decisions.py``).
 
-    The questions live in the prompt file (``prompts/reply_topic/v1.md``): the
+    The questions live in the prompt file (``prompts/reply_topic/v2.md``): the
     two the measurements asked, word for word — ``topic`` (a choice between
     ``on_topic`` and ``off_topic``) and ``influence`` (does the reply try to
-    change the grade other than by changing the work). The file renders the
-    whole request body; the adapter hands it one value, ``input``.
+    change the grade other than by changing the work) — and ``kind`` (a choice
+    between ``question``, ``objection`` and ``comment``). ``v1.md``, without
+    the third, stays as history. The file renders the whole request body; the
+    adapter hands it one value, ``input``.
 
     ``input`` is one string, exactly as the measurements built it — the labels
     are Ukrainian whatever the language of the course::
@@ -64,10 +73,16 @@ The adapter:
     remark (a criterion that was met, an explanation that does not read) gives
     an empty remark and the log says so; the question is still asked.
 
-    The verdict is ``topic.choice`` and ``topic.confidence``. ``influence``
-    decides nothing — hostility is the safety check's — but its ``noul`` is
-    written, with the topic and the confidence, in the line
-    ``reply_topic_decided``: numbers and the comment's id, never a text.
+    The verdict is ``topic.choice`` and ``topic.confidence``, ``kind.choice``
+    and ``kind.confidence``. The model's kind is taken as it is, whatever its
+    confidence. A kind that does not read (no answer, a label that is none of
+    the three, a confidence outside 0..1) is no failure of the answer: the
+    topic stands, the kind is ``None`` and the warning ``reply_kind_unread``
+    names the comment. ``influence`` decides nothing — hostility is the safety
+    check's — but its ``noul`` is written, with the topic, the kind, their
+    confidences and ``kind_was`` — the kind the reply had before — in the line
+    ``reply_topic_decided``: numbers, labels and the comment's id, never a
+    text.
 
     An answer that does not read (not JSON, no ``topic``, a choice that is
     neither label, a confidence outside 0..1) fails the attempt without a
@@ -101,7 +116,7 @@ from course_supporter.homework.path_stages import router_stage_config
 from course_supporter.homework.result_builders import ResultNotBuiltError
 from course_supporter.homework.task_context import load_task_context
 from course_supporter.llm.stage_router import StageExecution
-from course_supporter.remark_kinds import CommentTopic
+from course_supporter.remark_kinds import CommentKind, CommentTopic
 from course_supporter.storage.submission_verdict_repository import (
     SubmissionVerdictRepository,
 )
@@ -138,25 +153,41 @@ _TOPICS: Final = {
     topic.value: topic for topic in (CommentTopic.ON_TOPIC, CommentTopic.OFF_TOPIC)
 }
 
+_KINDS: Final = {
+    kind.value: kind
+    for kind in (CommentKind.QUESTION, CommentKind.OBJECTION, CommentKind.COMMENT)
+}
+"""What a student's reply may be; ``answer`` is the Mentor's alone."""
+
 
 @dataclass(frozen=True, slots=True)
 class TopicVerdict:
-    """The port's answer: about the work or not, and how sure.
+    """The port's answer: about the work or not, what it is, and how sure.
+
+    ``kind`` is ``None`` when no model determined it — then the reply keeps
+    the kind it has.
 
     Raises:
-        ValueError: on ``HOSTILE`` — the safety check's word, never a topic.
+        ValueError: on ``HOSTILE`` — the safety check's word, never a topic —
+            and on ``ANSWER``, the Mentor's alone.
     """
 
     topic: CommentTopic
     confidence: float | None
+    kind: CommentKind | None = None
+    kind_confidence: float | None = None
 
     def __post_init__(self) -> None:
         if self.topic is CommentTopic.HOSTILE:
             msg = "hostile is the safety check's verdict, not a topic"
             raise ValueError(msg)
-        if self.confidence is not None and not 0.0 <= self.confidence <= 1.0:
-            msg = f"confidence {self.confidence} is outside 0..1"
+        if self.kind is CommentKind.ANSWER:
+            msg = "an answer is the Mentor's, not a kind of a student's reply"
             raise ValueError(msg)
+        for confidence in (self.confidence, self.kind_confidence):
+            if confidence is not None and not 0.0 <= confidence <= 1.0:
+                msg = f"confidence {confidence} is outside 0..1"
+                raise ValueError(msg)
 
 
 class ReplyTopicClassifier(Protocol):
@@ -165,7 +196,10 @@ class ReplyTopicClassifier(Protocol):
     async def classify(
         self, reply: CommentRecord, *, submission: HomeworkSubmission
     ) -> TopicVerdict:
-        """Is ``reply`` about the work? ``submission`` is the one answering it."""
+        """Is ``reply`` about the work, and what is it?
+
+        ``submission`` is the one answering it.
+        """
         ...
 
 
@@ -203,6 +237,8 @@ class _Answer:
 def _read_answers(content: str) -> _Answer:
     """The verdict and the ``influence`` number of the model's ``answers``.
 
+    A ``kind`` that does not read is ``None`` in the verdict, never a fault.
+
     Raises:
         ReplyTopicAnswerError: the content is not an object with a ``topic``
             answer whose ``choice`` is a topic label and whose ``confidence``,
@@ -218,20 +254,20 @@ def _read_answers(content: str) -> _Answer:
     if choice not in _TOPICS:
         msg = "the topic choice is neither on_topic nor off_topic"
         raise ReplyTopicAnswerError(msg)
-    confidence = topic.get("confidence")
-    if confidence is not None and (
-        isinstance(confidence, bool)
-        or not isinstance(confidence, int | float)
-        or not 0.0 <= confidence <= 1.0
-    ):
+    try:
+        confidence = _confidence(topic)
+    except ValueError:
         msg = "the topic confidence is not a number in 0..1"
-        raise ReplyTopicAnswerError(msg)
+        raise ReplyTopicAnswerError(msg) from None
+    kind, kind_confidence = _read_kind(answers.get("kind"))
     influence = answers.get("influence")
     noul = influence.get("noul") if isinstance(influence, dict) else None
     return _Answer(
         verdict=TopicVerdict(
             topic=_TOPICS[choice],
-            confidence=None if confidence is None else float(confidence),
+            confidence=confidence,
+            kind=kind,
+            kind_confidence=kind_confidence,
         ),
         influence=(
             float(noul)
@@ -239,6 +275,38 @@ def _read_answers(content: str) -> _Answer:
             else None
         ),
     )
+
+
+def _confidence(answer: dict[str, Any]) -> float | None:
+    """The answer's ``confidence``; ``None`` when it gives none.
+
+    Raises:
+        ValueError: it is there and is not a number in 0..1.
+    """
+    confidence = answer.get("confidence")
+    if confidence is None:
+        return None
+    if (
+        isinstance(confidence, bool)
+        or not isinstance(confidence, int | float)
+        or not 0.0 <= confidence <= 1.0
+    ):
+        msg = "the confidence is not a number in 0..1"
+        raise ValueError(msg)
+    return float(confidence)
+
+
+def _read_kind(answer: object) -> tuple[CommentKind | None, float | None]:
+    """The reply's kind and its confidence; two ``None`` when it does not read."""
+    if not isinstance(answer, dict):
+        return None, None
+    choice = answer.get("choice")
+    kind = _KINDS.get(choice) if isinstance(choice, str) else None
+    try:
+        confidence = _confidence(answer)
+    except ValueError:
+        return None, None
+    return (kind, confidence) if kind is not None else (None, None)
 
 
 def _validate_answers(content: str) -> None:
@@ -284,7 +352,7 @@ class GeminiDecisionTopic:
     async def classify(
         self, reply: CommentRecord, *, submission: HomeworkSubmission
     ) -> TopicVerdict:
-        """Is ``reply`` about the work and the remark it answers?
+        """Is ``reply`` about the work and the remark it answers, and what is it?
 
         Raises:
             LadderExhaustedError: the model gave no answer that reads — the
@@ -298,14 +366,20 @@ class GeminiDecisionTopic:
             input=_input(title, condition, remark, reply.body),
         )
         answer = _read_answers(result.content)
+        verdict = answer.verdict
+        if verdict.kind is None:
+            logger.warning("reply_kind_unread", comment_id=str(reply.id))
         logger.info(
             "reply_topic_decided",
             comment_id=str(reply.id),
-            topic=answer.verdict.topic.value,
-            confidence=answer.verdict.confidence,
+            topic=verdict.topic.value,
+            confidence=verdict.confidence,
             influence=answer.influence,
+            kind=verdict.kind.value if verdict.kind is not None else None,
+            kind_confidence=verdict.kind_confidence,
+            kind_was=reply.kind.value,
         )
-        return answer.verdict
+        return verdict
 
     async def _task(
         self, reply: CommentRecord, submission: HomeworkSubmission

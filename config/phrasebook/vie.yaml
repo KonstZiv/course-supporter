@@ -49,3 +49,6 @@ reply.work_only: Chúng tôi chỉ đánh giá bài làm — các tệp chứa b
 reply.hostile.fallback: Nước đi thú vị! Chúng tôi chỉ đánh giá bài làm — các tệp chứa bài giải, chứ không phải nội dung viết kèm. Để cải thiện kết quả, bạn vui lòng hoàn thiện lại bài giải theo các nhận xét trong bài đánh giá này.
 reply.off_topic.wrap_up: 'Chúng ta có thể nói về chuyện này rất lâu, nhưng công việc đang đợi và tốt nhất là nên dành thời gian cho khóa học «{course}». Trò chuyện cũng tốn chi phí: tôi sẵn sàng trao đổi mãi, nhưng một chatbot thông thường sẽ làm việc đó rẻ hơn, còn với tôi thì tốt hơn là học «{course}».'
 reply.said.withheld: (nội dung của câu trả lời này không được đưa vào bài đánh giá)
+reply.understood.question: Tôi hiểu đây là một câu hỏi.
+reply.understood.objection: Tôi hiểu đây là một ý phản đối.
+reply.understood.comment: Tôi hiểu đây là một bình luận.

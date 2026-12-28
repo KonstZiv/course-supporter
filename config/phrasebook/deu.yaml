@@ -49,3 +49,6 @@ reply.work_only: Wir bewerten nur die Arbeit selbst – die Lösungsdateien, nic
 reply.hostile.fallback: Interessanter Zug! Wir bewerten nur die Arbeit selbst – die Lösungsdateien, nicht das, was daneben steht. Um das Ergebnis zu verbessern, überarbeiten Sie Ihre Lösung anhand der Anmerkungen dieser Bewertung.
 reply.off_topic.wrap_up: 'Darüber lässt sich lange reden, aber es wartet Arbeit auf uns, und die Zeit ist im Kurs „{course}“ besser investiert. Plaudern kostet Geld: Ich unterhalte mich gerne ewig, aber ein gewöhnlicher Chatbot macht das günstiger – mit mir lernen Sie besser „{course}“.'
 reply.said.withheld: (der Text dieser Äußerung wird in der Bewertung nicht aufgeführt)
+reply.understood.question: Ich habe das als Frage verstanden.
+reply.understood.objection: Ich habe das als Einwand verstanden.
+reply.understood.comment: Ich habe das als Kommentar verstanden.

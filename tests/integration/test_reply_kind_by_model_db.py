@@ -28,7 +28,7 @@ from typing import Any
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select
+from sqlalchemy import inspect, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from course_supporter.api.app import app
@@ -44,17 +44,38 @@ from course_supporter.homework.path_stages import (
     CRITERIA_EVALUATION_WITH_REPLIES,
     REVIEW_EXPLANATION_WITH_REPLIES,
 )
+from course_supporter.homework.remark_comments import (
+    ScreenMark,
+    build_remark_comment_repository,
+)
 from course_supporter.llm.ladder_config import StageConfig
 from course_supporter.llm.stage_router import StageResult
 from course_supporter.models.review_structure import ReviewStructureV1
-from course_supporter.remark_kinds import CommentAuthor
-from course_supporter.storage.orm import HomeworkSubmission, Student
-from tests.integration.test_attempt_dedup_db import _UTF8_LF, _first_review, _walk
-from tests.integration.test_attempt_ledger_db import _drop_world, _make_world, _row
+from course_supporter.phrasebook import phrases_for
+from course_supporter.remark_kinds import CommentAuthor, CommentTopic
+from course_supporter.storage.orm import (
+    HomeworkSubmission,
+    RemarkComment,
+    Student,
+    SubmissionCriterionVerdict,
+)
+from tests._helpers.remark_comments import a_stored_comment
+from tests.integration.test_attempt_dedup_db import (
+    _UTF8_LF,
+    _first_review,
+    _verdict_rows,
+    _walk,
+)
+from tests.integration.test_attempt_ledger_db import (
+    _drop_world,
+    _make_world,
+    _row,
+)
 from tests.integration.test_reply_answers_e2e_db import (
     _REPLIES_ON,
     _RepliesRouter,
 )
+from tests.integration.test_reply_screen_e2e_db import _job_of
 from tests.integration.test_text_review_e2e_db import _ListSource
 
 pytestmark = pytest.mark.requires_db
@@ -206,6 +227,33 @@ def _shown_to_the_explanation(router: _KindRouter) -> list[dict[str, Any]]:
     return [entry for thread in replies["threads"] for entry in thread["entries"]]
 
 
+async def _judged(
+    session_factory: async_sessionmaker[AsyncSession], reply_id: str
+) -> RemarkComment:
+    async with session_factory() as session:
+        row = await session.get(RemarkComment, uuid.UUID(reply_id))
+        assert row is not None
+        return row
+
+
+def _what_was_judged(row: SubmissionCriterionVerdict) -> str:
+    """A row of the verdicts without the ids of its submission and its world."""
+    apart = {
+        "id",
+        "tenant_id",
+        "submission_id",
+        "criteria_source_id",
+        "created_at",
+    }
+    return repr(
+        {
+            column.key: getattr(row, column.key)
+            for column in inspect(SubmissionCriterionVerdict).columns
+            if column.key not in apart
+        }
+    )
+
+
 def _answer_to(comments: dict[str, Any], reply_id: str) -> str:
     (answer,) = [
         c["body"]
@@ -216,7 +264,6 @@ def _answer_to(comments: dict[str, Any], reply_id: str) -> str:
 
 
 class TestTheModelSaysTheKind:
-    @pytest.mark.xfail(strict=True, reason="M-61: the doors require a kind")
     @pytest.mark.parametrize("door", ["portal", "channel"])
     async def test_a_reply_needs_no_kind(
         self,
@@ -232,17 +279,32 @@ class TestTheModelSaysTheKind:
 
         assert stored["kind"] == "comment"
 
-    @pytest.mark.xfail(strict=True, reason="M-61: the student's kind stands")
+    @pytest.mark.parametrize(
+        ("door", "sent"),
+        [
+            ("portal", {}),
+            ("channel", {}),
+            ("portal", {"kind": "comment"}),
+            ("channel", {"kind": "question"}),
+        ],
+        ids=["portal", "channel", "portal-old-client", "channel-old-client"],
+    )
     async def test_every_reader_of_the_run_sees_the_models_kind(
         self,
         client: AsyncClient,
         session_factory: async_sessionmaker[AsyncSession],
         world: dict[str, Any],
         tmp_path: Path,
+        door: str,
+        sent: dict[str, str],
     ) -> None:
-        """The student said ``comment``, the model says ``objection``."""
+        """Whatever the student sent or did not, the model says ``objection``."""
         first = await _first_review(session_factory, world, tmp_path)
-        reply = await _post(client, session_factory, world, first.id, kind="comment")
+        reply = await _post(client, session_factory, world, first.id, door=door, **sent)
+        # Until a model reads the reply its kind is the one sent, or a comment.
+        assert reply["kind"] == sent.get("kind", "comment")
+        waiting = await _threads(client, first.id)
+        assert waiting[reply["id"]]["kind"] == reply["kind"]
         router = _KindRouter(session_factory)
 
         second = await _next_submission(session_factory, world, tmp_path, router)
@@ -258,9 +320,103 @@ class TestTheModelSaysTheKind:
         assert "Ваше заперечення" in second.review_markdown
         assert (await _threads(client, second.id))[reply["id"]]["kind"] == "objection"
 
+    @pytest.mark.parametrize("sent", [{}, {"kind": "question"}], ids=["none", "sent"])
+    @pytest.mark.parametrize("unread", [None, "answer"], ids=["no-kind", "foreign"])
+    async def test_a_kind_that_does_not_read_leaves_the_reply_answered(
+        self,
+        client: AsyncClient,
+        session_factory: async_sessionmaker[AsyncSession],
+        world: dict[str, Any],
+        tmp_path: Path,
+        sent: dict[str, str],
+        unread: str | None,
+    ) -> None:
+        """The topic stands, the kind stays the one sent, or a comment."""
+        kept = sent.get("kind", "comment")
+        first = await _first_review(session_factory, world, tmp_path)
+        reply = await _post(client, session_factory, world, first.id, **sent)
+        router = _KindRouter(session_factory, kind=unread)
+
+        second = await _next_submission(session_factory, world, tmp_path, router)
+
+        assert router.judged == [_REPLY]
+        shown = router.rendered[CRITERIA_EVALUATION_WITH_REPLIES]["replies"]
+        assert [r["kind"] for r in shown] == [kept]
+        threads = await _threads(client, second.id)
+        assert threads[reply["id"]]["kind"] == kept
+        assert _answer_to(threads, reply["id"]) == (
+            f"{phrases_for('ukr')[f'reply.understood.{kept}']} Відповідь Ментора на r1."
+        )
+        assert (await _judged(session_factory, reply["id"])).topic == "on_topic"
+
+    async def test_a_reply_judged_before_keeps_the_students_kind(
+        self,
+        client: AsyncClient,
+        session_factory: async_sessionmaker[AsyncSession],
+        world: dict[str, Any],
+        tmp_path: Path,
+    ) -> None:
+        """Judged before M-61 — a topic and no kind of a model's — and unanswered."""
+        first = await _first_review(session_factory, world, tmp_path)
+        reply = await _post(client, session_factory, world, first.id, kind="question")
+        async with session_factory() as session:
+            await build_remark_comment_repository(session).mark_screened(
+                tenant_id=first.tenant_id,
+                comment_id=uuid.UUID(reply["id"]),
+                mark=ScreenMark(CommentTopic.ON_TOPIC, 0.9, None),
+            )
+            await session.commit()
+        router = _KindRouter(session_factory)
+
+        second = await _next_submission(session_factory, world, tmp_path, router)
+
+        assert router.judged == [], "no model is asked about it again"
+        threads = await _threads(client, second.id)
+        assert threads[reply["id"]]["kind"] == "question"
+        assert _answer_to(threads, reply["id"]).startswith("Я зрозумів це як питання.")
+
+    async def test_the_kind_moves_no_verdict_no_score_and_no_path(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        """One submission, three kinds: the same rows of verdicts and stages."""
+        monkeypatch.setattr(path_config, "_config", _REPLIES_ON)
+        seen = []
+        for kind in ("question", "objection", "comment"):
+            world = await _make_world(session_factory, task_type="task")
+            try:
+                first = await _first_review(session_factory, world, tmp_path)
+                async with session_factory() as session:
+                    await a_stored_comment(session, first, item_id="c3", body=_REPLY)
+                    await session.commit()
+                router = _KindRouter(session_factory, kind=kind)
+                second = await _next_submission(
+                    session_factory, world, tmp_path, router
+                )
+                rows = await _verdict_rows(session_factory, second.id)
+                job = await _job_of(session_factory, second.id)
+                assert job.stage_progress is not None
+                review = ReviewStructureV1.model_validate(second.review_result)
+                assert [r.kind for r in review.replies] == [kind]
+                seen.append(
+                    {
+                        "verdicts": sorted(_what_was_judged(row) for row in rows),
+                        "score": second.score,
+                        "review": review.model_dump(exclude={"replies"}),
+                        "stages": router.calls,
+                        "state": job.stage_progress["submission_state"],
+                    }
+                )
+            finally:
+                await _drop_world(session_factory, world)
+
+        assert seen[0]["verdicts"], "the evaluation judged the submission"
+        assert seen[0] == seen[1] == seen[2]
+
 
 class TestTheAnswerSaysHowTheReplyWasUnderstood:
-    @pytest.mark.xfail(strict=True, reason="M-61: no opening sentence")
     async def test_an_answer_about_the_work_opens_with_the_sentence(
         self,
         client: AsyncClient,
@@ -280,3 +436,30 @@ class TestTheAnswerSaysHowTheReplyWasUnderstood:
         assert _answer_to(await _threads(client, second.id), reply["id"]) == expected
         review = ReviewStructureV1.model_validate(second.review_result)
         assert [r.answer for r in review.replies] == [expected]
+
+    async def test_the_model_is_shown_its_earlier_answer_without_the_sentence(
+        self,
+        client: AsyncClient,
+        session_factory: async_sessionmaker[AsyncSession],
+        world: dict[str, Any],
+        tmp_path: Path,
+    ) -> None:
+        """The thread goes on under the second review; the third explains it."""
+        first = await _first_review(session_factory, world, tmp_path)
+        reply = await _post(client, session_factory, world, first.id)
+        router = _KindRouter(session_factory)
+        second = await _next_submission(session_factory, world, tmp_path, router)
+        await _post(client, session_factory, world, second.id, body="А тепер?")
+
+        third = await _next_submission(session_factory, world, tmp_path, router)
+
+        assert [e["text"] for e in _shown_to_the_explanation(router)] == [
+            _REPLY,
+            "Відповідь Ментора на r1.",
+            "А тепер?",
+        ]
+        assert "Я зрозумів це як" not in router.read[REVIEW_EXPLANATION_WITH_REPLIES]
+        # The student still reads the answer whole.
+        assert _answer_to(await _threads(client, third.id), reply["id"]) == (
+            f"{_UNDERSTOOD_OBJECTION} Відповідь Ментора на r1."
+        )

@@ -2,7 +2,10 @@
 
 A student answers a remark of their review — a question, an objection, a
 comment — and the next review answers each reply (product owner's decision,
-2026-11-16). Two doors lead here, as they lead to the touch
+2026-11-16). Which of the three it is the model says on the next submission
+(``homework/reply_screen.py``; the decision of 2026-12-27): the kind stored
+here — the one the request named, ``comment`` when it named none — holds
+until then. Two doors lead here, as they lead to the touch
 (:mod:`~course_supporter.homework.feedback_core`): the student's own portal
 session and the caller's channel with a tenant key. They differ in exactly
 one thing — how they find the submission and which student they name — and
@@ -383,7 +386,8 @@ async def post_reply(
         student_id: The student the door authenticated; checked against the
             submission's owner rather than trusted.
         item_id: The remark (``c3``, ``c3.p2``).
-        kind: Question, objection or comment.
+        kind: Question, objection or comment — as the request named it, or
+            the doors' default; it holds until the reply is judged.
         body: The words, as they arrived.
         parent_id: The comment of the remark's thread this one answers;
             ``None`` for a reply to the remark itself.

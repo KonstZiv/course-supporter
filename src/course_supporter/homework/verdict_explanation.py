@@ -71,7 +71,11 @@ The student's replies (task 12a, K4):
     replaced by the phrasebook's, never retried: a retry would be paid for to
     win one short answer. A joke's replacement is ``reply.hostile.fallback``;
     the rule's is ``reply.work_only`` alone — one calm sentence, no joke
-    (:meth:`ReplyPhrases.hostile_answer`). The rest of the calibrated check is
+    (:meth:`ReplyPhrases.hostile_answer`). The answer to a reply on the work is
+    kept with the phrasebook's sentence before it — how the reply was
+    understood, ``reply.understood.*`` by its kind (M-61): the code writes it,
+    the model is neither asked for it nor shown it, and no other answer has
+    it. The rest of the calibrated check is
     untouched, and the calibrated stage keeps its own form,
     :class:`ExplanationAnswer`, on the wire.
 
@@ -119,7 +123,11 @@ from course_supporter.homework.student_replies import (
     RepliesPlan,
 )
 from course_supporter.llm.error_categories import StructuralRetryError
-from course_supporter.remark_kinds import COMMENT_MAX_CHARS, CommentKind
+from course_supporter.remark_kinds import (
+    COMMENT_MAX_CHARS,
+    CommentKind,
+    CommentTopic,
+)
 
 
 class StoredVerdict(Protocol):
@@ -779,11 +787,15 @@ class ReplyPhrases:
             joke of its own.
         off_topic_canned: ``reply.off_topic.wrap_up`` with the course's name
             put in — the answer from the fourth round off the topic.
+        understood: ``reply.understood.*`` by the reply's kind — the sentence
+            that opens the answer to a reply on the work
+            (:meth:`with_understanding`).
     """
 
     work_only: str
     hostile_fallback: str
     off_topic_canned: str
+    understood: Mapping[CommentKind, str]
 
     def hostile_answer(self, way: AnswerWay) -> str:
         """The phrasebook's answer to a hostile reply answered in ``way``.
@@ -792,7 +804,8 @@ class ReplyPhrases:
         tired or upset, and ``hostile_fallback`` opens with a joke (DD-SP-DS).
         Every other way's — a joke's — is ``hostile_fallback``.
 
-        >>> phrases = ReplyPhrases("Only the work.", "Nice try! Only the work.", "-")
+        >>> joke = "Nice try! Only the work."
+        >>> phrases = ReplyPhrases("Only the work.", joke, "-", {})
         >>> phrases.hostile_answer(AnswerWay.RULE)
         'Only the work.'
         >>> phrases.hostile_answer(AnswerWay.JOKE)
@@ -802,6 +815,23 @@ class ReplyPhrases:
             return self.work_only
         return self.hostile_fallback
 
+    def with_understanding(self, answer: str, kind: CommentKind) -> str:
+        """``answer`` opened with how the Mentor understood a reply of ``kind``.
+
+        As it is when it opens with that sentence already, and when the two
+        together are longer than a comment holds (``COMMENT_MAX_CHARS``).
+
+        >>> said = {CommentKind.QUESTION: "I took it as a question."}
+        >>> phrases = ReplyPhrases("-", "-", "-", said)
+        >>> phrases.with_understanding("Line 3.", CommentKind.QUESTION)
+        'I took it as a question. Line 3.'
+        """
+        sentence = self.understood[kind]
+        opened = f"{sentence} {answer}"
+        if answer.startswith(sentence) or len(opened) > COMMENT_MAX_CHARS:
+            return answer
+        return opened
+
 
 @dataclass(frozen=True, slots=True)
 class SettledReplyAnswer:
@@ -810,7 +840,8 @@ class SettledReplyAnswer:
     Attributes:
         comment_id: The reply's stored id.
         item_id: The item it is under.
-        kind: The reply's kind — what the review names it by.
+        kind: The reply's kind — what the review names it by, and what the
+            answer to a reply on the work opens with.
         way: How it was answered
             (:class:`~course_supporter.homework.student_replies.AnswerWay`).
         answer: The text kept.
@@ -880,12 +911,13 @@ def settle_reply_answers(
 ) -> tuple[SettledReplyAnswer, ...]:
     """The answer kept for every reply of ``plan``, in the plan's order.
 
-    A reply the model answered keeps the model's answer — the answer to a
-    hostile reply, a joke or the rule, only when it passes
-    :func:`joke_faults`, else the phrasebook's
-    (:meth:`ReplyPhrases.hostile_answer`) with the faults named. A reply of
-    the fourth round off the topic or later keeps the phrasebook's answer;
-    the model was never asked about it.
+    A reply the model answered keeps the model's answer. On the work, it is
+    opened with how the reply was understood
+    (:meth:`ReplyPhrases.with_understanding`). The answer to a hostile reply, a
+    joke or the rule, is kept only when it passes :func:`joke_faults`, else the
+    phrasebook's (:meth:`ReplyPhrases.hostile_answer`) with the faults named. A
+    reply of the fourth round off the topic or later keeps the phrasebook's
+    answer; the model was never asked about it.
 
     Raises:
         ValueError: The model's answer lacks a reply it was asked about —
@@ -927,6 +959,8 @@ def _settled(
             return kept(
                 phrases.hostile_answer(asked.how), AnswerSource.FALLBACK, faults
             )
+    if asked.how is AnswerWay.ANSWER and entry.topic is CommentTopic.ON_TOPIC:
+        text = phrases.with_understanding(text, entry.kind)
     return kept(text, AnswerSource.MODEL)
 
 

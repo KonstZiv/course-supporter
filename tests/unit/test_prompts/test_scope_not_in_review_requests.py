@@ -268,12 +268,16 @@ def test_the_premise_the_marks_are_there() -> None:
 # Moved on purpose by xm6 (2026-12-25): the wider net of the whole work and the
 # author's place left on a sign (rules 14 -> 15) — before: ev1:6ec81b4d766d9b36
 # for both text types, ev1:b543b4bd3cfb5c3b for the project.
+# Moved on purpose by M-61 (2026-12-28): the kind of a student's reply is the
+# model's, the answer on the work opens with how it was understood (rules
+# 15 -> 16) — before: ev1:5a48cf54eb7127a7 for both text types,
+# ev1:0cd2c718260af00c for the project.
 _EVALUATOR_VERSIONS_ON_MAIN = {
-    AssignmentType.SHORT_TASK: "ev1:5a48cf54eb7127a7",
-    AssignmentType.TASK: "ev1:5a48cf54eb7127a7",
-    AssignmentType.PROJECT: "ev1:0cd2c718260af00c",
+    AssignmentType.SHORT_TASK: "ev1:c0f0abf1f6a48a2d",
+    AssignmentType.TASK: "ev1:c0f0abf1f6a48a2d",
+    AssignmentType.PROJECT: "ev1:76573d932ca066aa",
 }
-_VERDICT_RULES_VERSION_ON_MAIN = 15
+_VERDICT_RULES_VERSION_ON_MAIN = 16
 
 
 @pytest.mark.parametrize("task_type", sorted(_EVALUATOR_VERSIONS_ON_MAIN))

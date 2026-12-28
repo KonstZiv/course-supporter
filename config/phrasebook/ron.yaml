@@ -49,3 +49,6 @@ reply.work_only: Evaluăm doar lucrarea propriu-zisă — fișierele cu rezolvar
 reply.hostile.fallback: Interesantă mișcare! Evaluăm doar lucrarea propriu-zisă — fișierele cu rezolvarea, nu ceea ce este scris pe lângă. Pentru a vă îmbunătăți rezultatul, revizuiți rezolvarea conform observațiilor din această recenzie.
 reply.off_topic.wrap_up: 'Putem vorbi mult despre asta, dar ne așteaptă treaba, iar timpul ar fi mai bine folosit pentru cursul „{course}”. Conversațiile costă bani: sunt gata să comunic la nesfârșit, dar un chatbot obișnuit va face asta mai ieftin, iar cu mine este mai bine să învățați „{course}”.'
 reply.said.withheld: (nu redăm textul acestei replici în recenzie)
+reply.understood.question: Am înțeles acest lucru ca pe o întrebare.
+reply.understood.objection: Am înțeles acest lucru ca pe o obiecție.
+reply.understood.comment: Am înțeles acest lucru ca pe un comentariu.

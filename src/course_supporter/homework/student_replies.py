@@ -44,7 +44,11 @@ What each model sees:
       all.
 
 How a reply without an answer is answered (:class:`AnswerWay`):
-    * on the topic — the model answers it;
+    * on the topic — the model answers it, and the code puts a sentence of
+      the phrasebook before the answer: how the reply was understood
+      (``reply.understood.*``, by its kind). The model never sees that
+      sentence: it is cut off the start of an earlier answer shown in a thread
+      (:func:`plan_replies`), or the model would begin to write it itself;
     * off the topic — the code counts the thread's rounds off the topic: every
       reply of the student marked ``off_topic`` in the thread, answered or
       not, up to and including this one. Rounds 1 and 2: the model answers
@@ -89,8 +93,8 @@ from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Collection, Iterable, Sequence
+from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
 from typing import Final
@@ -175,8 +179,9 @@ class ThreadEntry:
         item_id: The item the thread is under: a criterion (``c3``) or one of
             its points (``c3.p2``).
         author: The student or the Mentor.
-        kind: A student's ``question``, ``objection`` or ``comment``; the
-            Mentor's ``answer``.
+        kind: A student's ``question``, ``objection`` or ``comment`` — as the
+            reply screen's model took it, or as stored when it determined
+            none; the Mentor's ``answer``.
         text: What was written.
         created_at: When; the thread's order.
         parent_id: The comment this one answers, if any.
@@ -381,6 +386,7 @@ def plan_replies(
     styles: Sequence[HumorStyle],
     course: str,
     work_only: str,
+    understood: Collection[str] = (),
     budget_chars: int = THREADS_BUDGET_CHARS,
     max_text_chars: int = MAX_SHOWN_TEXT_CHARS,
     style_for: Callable[[str], HumorStyle] | None = None,
@@ -394,6 +400,9 @@ def plan_replies(
         course: The course's name — what a folded conversation points to.
         work_only: The sentence the answer to a hostile reply carries word for
             word, in the review's language.
+        understood: The sentences that open the kept answers
+            (``reply.understood.*`` in the review's language), cut off the
+            Mentor's earlier answers shown.
         budget_chars: The threads' budget (see the module).
         max_text_chars: One text's budget (see the module).
         style_for: Another choice of a joke's style than by the reply's id —
@@ -402,7 +411,7 @@ def plan_replies(
     Raises:
         ValueError: Two entries share a comment id.
     """
-    threads = _threads(entries)
+    threads = _threads(_as_the_model_wrote(entry, understood) for entry in entries)
     local = _local_ids(threads)
     asked: list[AskedReply] = []
     for thread in threads.values():
@@ -442,6 +451,16 @@ def plan_replies(
         ),
     )
     return RepliesPlan(view=view, asked=tuple(asked))
+
+
+def _as_the_model_wrote(entry: ThreadEntry, understood: Collection[str]) -> ThreadEntry:
+    """The Mentor's answer without the sentence the code opened it with."""
+    if entry.author is not CommentAuthor.MENTOR:
+        return entry
+    for sentence in understood:
+        if entry.text.startswith(sentence):
+            return replace(entry, text=entry.text.removeprefix(sentence).lstrip())
+    return entry
 
 
 def shown_text(text: str, max_chars: int = MAX_SHOWN_TEXT_CHARS) -> str:

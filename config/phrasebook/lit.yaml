@@ -49,3 +49,6 @@ reply.work_only: Vertiname tik patį darbą – sprendimo failus, o ne tai, kas 
 reply.hostile.fallback: Įdomus ėjimas! Vertiname tik patį darbą – sprendimo failus, o ne tai, kas parašyta šalia. Norėdami pagerinti rezultatą, patikslinkite sprendimą pagal šios peržiūros pastabas.
 reply.off_topic.wrap_up: 'Apie tai galima kalbėti ilgai, bet mūsų laukia darbas, ir laiką verčiau skirti kursui „{course}“. Pokalbiai kainuoja: esu pasirengęs bendrauti amžinai, bet paprastas pokalbių robotas tai padarys pigiau, o su manimi geriau mokytis „{course}“.'
 reply.said.withheld: (šios replikos tekstas peržiūroje nepateikiamas)
+reply.understood.question: Supratau tai kaip klausimą.
+reply.understood.objection: Supratau tai kaip prieštaravimą.
+reply.understood.comment: Supratau tai kaip komentarą.

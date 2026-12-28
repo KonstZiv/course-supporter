@@ -49,3 +49,6 @@ reply.work_only: Yalnız işin özünü — həll fayllarını qiymətləndiriri
 reply.hostile.fallback: Maraqlı addımdır! Yalnız işin özünü — həll fayllarını qiymətləndiririk, yanındakı qeydləri deyil. Nəticəni yaxşılaşdırmaq üçün bu rəydəki iradlar əsasında həlli təkmilləşdirin.
 reply.off_topic.wrap_up: 'Bu barədə çox danışmaq olar, lakin bizi iş gözləyir və vaxtı «{course}» kursuna sərf etmək daha yaxşıdır. Söhbətlər xərc tələb edir: mən sonsuza qədər ünsiyyət qurmağa hazıram, lakin adi çat-bot bunu daha ucuz edər, mənimlə isə «{course}» kursunu öyrənmək daha yaxşıdır.'
 reply.said.withheld: (bu replikanın mətni rəydə təqdim edilmir)
+reply.understood.question: Bunu sual kimi başa düşdüm.
+reply.understood.objection: Bunu etiraz kimi başa düşdüm.
+reply.understood.comment: Bunu şərh kimi başa düşdüm.

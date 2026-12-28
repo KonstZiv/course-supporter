@@ -111,7 +111,9 @@ class CommentRecord:
             for a comment that starts a thread.
         author: Who wrote it.
         kind: Question, objection or comment — a student's; answer — the
-            Mentor's.
+            Mentor's. A student's is what the request named, ``comment`` when
+            it named none, until the reply screen judges the reply; then what
+            the topic model took it for.
         body: The text, as it was stored.
         created_at: When it was written; a thread reads in this order.
         answered_in_submission_id: For a student's reply, the submission whose
@@ -166,12 +168,15 @@ class ScreenMark:
     """What the reply screen decided about one reply.
 
     ``hostile_category`` is a ``ViolationCategory`` value, set on a hostile
-    reply alone.
+    reply alone. ``kind`` is what the topic model took the reply for; ``None``
+    — it determined none (a hostile reply is never shown to it), and the
+    reply keeps the kind it has.
     """
 
     topic: CommentTopic
     topic_confidence: float | None
     hostile_category: str | None
+    kind: CommentKind | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -400,9 +405,19 @@ class SqlRemarkCommentRepository:
     ) -> None:
         """Record what the reply screen decided about one student's reply.
 
-        A Mentor's comment is never marked: K1's table refuses it a topic, and
-        the filter on the author keeps the update off it.
+        The reply's kind is written only when the mark determines one. A
+        Mentor's comment is never marked: K1's table refuses it a topic, and
+        the filter on the author keeps the update off it. The run that judges
+        a reply reads it again in the same session, so an object of the
+        session takes the new values too.
         """
+        judged: dict[str, Any] = {
+            "topic": mark.topic.value,
+            "topic_confidence": mark.topic_confidence,
+            "hostile_category": mark.hostile_category,
+        }
+        if mark.kind is not None:
+            judged["kind"] = mark.kind.value
         await self._session.execute(
             update(RemarkComment)
             .where(
@@ -410,12 +425,8 @@ class SqlRemarkCommentRepository:
                 RemarkComment.tenant_id == tenant_id,
                 RemarkComment.author == _STUDENT,
             )
-            .values(
-                topic=mark.topic.value,
-                topic_confidence=mark.topic_confidence,
-                hostile_category=mark.hostile_category,
-            )
-            .execution_options(synchronize_session=False)
+            .values(**judged)
+            .execution_options(synchronize_session="fetch")
         )
         await self._session.flush()
 

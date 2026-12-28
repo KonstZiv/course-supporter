@@ -350,6 +350,40 @@ class TestTask10Keys:
         assert f"'eng' is missing the phrase '{key}'" in str(exc_info.value)
 
 
+class TestTheSentenceOfHowAReplyWasUnderstood:
+    """An answer to a reply on the work opens with one of three (M-61)."""
+
+    KEYS = tuple(f"reply.understood.{k}" for k in ("question", "objection", "comment"))
+
+    def test_every_language_has_the_three_and_they_differ(self) -> None:
+        book = load_phrasebook(get_settings().phrasebook_dir)
+
+        wrong = []
+        for code, phrases in book.items():
+            texts = [phrases[key].text for key in self.KEYS]
+            # One plain sentence each, nothing to fill in; none opens another,
+            # so cutting one off an answer never takes a different one's words.
+            if (
+                len(set(texts)) != 3
+                or any(t != t.strip() or "{" in t or "\n" in t for t in texts)
+                or any(a != b and a.startswith(b) for a in texts for b in texts)
+            ):
+                wrong.append(code)
+        assert wrong == []
+        assert len(book) == len(get_language_registry().languages)
+
+    def test_no_translation_is_marked_reviewed(self) -> None:
+        book = load_phrasebook(get_settings().phrasebook_dir)
+
+        reviewed = [
+            (code, key)
+            for code, phrases in book.items()
+            for key in self.KEYS
+            if code != SOURCE_LANGUAGE and phrases[key].reviewed
+        ]
+        assert reviewed == []
+
+
 class TestTheWorkOnlySentence:
     """The fallback answer to a hostile reply carries ``reply.work_only``.
 

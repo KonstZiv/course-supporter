@@ -63,7 +63,11 @@ from course_supporter.homework.remark_comments import (
     current_task_version,
     pending_replies,
 )
-from course_supporter.homework.student_replies import ThreadEntry, hostile_way
+from course_supporter.homework.student_replies import (
+    STUDENT_REPLY_KINDS,
+    ThreadEntry,
+    hostile_way,
+)
 from course_supporter.homework.task_context import load_task_context
 from course_supporter.homework.verdict_explanation import ReplyPhrases
 from course_supporter.phrasebook import phrases_for
@@ -221,13 +225,18 @@ def reply_phrases(language: str, course: str) -> ReplyPhrases:
 
     ``reply.off_topic.wrap_up`` with ``{course}`` put in: the answer from the
     fourth round off the topic, and the copy's answer to a reply off the
-    topic.
+    topic. ``reply.understood.*`` — the sentence that opens the answer to a
+    reply on the work, by the reply's kind.
     """
     words = phrases_for(language)
     return ReplyPhrases(
         work_only=words["reply.work_only"],
         hostile_fallback=words["reply.hostile.fallback"],
         off_topic_canned=words["reply.off_topic.wrap_up"].replace("{course}", course),
+        understood={
+            kind: words[f"reply.understood.{kind.value}"]
+            for kind in STUDENT_REPLY_KINDS
+        },
     )
 
 

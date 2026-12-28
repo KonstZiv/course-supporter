@@ -2847,6 +2847,9 @@ class PortalCommentRequest(BaseModel):
     refused text answers with the reply's own codes (``comment_empty``,
     ``comment_too_long``, ``comment_rejected``), never with a validation
     error of the schema.
+
+    The student need not say what the reply is: the Mentor determines it on
+    the next check (M-61).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -2854,7 +2857,12 @@ class PortalCommentRequest(BaseModel):
     item_id: str = Field(
         description="The remark: c3 for a criterion, c3.p2 for a point of it.",
     )
-    kind: ReplyKind = Field(description="question, objection or comment.")
+    kind: ReplyKind = Field(
+        default="comment",
+        description="question, objection or comment. Optional: the Mentor "
+        "determines the kind on the next check; until then the reply has the "
+        "kind sent, or comment when none was.",
+    )
     body: str = Field(
         description="What the student writes: up to 2000 characters, line "
         "breaks counted once, edges trimmed.",
@@ -2899,7 +2907,8 @@ class RemarkComment(BaseModel):
     author: CommentAuthor
     kind: CommentKind = Field(
         description="question, objection or comment — a student's reply; "
-        "answer — the Mentor's.",
+        "answer — the Mentor's. A reply's kind is determined by the Mentor on "
+        "the next check; until then it is the one sent, or comment.",
     )
     body: str
     created_at: datetime

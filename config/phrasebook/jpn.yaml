@@ -49,3 +49,6 @@ reply.work_only: 評価の対象は課題そのもの（解答ファイル）の
 reply.hostile.fallback: 興味深いアプローチですが、評価の対象は課題そのもの（解答ファイル）のみであり、添えられた文章は含まれません。評価を改善するには、このレビューの指摘事項に沿って解答を修正してください。
 reply.off_topic.wrap_up: この件について長く話すこともできますが、課題に取り組み、時間をコース「{course}」に充てることをお勧めします。会話にはコストがかかります。いつまでも対話することは可能ですが、通常のチャットボットのほうが安価ですし、私とはコース「{course}」の学習を進めるのが賢明です。
 reply.said.withheld: （この返信のテキストはレビューに記載していません）
+reply.understood.question: これを質問と理解しました。
+reply.understood.objection: これを反論と理解しました。
+reply.understood.comment: これをコメントと理解しました。

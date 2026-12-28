@@ -136,3 +136,6 @@ reply.off_topic.wrap_up:
 reply.said.withheld:
   text: (the text of this reply is not quoted in the review)
   reviewed: true
+reply.understood.question: I understood this as a question.
+reply.understood.objection: I understood this as an objection.
+reply.understood.comment: I understood this as a comment.

@@ -18,7 +18,9 @@ Log:
     the address, its domain, the letter, or the server's own text (it may
     quote the address). A final failure that is not about the address — login,
     sender, a limit of the service, attempts used up — is an ERROR: then no
-    letter goes out. A bad address is a WARNING.
+    letter goes out. A bad address is a WARNING. ARQ's own line with the job's
+    arguments is off in the mail process only; the default worker, which still
+    runs letters of an older version, writes it.
 """
 
 from __future__ import annotations

@@ -123,8 +123,9 @@ class Settings(BaseSettings):
     # every day are under a third of the mail plan's month (50 000 letters).
     # Letters per mailbox (letters_email): the only limit that protects someone
     # else's mailbox from our confirm letters, whatever the course, the author
-    # or the sender's address; signup and resend share it. A person who enrolls
-    # in ten courses in a day stays well under it.
+    # or the sender's address; signup and resend share it. A signup counts
+    # before its form is checked, so one refused after that (a taken login)
+    # counts too. A person who enrolls in ten courses in a day stays well under.
     rate_limit_join_signup_ip: RateLimit = RateLimit(limit=100, window_s=3600)
     rate_limit_join_signup_key: RateLimit = RateLimit(limit=500, window_s=86400)
     rate_limit_join_letters_email: RateLimit = RateLimit(limit=20, window_s=86400)
@@ -457,7 +458,7 @@ class Settings(BaseSettings):
         SMTP_HOST / SMTP_FROM surfaces at boot, not as silently-dropped recovery
         mail. Credentials are intentionally NOT in the predicate: the channel is
         provider-agnostic (Q1) and some relays accept no AUTH — empty creds
-        against a real relay fail loudly at send time (log + ARQ retry), not at
+        against a real relay fail loudly at send time (an ERROR per letter), not at
         boot, so gating on them would false-positive on AUTH-less relays.
         """
         if self.environment == Environment.PRODUCTION and (

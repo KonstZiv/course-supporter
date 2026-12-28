@@ -16,7 +16,7 @@ from course_supporter.api.schemas import JoinEmail, RecoveryEmailRequest
 from course_supporter.email_address import single_email_address
 
 #: Not one plain address: a list, a display name, a line break, a quoted
-#: local part, an address literal, a second ``@``.
+#: local part, an address literal, a second ``@``, another spelling of a mailbox.
 BAD_ADDRESSES = [
     "a@b.com, c@d.com",
     "a@b.com;c@d.com",
@@ -34,6 +34,11 @@ BAD_ADDRESSES = [
     '"a b"@c.com',
     "a@[1.2.3.4]",
     "me@evil.com, victim@x.com, v2@y.com",
+    # Encoded words: a ``To:`` header decodes each of them to ``victim@x.com``.
+    "=?utf-8?q?victim?=@x.com",
+    "=?utf-8?q?=76ictim?=@x.com",
+    "=?utf-8?b?dmljdGlt?=@x.com",
+    "=?utf-8?q?vic?=tim@x.com",
 ]
 _JOIN = TypeAdapter(JoinEmail)
 

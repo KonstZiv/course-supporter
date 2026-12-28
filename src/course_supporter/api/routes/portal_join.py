@@ -193,7 +193,11 @@ async def _limit_letters(
     limiter: RedisRateLimiter, email: str, settings: Settings
 ) -> None:
     """Count one confirm letter to the mailbox: one counter for every course,
-    every author, signup and resend."""
+    every author, signup and resend.
+
+    Counted before the letter is made: a signup refused later (a taken login, the
+    course's own limit) has used one up without a letter.
+    """
     await limit(
         limiter,
         "join_letters_email",

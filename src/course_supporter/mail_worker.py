@@ -16,14 +16,13 @@ and no periodic tasks.
 
 from __future__ import annotations
 
-import logging
 from typing import Any, ClassVar, Final
 
 import structlog
 from arq.connections import RedisSettings
 
 from course_supporter.config import get_settings
-from course_supporter.logging_config import configure_logging
+from course_supporter.logging_config import configure_logging, silence_job_arguments
 from course_supporter.queue_names import MAIL_QUEUE
 from course_supporter.workers.email_send import MAX_TRIES, arq_send_email
 
@@ -41,9 +40,9 @@ async def startup(ctx: dict[str, Any]) -> None:
     """Configure logging; the process needs nothing else."""
     s = get_settings()
     configure_logging(environment=str(s.environment), log_level=s.log_level)
-    # ARQ writes a job's arguments at INFO — here the recipient and the link of
-    # the letter. The task logs its own outcome (``email_send.*``) without them.
-    logging.getLogger("arq.worker").setLevel(logging.WARNING)
+    # Here they are the recipient and the link of the letter. The task logs its
+    # own outcome (``email_send.*``) without them.
+    silence_job_arguments()
     structlog.get_logger().info("mail_worker_started", max_jobs=MAIL_MAX_JOBS)
 
 

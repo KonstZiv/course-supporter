@@ -49,3 +49,6 @@ reply.work_only: Ocjenjujemo samo sam rad — datoteke s rješenjem, a ne ono š
 reply.hostile.fallback: Zanimljiv potez! Ocjenjujemo samo sam rad — datoteke s rješenjem, a ne ono što je napisano pored. Da biste poboljšali rezultat, doradite rješenje prema primjedbama iz ove recenzije.
 reply.off_topic.wrap_up: 'O tome se može dugo razgovarati, ali čeka nas posao i vrijeme je bolje utrošiti na kurs „{course}”. Razgovori koštaju: spreman sam komunicirati unedogled, ali obični chatbot će to uraditi jeftinije, a sa mnom je bolje učiti „{course}”.'
 reply.said.withheld: (tekst ove replike ne navodimo u recenziji)
+reply.understood.question: Razumio sam ovo kao pitanje.
+reply.understood.objection: Razumio sam ovo kao prigovor.
+reply.understood.comment: Razumio sam ovo kao komentar.

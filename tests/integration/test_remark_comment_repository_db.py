@@ -429,6 +429,46 @@ class TestTheMarks:
             "prompt_injection",
         )
 
+    @pytest.mark.parametrize(
+        ("said", "kept"),
+        [(CommentKind.OBJECTION, "objection"), (None, "question")],
+        ids=["determined", "not-determined"],
+    )
+    async def test_a_mark_writes_the_kind_only_when_a_model_said_it(
+        self,
+        db_session: AsyncSession,
+        seed_tenant: Tenant,
+        seed_root_node: CourseNode,
+        said: CommentKind | None,
+        kept: str,
+    ) -> None:
+        """And nobody after it reads the old one, the session's object neither.
+
+        The reader of the replies loads ORM rows; a row the session holds from
+        before the mark must not give the student's kind back.
+        """
+        doc = await _task(db_session, seed_root_node)
+        student = await _student(db_session, seed_tenant)
+        attempt = await _attempt(db_session, student=student, doc=doc, minute=0)
+        held = await a_stored_comment(db_session, attempt, kind=CommentKind.QUESTION)
+        store = SqlRemarkCommentRepository(db_session)
+
+        await store.mark_screened(
+            tenant_id=seed_tenant.id,
+            comment_id=held.id,
+            mark=ScreenMark(CommentTopic.ON_TOPIC, 0.9, None, said),
+        )
+
+        assert held.kind == kept
+        stored = await db_session.scalar(
+            select(RemarkComment.kind).where(RemarkComment.id == held.id)
+        )
+        assert stored == kept
+        (read,) = await store.unanswered_student_replies(
+            tenant_id=seed_tenant.id, submission_ids=[attempt.id]
+        )
+        assert (read.kind.value, read.topic) == (kept, CommentTopic.ON_TOPIC)
+
     async def test_a_mark_never_lands_on_the_mentors_comment_or_another_tenant(
         self,
         db_session: AsyncSession,

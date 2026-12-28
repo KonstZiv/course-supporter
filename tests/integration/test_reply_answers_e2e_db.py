@@ -369,6 +369,10 @@ class TestTwoAttemptsWithReplies:
             r.parent_id: r for r in rows if r.author == CommentAuthor.MENTOR.value
         }
         assert set(answers) == {on_work, beside, hostile}
+        # The answer on the work alone opens with how the reply was understood.
+        sentence = phrases_for("ukr")["reply.understood.question"]
+        assert {key for key, a in answers.items() if sentence in a.body} == {on_work}
+        assert answers[on_work].body == f"{sentence} Відповідь Ментора на r2."
         assert {a.submission_id for a in answers.values()} == {second_id}
         assert {a.item_id for a in answers.values()} == {"c3", "c2"}
         replies = {r.id: r for r in rows if r.author == CommentAuthor.STUDENT.value}

@@ -49,3 +49,6 @@ reply.work_only: Hodnotíme pouze samotnou práci – soubory s řešením, niko
 reply.hostile.fallback: Zajímavý tah! Hodnotíme pouze samotnou práci – soubory s řešením, nikoli to, co je napsáno vedle. Chcete-li výsledek zlepšit, upravte řešení podle připomínek v této recenzi.
 reply.off_topic.wrap_up: 'O tom se dá mluvit dlouho, ale čeká nás práce a čas je lepší věnovat kurzu „{course}“. Povídání stojí peníze: jsem připraven si povídat věčně, ale běžný chatbot to zvládne levněji a se mnou je lepší se učit „{course}“.'
 reply.said.withheld: (text této repliky v recenzi neuvádíme)
+reply.understood.question: Pochopil jsem to jako otázku.
+reply.understood.objection: Pochopil jsem to jako námitku.
+reply.understood.comment: Pochopil jsem to jako komentář.

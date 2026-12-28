@@ -49,3 +49,6 @@ reply.work_only: Aðeins sjálft verkið er metið — lausnaskrárnar, en ekki 
 reply.hostile.fallback: Áhugaverður leikur! Aðeins sjálft verkið er metið — lausnaskrárnar, en ekki það sem skrifað er við hliðina. Til að bæta árangurinn skaltu lagfæra lausnina samkvæmt athugasemdum í þessari rýni.
 reply.off_topic.wrap_up: 'Það má ræða þetta lengi, en vinnan bíður og betra er að nýta tímann í námskeiðið „{course}“. Samræður kosta peninga: ég er tilbúinn að spjalla endalaust, en venjulegt spjallmenni gerir það ódýrara, og með mér er betra að læra „{course}“.'
 reply.said.withheld: (texti þessarar athugasemdar er ekki sýndur í rýninni)
+reply.understood.question: Ég skildi þetta sem spurningu.
+reply.understood.objection: Ég skildi þetta sem mótmæli.
+reply.understood.comment: Ég skildi þetta sem athugasemd.

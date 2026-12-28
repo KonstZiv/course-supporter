@@ -49,3 +49,6 @@ reply.work_only: 我哋只會評估作業本身——即係提交嘅解答檔案
 reply.hostile.fallback: 幾有趣嘅做法！我哋只會評估作業本身——即係提交嘅解答檔案，而唔係旁邊寫嘅嘢。想改善成績，請根據呢份評語修改你嘅解答。
 reply.off_topic.wrap_up: 呢個話題可以傾好耐，但係我哋仲有正事要做，時間最好放返喺「{course}」課程。傾偈係有成本嘅：我隨時可以同你傾落去，但普通聊天機器人會平啲，同我一齊最好都係專注學「{course}」。
 reply.said.withheld: （呢則回覆嘅內容唔會喺評語度顯示）
+reply.understood.question: 我將呢個理解為提問。
+reply.understood.objection: 我將呢個理解為反對意見。
+reply.understood.comment: 我將呢個理解為留言。

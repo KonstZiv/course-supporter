@@ -148,7 +148,10 @@ class RemarkCommentRepository(Protocol):
     async def mark_screened(
         self, *, tenant_id: uuid.UUID, comment_id: uuid.UUID, mark: ScreenMark
     ) -> None:
-        """Record what the reply screen decided about one student's reply."""
+        """Record what the reply screen decided about one student's reply.
+
+        The kind too, when the mark determines one; else it stays as it was.
+        """
         ...
 
     async def answer_replies(

@@ -49,3 +49,6 @@ reply.work_only: Nous évaluons uniquement le travail en lui-même — les fichi
 reply.hostile.fallback: Approche intéressante ! Nous évaluons uniquement le travail en lui-même — les fichiers contenant la solution, et non ce qui est écrit à côté. Pour améliorer votre résultat, retravaillez votre solution en tenant compte des remarques de cette évaluation.
 reply.off_topic.wrap_up: 'On pourrait en parler longtemps, mais le travail nous attend et il vaut mieux consacrer ce temps au cours « {course} ». Discuter coûte de l''argent : je suis prêt à échanger indéfiniment, mais un chatbot ordinaire le fera pour moins cher, alors qu''avec moi, il vaut mieux étudier « {course} ».'
 reply.said.withheld: (le texte de ce message n'est pas inclus dans l'évaluation)
+reply.understood.question: J'ai compris cela comme une question.
+reply.understood.objection: J'ai compris cela comme une objection.
+reply.understood.comment: J'ai compris cela comme un commentaire.

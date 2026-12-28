@@ -49,3 +49,6 @@ reply.work_only: Hanya tugasan itu sendiri yang dinilai — fail penyelesaian, b
 reply.hostile.fallback: Langkah yang menarik! Hanya tugasan itu sendiri yang dinilai — fail penyelesaian, bukan apa yang ditulis bersamanya. Untuk menambah baik keputusan anda, sila kemas kini penyelesaian mengikut ulasan ini.
 reply.off_topic.wrap_up: 'Banyak yang boleh dibincangkan tentang ini, tetapi tugasan sedang menunggu dan lebih baik masa digunakan untuk kursus «{course}». Berbual memerlukan kos: saya boleh bersembang tanpa henti, tetapi bot sembang biasa lebih murah untuk tujuan itu, manakala bersama saya lebih baik belajar «{course}».'
 reply.said.withheld: (teks balasan ini tidak disertakan dalam ulasan)
+reply.understood.question: Saya memahami ini sebagai soalan.
+reply.understood.objection: Saya memahami ini sebagai bantahan.
+reply.understood.comment: Saya memahami ini sebagai komen.

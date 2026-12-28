@@ -49,3 +49,6 @@ reply.work_only: Hindame ainult tööd ennast – lahendusfaile, mitte selle kõ
 reply.hostile.fallback: Huvitav käik! Hindame ainult tööd ennast – lahendusfaile, mitte selle kõrvale kirjutatut. Tulemuse parandamiseks viimistlege lahendust vastavalt selle retsensiooni märkustele.
 reply.off_topic.wrap_up: 'Sellest võiks rääkida pikalt, kuid töö ootab ning aega on parem kulutada kursusele „{course}”. Vestlused maksavad raha: olen valmis suhtlema lõputult, kuid tavaline vestlusrobot teeb seda odavamalt, minuga tasub aga pigem õppida kursust „{course}”.'
 reply.said.withheld: (selle repliigi teksti retsensioonis ei esitata)
+reply.understood.question: Mõistsin seda küsimusena.
+reply.understood.objection: Mõistsin seda vastuväitena.
+reply.understood.comment: Mõistsin seda kommentaarina.

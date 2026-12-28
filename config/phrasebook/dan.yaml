@@ -49,3 +49,6 @@ reply.work_only: Vi bedømmer kun selve arbejdet – løsningsfilerne, ikke hvad
 reply.hostile.fallback: Interessant træk! Vi bedømmer kun selve arbejdet – løsningsfilerne, ikke hvad der er skrevet ved siden af. For at forbedre Deres resultat bedes De omarbejde løsningen ud fra bemærkningerne i denne bedømmelse.
 reply.off_topic.wrap_up: 'Det kunne vi tale længe om, men arbejdet venter, og tiden bruges bedre på kurset »{course}«. Samtaler koster penge: Jeg er klar til at tale i det uendelige, men en almindelig chatbot gør det billigere, og med mig er det bedre at lære »{course}«.'
 reply.said.withheld: (teksten i denne replik gengives ikke i bedømmelsen)
+reply.understood.question: Jeg har forstået dette som et spørgsmål.
+reply.understood.objection: Jeg har forstået dette som en indvending.
+reply.understood.comment: Jeg har forstået dette som en kommentar.

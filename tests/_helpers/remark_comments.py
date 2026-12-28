@@ -129,6 +129,7 @@ class FakeRemarkComments:
                 topic=mark.topic,
                 topic_confidence=mark.topic_confidence,
                 hostile_category=mark.hostile_category,
+                kind=mark.kind or c.kind,
             )
             if c.id == comment_id
             else c

@@ -3360,6 +3360,10 @@ class RemarkComment(Base):
         String(16),
         comment="Who wrote it (CommentAuthor): 'student' or 'mentor'.",
     )
+    # A student's kind is the topic model's word once the reply is judged
+    # (``topic`` is set), and until then the one the request named, or
+    # ``comment`` (M-61). A row judged before that keeps the student's choice.
+    # Said here and not in the column's comment: that one is a migration's.
     kind: Mapped[str] = mapped_column(
         String(16),
         comment="What it is (CommentKind): 'question', 'objection' or "

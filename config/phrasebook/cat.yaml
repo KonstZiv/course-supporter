@@ -49,3 +49,6 @@ reply.work_only: 'Només avaluem la feina en si: els fitxers amb la solució, no
 reply.hostile.fallback: 'Una jugada interessant! Només avaluem la feina en si: els fitxers amb la solució, no el que s''hagi escrit al costat. Per millorar el resultat, revisi la solució seguint les observacions d''aquesta revisió.'
 reply.off_topic.wrap_up: 'En podríem parlar durant hores, però la feina ens espera i val més aprofitar el temps per al curs «{course}». La conversa costa diners: estic disposat a parlar eternament, però un xatbot convencional ho farà més barat, i amb mi és millor estudiar «{course}».'
 reply.said.withheld: (no incloem el text d'aquesta rèplica a la revisió)
+reply.understood.question: Ho he entès com una pregunta.
+reply.understood.objection: Ho he entès com una objecció.
+reply.understood.comment: Ho he entès com un comentari.

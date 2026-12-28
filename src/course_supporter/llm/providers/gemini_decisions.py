@@ -27,7 +27,7 @@ How it fits the router:
     There is no chat here, so the connector reads ``request.prompt`` as the
     request body WITHOUT ``model``: a JSON object with ``input`` and
     ``questions``. The stage's prompt file renders exactly that
-    (``prompts/reply_topic/v1.md``, one ``## User`` section), which keeps the
+    (``prompts/reply_topic/v2.md``, one ``## User`` section), which keeps the
     questions inside the prompt's hash — the version the register stores — and
     needs no change to the router. The connector adds ``model`` from the rung.
     What it cannot carry is refused before the call

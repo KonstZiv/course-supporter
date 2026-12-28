@@ -49,3 +49,6 @@ reply.work_only: 'Solo evaluamos el trabajo en sí: los archivos con la solució
 reply.hostile.fallback: '¡Interesante intento! Solo evaluamos el trabajo en sí: los archivos con la solución, no lo que esté escrito junto a ellos. Para mejorar su resultado, ajuste la solución según las observaciones de esta revisión.'
 reply.off_topic.wrap_up: 'Podríamos hablar de esto largo y tendido, pero tenemos trabajo pendiente y es mejor dedicar el tiempo al curso «{course}». Conversar cuesta dinero: estoy dispuesto a charlar eternamente, pero un chatbot común lo hará más barato, y conmigo es mejor aprender «{course}».'
 reply.said.withheld: (no se incluye el texto de este mensaje en la revisión)
+reply.understood.question: He entendido esto como una pregunta.
+reply.understood.objection: He entendido esto como una objeción.
+reply.understood.comment: He entendido esto como un comentario.

@@ -32,7 +32,7 @@ import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING
 
 from sqlalchemy import select
 
@@ -47,9 +47,6 @@ from course_supporter.storage.orm import (
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
-
-TEST_NEED: Final = 1
-"""The units a held test needs: a test is free while the balance is above 0."""
 
 
 async def payer_of_held(
@@ -82,12 +79,12 @@ async def price_of_held(
     P the run was refused with — its estimate row (``action_cost_estimates``,
     key: the submission); without a row, the threshold of a review priced at
     its ceiling (:func:`.quotes.ceiling_threshold`, whoever pays): the task's
-    typical price, else ``available > 0``. A test: :data:`TEST_NEED`.
+    typical price, else ``available > 0``. A test: 0, it needs no units.
     """
     from course_supporter.billing.quotes import ceiling_threshold
 
     if task.task_type == AssignmentType.TEST.value:
-        return TEST_NEED
+        return 0
     p_units = await charging.shown_price_units(
         session, ActionKind.REVIEW, str(submission.id)
     )

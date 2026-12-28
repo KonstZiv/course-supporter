@@ -19,8 +19,9 @@ The order, and why each step is where it is (pre-flight 7.4):
     4. The structure (:class:`ReviewStructureV1` with a test section).
     5. Its markdown, by the assembler.
     After delivery, :meth:`TestResultBuilder.after_delivery` asks for the
-    explanations in the student's language, for the same version, unless the
-    author explained every question of that version.
+    explanations in the review's language, for the same version — only in the
+    version's own language or one of :data:`EXPLANATION_LANGUAGES`, and not for
+    a version whose every question the author explained.
 
 How the review survives another job of the task (task 07, decision 9):
     The database keeps one job in flight per task, and asking for explanations
@@ -33,7 +34,7 @@ How the review survives another job of the task (task 07, decision 9):
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import structlog
 
@@ -155,6 +156,16 @@ def build_test_review(
     return structure, sheet.score
 
 
+EXPLANATION_LANGUAGES: Final = frozenset({"ukr", "eng"})
+"""The languages a submission may order explanations in, beside the version's own.
+
+These are the languages of the portal's pages (operator 2026-12-28): the model
+writes explanations at the author's expense and a test needs no units, so a
+student must not be able to order every language of ``config/languages.yaml``.
+A new portal language is added here; all languages are debt DD-BIL-TEST-LANGS.
+"""
+
+
 class TestResultBuilder:
     """The result of a test: scored by code, explained from the reference."""
 
@@ -204,11 +215,14 @@ class TestResultBuilder:
         )
 
     async def after_delivery(self, context: BuildContext) -> None:
-        """Ask for the explanations in the student's language, in a session of its own.
+        """Ask for the explanations in the review's language, in a session of its own.
 
         For the version the submission was taken for, through the object's
         service (task 07b, decision 14), once per version and language (not
-        for a version whose every question the author explained). Another
+        for a version whose every question the author explained). A language
+        that is neither the version's own nor in :data:`EXPLANATION_LANGUAGES`
+        is not asked for; what is already written in it is still read by
+        :meth:`build`. Another
         job of the task in flight is an ordinary state, not a failure: the
         session is rolled back — no version is left without its job — and the
         next submission asks again. Anything else propagates to the body, which
@@ -229,6 +243,18 @@ class TestResultBuilder:
             review_language = context.review_language or (
                 published.language if published is not None else FALLBACK_LANGUAGE
             )
+            if (
+                published is not None
+                and review_language != published.language
+                and review_language not in EXPLANATION_LANGUAGES
+            ):
+                logger.info(
+                    "test_explanations_not_requested",
+                    submission_id=str(submission.id),
+                    reason="language_not_offered",
+                    language=review_language,
+                )
+                return
             queue = ArqExplanationQueue(
                 redis=context.redis,
                 session=session,

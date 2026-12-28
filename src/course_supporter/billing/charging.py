@@ -47,9 +47,8 @@ The rules (operator 2026-10-30, 2026-11-04, 2026-11-11, 2026-11-15):
       (:func:`fail`).
 
     A test (a task of kind ``test``: checked against the key, no model) is
-    free while its payer's balance, reserved units included, is above 0
-    (:func:`test_allowed`) — an author with credit is never stopped; it
-    reserves and charges nothing.
+    free for every course and needs no units (operator 2026-12-27): no
+    threshold, no reserve, no charge, whoever would pay.
 
 The switches:
     ``BILLING_CHARGING_ENABLED`` charges every payer; while it is off,
@@ -454,20 +453,6 @@ async def quote(
         threshold=threshold,
         payer=payer,
     )
-
-
-async def test_allowed(session: AsyncSession, payer: Payer | PayerView) -> bool:
-    """A test is free while its payer's balance (reserved included) is above 0.
-
-    The same for an author paying under a rule (operator 2026-11-15, 5a, item 2);
-    an author with credit is never stopped. A payer without an account yet has
-    a balance of 0.
-    """
-    if payer.credit_allowed:
-        return True
-    if payer.account_id is None:
-        return False
-    return (await ledger.balance(session, payer.account_id)).balance > 0
 
 
 # ── Start, end, failure ────────────────────────────────────────────────

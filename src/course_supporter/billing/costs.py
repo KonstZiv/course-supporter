@@ -965,15 +965,27 @@ async def course_titles(
 async def task_titles(
     session: AsyncSession, ids: set[uuid.UUID]
 ) -> dict[uuid.UUID, str | None]:
-    """Each document's title; one without a title — its file name."""
+    """Each document's title; one without a title — its file name.
+
+    A deleted document is named by the day of its deletion (UTC, as the
+    reports' periods), not by the marker the deletion left in those columns.
+    """
     if not ids:
         return {}
     rows = await session.execute(
         select(
-            AuthoredDocument.id, AuthoredDocument.title, AuthoredDocument.filename
+            AuthoredDocument.id,
+            AuthoredDocument.title,
+            AuthoredDocument.filename,
+            AuthoredDocument.deleted_at,
         ).where(AuthoredDocument.id.in_(ids))
     )
-    return {doc_id: title or filename for doc_id, title, filename in rows.tuples()}
+    return {
+        doc_id: f"видалене завдання ({deleted_at.astimezone(UTC):%d.%m.%Y})"
+        if deleted_at
+        else title or filename
+        for doc_id, title, filename, deleted_at in rows.tuples()
+    }
 
 
 async def build_cost_report(

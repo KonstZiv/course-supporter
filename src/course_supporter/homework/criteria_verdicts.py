@@ -266,7 +266,11 @@ quote that is a whole line of the work is found (:meth:`SubmittedWork.find`).
 # позначку автора запобіжник читає як поставлено, без сітки
 # (рішення оператора 2026-12-09, задача 13б, крок 3)  # noqa: RUF003
 # вид репліки студента визначає модель, відповідь на репліку про роботу
-# починається з речення розмовника (рішення власника 2026-12-27)
+# починається з речення розмовника (рішення власника 2026-12-27,
+# задача М-61 2026-12-28); місця одного матеріалу в «Де почитати» стоять  # noqa: RUF003
+# під однією назвою, «Виправлено» бере слова спроби, де зауваження  # noqa: RUF003
+# з'явилося, речення розмовника у відповіді одне  # noqa: RUF003
+# (задача М-64, 2026-12-28)  # noqa: RUF003
 VERDICT_RULES_VERSION: Final[int] = 16
 """The version of the code that shapes a review's content (task 13).
 
@@ -343,11 +347,17 @@ longer reads «відповідає на питання» — an answer that is 
 (DD-SP-DY); a ``place`` the author leaves on a text with a sign is stored as
 theirs and read as set (``criteria_edit_service.apply_edit``); 16 — what a
 student's reply is, the model says (the product owner's decision of
-2026-12-27, M-61): the kind — a question, an objection, a comment — that the
+2026-12-27; M-61, 2026-12-28): the kind — a question, an objection, a comment — that the
 evaluation, the explanation and the review's section "replies" read is the
 topic model's (``reply_topic``), not the student's choice, and the answer to a
 reply on the work opens with the phrasebook's sentence on how it was understood
 (``verdict_explanation.settle_reply_answers``). No verdict and no score moves.
+Inside 16 too, never released before it (M-64, 2026-12-28): the course places
+of one material that a remark gives to read are printed under one title
+(``review_assembler``); a criterion "fixed" that was "open" on the earlier
+attempt is worded by the attempt where its remark was first raised
+(``earlier_review.read_run_start_remarks``); and that sentence stands once, the
+reply's own, however the model opened its answer, with no space after ``。``.
 
 Not raised by Z-5 (the decision of 2026-12-19), on purpose: the remarks'
 states are compared on the same list only, an optional item gets no state, the

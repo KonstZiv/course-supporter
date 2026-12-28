@@ -457,10 +457,32 @@ def _as_the_model_wrote(entry: ThreadEntry, understood: Collection[str]) -> Thre
     """The Mentor's answer without the sentence the code opened it with."""
     if entry.author is not CommentAuthor.MENTOR:
         return entry
-    for sentence in understood:
-        if entry.text.startswith(sentence):
-            return replace(entry, text=entry.text.removeprefix(sentence).lstrip())
-    return entry
+    return replace(entry, text=without_understanding(entry.text, understood))
+
+
+def without_understanding(answer: str, understood: Collection[str]) -> str:
+    """``answer`` without the sentences of ``understood`` it opens with, if any.
+
+    Every one of them, with or without a space after it: a language whose
+    sentences end in ``。`` puts none. A blank sentence — a translation left
+    empty, which nothing refuses at startup — is passed over: every answer
+    starts with an empty string, and cutting it would never end.
+
+    >>> without_understanding("I took it as a question. Line 3.",
+    ...                       ["I took it as a question."])
+    'Line 3.'
+    >>> without_understanding("これを質問と理解しました。3行目。",
+    ...                       ["これを質問と理解しました。"])
+    '3行目。'
+    """
+    sentences = [sentence for sentence in understood if sentence.strip()]
+    while True:
+        for sentence in sentences:
+            if answer.startswith(sentence):
+                answer = answer.removeprefix(sentence).lstrip()
+                break
+        else:
+            return answer
 
 
 def shown_text(text: str, max_chars: int = MAX_SHOWN_TEXT_CHARS) -> str:

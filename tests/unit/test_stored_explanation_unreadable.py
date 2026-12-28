@@ -180,6 +180,7 @@ class TestTheBoundaryOfTheBuilder:
                 submission,  # type: ignore[arg-type]
                 [],
                 states={"c1": RemarkState.FIXED},
+                language="eng",
             )
 
         assert words is not None

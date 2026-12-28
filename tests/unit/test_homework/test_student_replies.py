@@ -428,6 +428,23 @@ class TestTheSentenceBeforeAnAnswer:
         # Off the start alone: the words inside the answer are the model's.
         assert shown == ["text of s1", f"See line 3. {sentence}", "And now?"]
 
+    @pytest.mark.parametrize("gap", ["", " "], ids=["no-space", "a-stored-space"])
+    def test_it_is_cut_with_or_without_a_space_after_it(self, gap: str) -> None:
+        sentence = "これを質問と理解しました。"
+        first = _reply("s1", 0, answered=True)
+        said = replace(_answer("m1", 1, "s1"), text=f"{sentence}{gap}3行目。")
+
+        plan = plan_replies(
+            [first, said, _reply("s2", 2, parent="s1")],
+            styles=_STYLES,
+            course=_COURSE,
+            work_only=_WORK_ONLY,
+            understood=[sentence],
+        )
+
+        (thread,) = plan.view.threads
+        assert [str(entry.text) for entry in thread.entries][1] == "3行目。"
+
     def test_an_answer_without_it_is_shown_as_it_is(self) -> None:
         assert self._shown("See line 3.")[1] == "See line 3."
 

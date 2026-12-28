@@ -10,29 +10,37 @@ the connection each call — no pooled client).
 Delivery is log-only: no ``ExternalServiceCall`` row is written. The send task
 creates no ``Job`` row, so there is no ``job_id`` anchor to attribute a call to,
 and the recipient address is deliberately kept out of the DB trail (PII-lean).
-The transient-vs-permanent retry policy lives in the ARQ task that calls this
-(``workers/email_send.py``); this function is pure transport and lets SMTP
-failures propagate.
+Which failure is tried again and what is logged is decided by the ARQ task that
+calls this (``workers/email_send.py``); this function is pure transport: it lets
+every failure propagate and writes no log line of its own.
 """
 
 from __future__ import annotations
 
+import asyncio
 from email.message import EmailMessage
+from typing import Final
 
 import aiosmtplib
-import structlog
 
 from course_supporter.config import get_settings
 
-logger = structlog.get_logger(__name__)
+SMTP_TIMEOUT_S: Final = 20
+"""How long one step of the exchange (connect, login, ...) may take; the
+library's own default is 60."""
+
+SEND_BUDGET_S: Final = 35
+"""How long the whole exchange may take: a server slow at every step would
+otherwise outlive the job's own timeout (``mail_worker.MAIL_JOB_TIMEOUT_S``),
+which ARQ does not retry. Closing the connection may add one more step."""
 
 
 async def send_email(*, to: str, subject: str, body: str) -> None:
     """Send a plain-text email through the configured SMTP endpoint.
 
     Opens a fresh connection per send (mirrors the webhook per-call client).
-    Any SMTP failure propagates unchanged — the caller classifies it as
-    transient (retry) or permanent (swallow).
+    Any failure propagates unchanged — the caller decides whether to try again;
+    an exchange over :data:`SEND_BUDGET_S` is a ``TimeoutError``.
 
     Args:
         to: Recipient address.
@@ -47,20 +55,15 @@ async def send_email(*, to: str, subject: str, body: str) -> None:
     message["Subject"] = subject
     message.set_content(body)
 
-    await aiosmtplib.send(
-        message,
-        hostname=settings.smtp_host,
-        port=settings.smtp_port,
-        # Empty dev defaults mean "no auth": pass None so aiosmtplib skips the
-        # AUTH exchange entirely against a local capture server.
-        username=settings.smtp_user or None,
-        password=settings.smtp_password.get_secret_value() or None,
-        start_tls=settings.smtp_start_tls,
-    )
-
-    # PII-lean: log the recipient domain only — never the full mailbox and
-    # never the rendered subject/body. Enough for delivery audit without
-    # writing recipient or message content into the app-log trail; the "which
-    # email" signal lives in the worker's ``message_id`` binding.
-    _, _, domain = to.rpartition("@")
-    logger.info("email_sent", recipient_domain=domain or "?")
+    async with asyncio.timeout(SEND_BUDGET_S):
+        await aiosmtplib.send(
+            message,
+            hostname=settings.smtp_host,
+            port=settings.smtp_port,
+            # Empty dev defaults mean "no auth": pass None so aiosmtplib skips the
+            # AUTH exchange entirely against a local capture server.
+            username=settings.smtp_user or None,
+            password=settings.smtp_password.get_secret_value() or None,
+            start_tls=settings.smtp_start_tls,
+            timeout=SMTP_TIMEOUT_S,
+        )

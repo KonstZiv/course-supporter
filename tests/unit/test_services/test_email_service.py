@@ -6,6 +6,7 @@ deterministic and never touch the network or ambient ``.env``.
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -13,6 +14,8 @@ import aiosmtplib
 import pytest
 from pydantic import SecretStr
 
+from course_supporter.mail_worker import MailWorkerSettings
+from course_supporter.services import email_service
 from course_supporter.services.email_service import send_email
 
 _SEND = "course_supporter.services.email_service.aiosmtplib.send"
@@ -63,6 +66,30 @@ class TestSendEmail:
         assert kwargs["username"] == "sender"
         assert kwargs["password"] == "pw"
         assert kwargs["start_tls"] is True
+        assert kwargs["timeout"] == 20
+
+    @patch(_SEND, new_callable=AsyncMock)
+    @patch(_SETTINGS)
+    async def test_an_exchange_slow_at_every_step_times_out(
+        self,
+        mock_settings: AsyncMock,
+        mock_send: AsyncMock,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Before the job's own timeout does: ARQ would not retry that one."""
+        mock_settings.return_value = _fake_settings()
+        monkeypatch.setattr(email_service, "SEND_BUDGET_S", 0)
+
+        async def never(*_: object, **__: object) -> None:
+            await asyncio.Event().wait()
+
+        mock_send.side_effect = never
+        with pytest.raises(TimeoutError):
+            await send_email(to="s@example.com", subject="S", body="B")
+
+    def test_one_send_fits_into_the_job(self) -> None:
+        whole = email_service.SEND_BUDGET_S + email_service.SMTP_TIMEOUT_S
+        assert whole < MailWorkerSettings.job_timeout
 
     @patch(_SEND, new_callable=AsyncMock)
     @patch(_SETTINGS)

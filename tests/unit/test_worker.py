@@ -23,6 +23,7 @@ from course_supporter.worker import (
     shutdown,
     startup,
 )
+from course_supporter.workers.email_send import arq_send_email
 
 # An in-flight age comfortably past the reconcile grace window (default seed);
 # individual tests override with a fresh queued_at to exercise the grace.
@@ -101,6 +102,10 @@ class TestWorkerSettings:
 
     def test_functions_list_contains_arq_ingest(self) -> None:
         assert arq_ingest_material in WorkerSettings.functions
+
+    def test_letters_of_an_older_version_are_still_run(self) -> None:
+        """Those on the default queue when the mail worker is first deployed."""
+        assert arq_send_email in WorkerSettings.functions
 
     def test_functions_list_not_empty(self) -> None:
         assert len(WorkerSettings.functions) >= 1

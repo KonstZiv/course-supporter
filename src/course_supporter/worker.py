@@ -266,6 +266,11 @@ class WorkerSettings:
         arq_prepare_document,
         arq_regenerate_node_summary,
         s3_cleanup_task,
+        # Letters go to the ``mail`` queue (``mail_worker``). Still served here
+        # for those an older version put on this queue: the ones waiting when
+        # this version is deployed, and any put there around a rollback. This
+        # worker's own ``max_tries`` limits their attempts. Remove, with the
+        # import, in the next deploy.
         arq_send_email,
         base_normalize_task,
         arq_explain_key,

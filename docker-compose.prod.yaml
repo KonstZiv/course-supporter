@@ -82,6 +82,34 @@ services:
       - default
     # No ports — worker processes jobs from Redis queue
 
+  # Letters only (course_supporter/mail_worker.py): a process of its own, so a
+  # confirm or reset letter does not wait for an hour of video. Needs Redis and
+  # the mail service, not the database.
+  mail-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+      args:
+        GIT_SHA: ${GIT_SHA:-unknown}
+    container_name: course-supporter-mail-worker
+    restart: unless-stopped
+    env_file: .env.prod
+    command: ["python", "-m", "arq", "course_supporter.mail_worker.MailWorkerSettings"]
+    expose: []
+    logging: *logging-app
+    healthcheck:
+      disable: true
+    depends_on:
+      redis:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+    networks:
+      - default
+    # No ports — worker sends letters from Redis queue
+
   postgres-cs:
     # Pinned by digest: the pg17 tag moves on its own, so the repo, not the pull date,
     # decides the DB version. This digest is PostgreSQL 17.12 (pgvector 0.8.7), the

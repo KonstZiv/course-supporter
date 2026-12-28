@@ -158,9 +158,10 @@ echo "# 2. check it: the table count (or key row counts) must match the live dat
 echo '#   docker compose --env-file .env.prod -f docker-compose.prod.yaml exec -T postgres-cs sh -c '\''for db in "$POSTGRES_DB" "${POSTGRES_DB}_restore"; do psql -U "$POSTGRES_USER" -d "$db" -Atc "SELECT count(*) FROM pg_tables WHERE schemaname = current_schema()"; done'\'
 echo "# 3. only then stop the writers and swap the databases (rename, or point the app's"
 echo "#    database setting at the restored one), and put the previous images back:"
-echo "#   docker compose --env-file .env.prod -f docker-compose.prod.yaml stop app worker homework-worker"
+echo "#   docker compose --env-file .env.prod -f docker-compose.prod.yaml stop app worker homework-worker mail-worker"
 # shellcheck disable=SC2016
 echo '#   docker compose --env-file .env.prod -f docker-compose.prod.yaml exec -T postgres-cs sh -c '\''psql -U "$POSTGRES_USER" -d postgres -c "ALTER DATABASE \"$POSTGRES_DB\" RENAME TO \"${POSTGRES_DB}_old\"" -c "ALTER DATABASE \"${POSTGRES_DB}_restore\" RENAME TO \"$POSTGRES_DB\""'\'
-echo "#   for svc in app worker homework-worker; do docker tag course-supporter-\$svc:previous course-supporter-\$svc:latest; done"
+# shellcheck disable=SC2016
+echo '#   for svc in app worker homework-worker mail-worker; do if docker image inspect course-supporter-$svc:previous >/dev/null 2>&1; then docker tag course-supporter-$svc:previous course-supporter-$svc:latest; else echo "$svc: no :previous image, left as is"; fi; done'
 echo "#   docker compose --env-file .env.prod -f docker-compose.prod.yaml up -d"
 echo "# Writes made between this dump and the restore are lost when restoring from it."

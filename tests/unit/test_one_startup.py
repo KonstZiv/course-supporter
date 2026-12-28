@@ -1,7 +1,7 @@
-"""One startup for every process (Б1).
+"""One startup for every process that calls models (Б1).
 
 The API (``api/app.py::lifespan``) and both ARQ workers (``WorkerSettings``,
-``HomeworkWorkerSettings`` -- the three processes of prod) load the model
+``HomeworkWorkerSettings`` -- three of the four processes of prod) load the model
 registry and the stage ladders, run the seven boot checks and build the
 StageRouter through one function,
 :func:`course_supporter.boot.build_checked_stage_router`.
@@ -12,6 +12,11 @@ These locks hold that from three sides:
 * every one of the seven checks, failing, stops every process;
 * the startup log events keep their names and their order -- the post-deploy
   measurement reads them as "every check passed".
+
+The fourth process, the mail worker (``mail_worker``), is outside on purpose: it
+renders a letter and sends it, reads no ladder and no database, and must keep
+sending when a mistake in the ladders stops the other three. Its own start and
+its light imports are held by ``test_mail_worker.py``.
 """
 
 from __future__ import annotations

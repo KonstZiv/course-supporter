@@ -3,7 +3,8 @@
 Modules in this package define ``async def arq_*`` /
 ``*_task`` functions that ARQ invokes from queue messages. Each
 function is registered in ``course_supporter.worker.WorkerSettings``
-(or ``HomeworkWorkerSettings``) ``functions`` list.
+(or ``HomeworkWorkerSettings``) ``functions`` list; letters — in
+``course_supporter.mail_worker.MailWorkerSettings``.
 
 Per project convention, ARQ tasks live here for vision-aligned
 concerns (KD13 cancel/cleanup) — but pre-Phase-2.x pipeline

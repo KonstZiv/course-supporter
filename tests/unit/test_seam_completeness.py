@@ -1,8 +1,9 @@
 """Completeness lock: every Job-bearing ARQ task goes through the L2 seam.
 
 job-lifecycle-contract §L2 (Рат.4) + impl-rules#13 (full list, not a subset). The
-registry is the UNION of both worker classes — ``WorkerSettings.functions`` and
-``HomeworkWorkerSettings.functions`` (homework runs on its own queue). Every
+registry is the UNION of the worker classes — ``WorkerSettings.functions``,
+``HomeworkWorkerSettings.functions`` (homework runs on its own queue) and
+``MailWorkerSettings.functions`` (letters run on theirs). Every
 registered function whose enqueue creates a ``Job`` row MUST be wrapped by
 ``through_seam`` (carries ``__seam_wrapped__``); the sole fire-and-forget 4th form
 (``arq_send_email`` — no Job row) is excluded EXPLICITLY, not by a handwritten
@@ -15,6 +16,7 @@ the count the same way: by name.
 from __future__ import annotations
 
 from course_supporter.jobs.job_type import JobType
+from course_supporter.mail_worker import MailWorkerSettings
 from course_supporter.worker import (
     HomeworkWorkerSettings,
     WorkerSettings,
@@ -33,8 +35,10 @@ _FIRE_AND_FORGET = frozenset({arq_send_email})
 # above: a new JobType with no registered task is red unless it is on this list.
 _RUN_BY_A_COMMAND = frozenset({JobType.CRITERIA_SCOPE_MARKING})
 
-_REGISTERED = frozenset(WorkerSettings.functions) | frozenset(
-    HomeworkWorkerSettings.functions
+_REGISTERED = (
+    frozenset(WorkerSettings.functions)
+    | frozenset(HomeworkWorkerSettings.functions)
+    | frozenset(MailWorkerSettings.functions)
 )
 
 
@@ -48,6 +52,11 @@ def test_fire_and_forget_set_is_registered_and_unwrapped() -> None:
     assert _FIRE_AND_FORGET <= _REGISTERED
     for fn in _FIRE_AND_FORGET:
         assert not _is_seam_wrapped(fn)
+
+
+def test_the_mail_process_runs_nothing_job_bearing() -> None:
+    """It has no database: a task with a ``Job`` row could not run there."""
+    assert frozenset(MailWorkerSettings.functions) == _FIRE_AND_FORGET
 
 
 def test_every_job_bearing_registered_task_is_seam_wrapped() -> None:

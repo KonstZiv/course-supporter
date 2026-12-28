@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from course_supporter.config import get_settings
 from course_supporter.job_priority import JobPriority, get_work_window
 from course_supporter.jobs import JOB_SUBJECT_TYPE, JobType
+from course_supporter.queue_names import MAIL_QUEUE
 from course_supporter.storage.authored_document_repository import (
     AuthoredDocumentRepository,
 )
@@ -676,12 +677,16 @@ async def enqueue_email(
     language: str | None = None,
     recipient_masked: str | None = None,
 ) -> None:
-    """Enqueue a transactional email on the default queue (Phase 6 R1/R2).
+    """Enqueue a transactional email on the ``mail`` queue (Phase 6 R1/R2).
+
+    A process of its own serves that queue (``mail_worker``), so a letter does
+    not wait for the default worker's current job.
 
     The fire-and-forget 4th enqueue form: unlike the Job-backed helpers above,
     email creates NO ``Job`` row and stages no DB work — a direct
-    ``arq.enqueue_job`` with ARQ's built-in retry (``max_tries``). Routes call
-    this typed helper rather than ``arq.enqueue_job`` directly; ``message_id``
+    ``arq.enqueue_job``; the task itself asks ARQ for another attempt after a
+    temporary failure (``workers.email_send``). Routes call this typed helper
+    rather than ``arq.enqueue_job`` directly; ``message_id``
     and ``context`` are the ``email_text`` template id + its ``{placeholder}``
     values (e.g. ``password_reset`` + ``{reset_url, ttl}``). Log-only and
     PII-lean — the recipient domain, never the mailbox; a caller that logs
@@ -704,6 +709,6 @@ async def enqueue_email(
         to=to,
         context=context,
         language=language,
-        _queue_name=default_queue_name,
+        _queue_name=MAIL_QUEUE,
     )
     log.info("email_enqueued")

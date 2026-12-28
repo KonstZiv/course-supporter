@@ -44,6 +44,7 @@ make migrate msg="description"      # empty revision template, written by hand
 # Run
 uv run uvicorn course_supporter.api:app --reload
 arq course_supporter.worker.WorkerSettings
+arq course_supporter.mail_worker.MailWorkerSettings   # letters (queue `mail`)
 ```
 
 ## Rules specific to backend

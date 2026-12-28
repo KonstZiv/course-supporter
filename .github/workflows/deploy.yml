@@ -23,7 +23,7 @@ jobs:
             # below and the build step cannot drift apart. A service present in
             # compose but missing here is how homework-worker ran a stale image
             # for three months (DD-SP-B); the check turns that class red.
-            BUILD_SERVICES="app worker homework-worker"
+            BUILD_SERVICES="app worker homework-worker mail-worker"
 
             echo "=== Pull latest ==="
             git pull origin main
@@ -72,7 +72,12 @@ jobs:
             echo "=== Tag current images as :previous ==="
             # Tag current images as :previous before building so they are preserved
             # for fast rollback and not pruned as dangling by cleanup.
-            # Rollback: for svc in app worker homework-worker; do docker tag course-supporter-$svc:previous course-supporter-$svc:latest; done && docker compose --env-file .env.prod -f docker-compose.prod.yaml up -d
+            # A service deployed for the first time has no :previous; the
+            # rollback leaves it on the image it has instead of stopping short
+            # of "up -d". For mail-worker that is right: it goes on sending the
+            # letters the new code queued, and the old code puts its own on the
+            # default queue, which the old worker serves.
+            # Rollback: for svc in app worker homework-worker mail-worker; do if docker image inspect course-supporter-$svc:previous >/dev/null 2>&1; then docker tag course-supporter-$svc:previous course-supporter-$svc:latest; else echo "$svc: no :previous image, left as is"; fi; done && docker compose --env-file .env.prod -f docker-compose.prod.yaml up -d
             for svc in $BUILD_SERVICES; do
               if docker image inspect "course-supporter-$svc:latest" >/dev/null 2>&1; then
                 docker tag "course-supporter-$svc:latest" "course-supporter-$svc:previous"
@@ -118,7 +123,7 @@ jobs:
                 echo "  Running containers: still the OLD code. The images are not: the new ones are already built and :latest points to them."
                 echo "  Do NOT run docker compose up -d by hand: it would start the NEW code on the OLD database."
                 echo "  To put the images back, use the Rollback command from the comment under 'Tag current images as :previous':"
-                echo '    for svc in app worker homework-worker; do docker tag course-supporter-$svc:previous course-supporter-$svc:latest; done && docker compose --env-file .env.prod -f docker-compose.prod.yaml up -d'
+                echo '    for svc in app worker homework-worker mail-worker; do if docker image inspect course-supporter-$svc:previous >/dev/null 2>&1; then docker tag course-supporter-$svc:previous course-supporter-$svc:latest; else echo "$svc: no :previous image, left as is"; fi; done && docker compose --env-file .env.prod -f docker-compose.prod.yaml up -d'
                 echo "  Then find out why the migration could not get its lock (or why else it failed: see the attempt logs above) and run the deploy again."
               } >&2
               exit 1
@@ -130,7 +135,7 @@ jobs:
             # started. The second waits, and only on app, because compose
             # refuses to wait on an explicitly named service that has no
             # healthcheck — "container course-supporter-worker has no
-            # healthcheck configured", run 33746637125 — and both workers
+            # healthcheck configured", run 33746637125 — and the workers
             # disable theirs in this compose file. Giving them one is a deferred
             # debt; until then the running check below proves the narrower thing
             # that is still enough: they are up, and on the target commit.
@@ -247,7 +252,7 @@ jobs:
 
               # 2. Retain current (:latest) and one previous (:previous) image per service.
               #    Remove any older images by ID.
-              BUILD_SERVICES="app worker homework-worker"
+              BUILD_SERVICES="app worker homework-worker mail-worker"
               for svc in $BUILD_SERVICES; do
                 echo "Checking retention for $svc..."
                 OLD_IDS=$(docker images --filter "label=com.docker.compose.project=course-supporter" --filter "label=com.docker.compose.service=$svc" -q | tail -n +3 | sort -u || true)

@@ -21,6 +21,9 @@ from __future__ import annotations
 
 import doctest
 import json
+import signal
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -39,6 +42,7 @@ from course_supporter.homework.student_replies import (
     RepliesPlan,
     ThreadEntry,
     plan_replies,
+    without_understanding,
 )
 from course_supporter.homework.verdict_explanation import (
     MAX_JOKE_CHARS,
@@ -295,6 +299,49 @@ class TestTheJokesCheck:
         work_only = phrases["reply.work_only"].text
 
         assert joke_faults(fallback, hostile_text=_HOSTILE, work_only=work_only) == ()
+
+
+@contextmanager
+def _time_limit(seconds: float) -> Iterator[None]:
+    """Fail what does not end, instead of hanging the whole run."""
+
+    def expired(*_: object) -> None:
+        raise TimeoutError(f"did not end in {seconds} s")
+
+    previous = signal.signal(signal.SIGALRM, expired)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+@pytest.mark.parametrize("blank", ["", "   "], ids=["empty", "spaces"])
+class TestABlankSentence:
+    """A translation left blank: nothing refuses it at startup, and every
+    answer "starts with" an empty string (M-64, addendum 1)."""
+
+    _SAID = "I took it as a question."
+
+    def test_it_cuts_nothing_and_the_others_still_are(self, blank: str) -> None:
+        with _time_limit(1):
+            alone = without_understanding("    Line 3.", [blank])
+            beside = without_understanding(f"{self._SAID} Line 3.", [blank, self._SAID])
+
+        assert (alone, beside) == ("    Line 3.", "Line 3.")
+
+    def test_as_the_kinds_own_it_adds_nothing(self, blank: str) -> None:
+        understood = {CommentKind.OBJECTION: blank, CommentKind.QUESTION: self._SAID}
+        phrases = ReplyPhrases("-", "-", "-", understood)
+
+        with _time_limit(1):
+            alone = phrases.with_understanding("Line 3.", CommentKind.OBJECTION)
+            beside = phrases.with_understanding(
+                f"{self._SAID} Line 3.", CommentKind.OBJECTION
+            )
+
+        assert (alone, beside) == ("Line 3.", "Line 3.")
 
 
 class TestWhatIsKept:

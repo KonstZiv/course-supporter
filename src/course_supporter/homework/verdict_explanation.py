@@ -823,7 +823,7 @@ class ReplyPhrases:
         opened its answer with, of this kind or another, are cut off first. A
         space follows the sentence, except after ``。``. When the two together
         are longer than a comment holds (``COMMENT_MAX_CHARS``), the answer is
-        kept without any.
+        kept without any. A blank sentence of the kind adds nothing.
 
         >>> said = {CommentKind.QUESTION: "I took it as a question.",
         ...         CommentKind.OBJECTION: "I took it as an objection."}
@@ -837,6 +837,8 @@ class ReplyPhrases:
         """
         sentence = self.understood[kind]
         body = without_understanding(answer, self.understood.values())
+        if not sentence.strip():
+            return body or answer
         gap = "" if sentence.endswith("。") else " "
         opened = f"{sentence}{gap}{body}" if body else sentence
         if len(opened) > COMMENT_MAX_CHARS:

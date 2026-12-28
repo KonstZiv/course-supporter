@@ -464,7 +464,9 @@ def without_understanding(answer: str, understood: Collection[str]) -> str:
     """``answer`` without the sentences of ``understood`` it opens with, if any.
 
     Every one of them, with or without a space after it: a language whose
-    sentences end in ``。`` puts none.
+    sentences end in ``。`` puts none. A blank sentence — a translation left
+    empty, which nothing refuses at startup — is passed over: every answer
+    starts with an empty string, and cutting it would never end.
 
     >>> without_understanding("I took it as a question. Line 3.",
     ...                       ["I took it as a question."])
@@ -473,8 +475,9 @@ def without_understanding(answer: str, understood: Collection[str]) -> str:
     ...                       ["これを質問と理解しました。"])
     '3行目。'
     """
+    sentences = [sentence for sentence in understood if sentence.strip()]
     while True:
-        for sentence in understood:
+        for sentence in sentences:
             if answer.startswith(sentence):
                 answer = answer.removeprefix(sentence).lstrip()
                 break

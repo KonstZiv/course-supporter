@@ -100,8 +100,9 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 # and again for prompt v6 (task 13b, step 2, 2026-12-07), its prompt_ref the
 # one field that changed (with v5:
 # 5a4fa6f4acc13292947ed24e3f539f52acac63ae08efe0bf46873e1046cd51bf), and again
-# for prompt v7 (M-66, 2026-12-28), its prompt_ref the one field that changed
-# (with v6: 046521e918f6ab39c73b9bb7a65e835192380eac4ad407f0d34f41ed523778c7);
+# for prompt v7 (M-66, 2026-12-28), its prompt_ref and its money_usd — 0.26,
+# the author's guide at its bound — the two fields that changed (with v6 and
+# 0.24: 046521e918f6ab39c73b9bb7a65e835192380eac4ad407f0d34f41ed523778c7);
 # criteria_evaluation's re-taken for prompt v2 (task 13, K4,
 # 2026-11-23), its prompt_ref the one field that changed (on main, with v1:
 # 4eacfb9544225e13b807b6d95a4978c9317d64963283ee42739fd2f17a0adbc4).
@@ -110,7 +111,7 @@ _STAGE_DIGESTS = {
         "db5e138bf50b49537208ff1fe0485cef9f922634e5e7bbde62136e051de5b505"
     ),
     "review_explanation": (
-        "a4d04445e87885cf068db5b9a51b1900eb352a28c2365bed376b8adaf27d90d5"
+        "bf0926b51cc1430c74ae431d5f318be9e1374c4edd0cf1305de3446d3facb0b8"
     ),
 }
 # sha256 of the rendered request (system, NUL, user), taken on main; the three

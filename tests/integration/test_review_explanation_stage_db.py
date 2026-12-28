@@ -433,7 +433,7 @@ class TestTheExplanationIsKept:
             ("dashscope", "qwen3.7-max"),
             ("deepseek", "deepseek-flash"),
         ]
-        assert request["money_ceiling_usd"] == 0.24
+        assert request["money_ceiling_usd"] == 0.26
         assert request["stop_on_output_ceiling"] is True
         render = request["render"]
         # Two criteria: 2 // 2 — one may be covered by an example (task 13).

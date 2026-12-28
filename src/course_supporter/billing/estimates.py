@@ -57,9 +57,14 @@ def review_e_usd(
     path_stages: Mapping[str, LadderStage],
     submission_chars: int,
     fallback_usd: Decimal,
+    author_guide_chars: int = 0,
     at: datetime | None = None,
 ) -> Decimal | None:
     """E of one review; ``None`` — it cannot be made, the ceiling stands for it.
+
+    ``author_guide_chars`` — the size of the guide of the task's section (M-66),
+    by :func:`~course_supporter.homework.author_guide.load_author_guide` in
+    every caller: the price shown before a submission and the run's own.
 
     ``None`` is the mark "fell to the ceiling" (BIL-E2, 4a): the funds port
     reads it as ``SubmissionContext.expected_usd`` does — ``fallback_usd``, the
@@ -73,6 +78,7 @@ def review_e_usd(
             settings=get_estimate_settings(),
             catalog=load_catalog(),
             submission_chars=submission_chars,
+            author_guide_chars=author_guide_chars,
             at=_now(at),
         ).e_usd
     except Exception as exc:

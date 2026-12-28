@@ -396,23 +396,25 @@ class TestEveryOtherPathIsAsItWas:
             }
 
     @pytest.mark.parametrize(
-        ("name", "twin"),
+        ("name", "twin", "money"),
         [
-            ("criteria_evaluation_with_replies", "criteria_evaluation"),
-            ("review_explanation_with_replies", "review_explanation"),
+            ("criteria_evaluation_with_replies", "criteria_evaluation", (0.55, 0.55)),
+            ("review_explanation_with_replies", "review_explanation", (0.28, 0.26)),
         ],
     )
     def test_a_new_stage_is_its_twin_but_for_the_prompt(
-        self, config: PathConfig, name: str, twin: str
+        self, config: PathConfig, name: str, twin: str, money: tuple[float, float]
     ) -> None:
         stage, base = config.stages[name], config.stages[twin]
         assert isinstance(stage, ModelStage)
         assert isinstance(base, ModelStage)
 
-        assert stage.model_dump(exclude={"prompt_ref"}) == base.model_dump(
-            exclude={"prompt_ref"}
-        )
+        # The money too for the evaluation; the explanation's is its own since
+        # the author's guide (M-66): 0.28 beside its twin's 0.26.
+        own = {"prompt_ref": True, "ceilings": {"money_usd"}}
+        assert stage.model_dump(exclude=own) == base.model_dump(exclude=own)
         assert stage.prompt_ref != base.prompt_ref
+        assert (stage.ceilings.money_usd, base.ceilings.money_usd) == money
 
     def test_the_calibrated_stages_variables_have_no_replies(self) -> None:
         shown = criteria_evaluator.EvaluationInput(

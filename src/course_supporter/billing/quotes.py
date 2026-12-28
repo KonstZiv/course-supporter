@@ -60,6 +60,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from course_supporter.billing import charging
 from course_supporter.billing.estimates import CEILING_WARNING, review_e_usd
 from course_supporter.billing.kinds import ActionKind
+from course_supporter.homework.author_guide import load_author_guide
 from course_supporter.homework.path_config import (
     PathConfig,
     PathKey,
@@ -339,7 +340,8 @@ async def review_price(
     the student's replies waiting is priced on ``repeat_with_replies``, the
     path its review takes. Priced on the path without replies, the price
     shown would be below the review's own P, which caps the charge (№788).
-    The file's price and the typical one go the same path.
+    The file's price and the typical one go the same path, and both count the
+    author's guide of the task's section (M-66) as the run reads and counts it.
     """
     from course_supporter.homework.path_selection import choose_path
 
@@ -398,10 +400,12 @@ async def review_price(
             )
         basis = "typical"
     priced = model_stages(config)
+    guide = await load_author_guide(session, task.id, tenant_id=tenant_id)
     e_usd = review_e_usd(
         stage_names=[name for name in choice.stages if name in priced],
         path_stages=priced,
         submission_chars=chars,
+        author_guide_chars=guide.chars,
         fallback_usd=ceiling,
     )
     if e_usd is None:  # review_e_usd has warned

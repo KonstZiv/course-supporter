@@ -684,10 +684,10 @@ class TestHeldTests:
         assert (held.count, held.missing_units) == (1, 0)
 
 
-CEILING_USD = 0.89
+CEILING_USD = 0.91
 """The money ceiling of the ``task`` path a first submission takes
-(config/submission_paths.yaml): N = ceil(0.89 x 900) = 801."""
-N = 801
+(config/submission_paths.yaml): N = ceil(0.91 x 900) = 819."""
+N = 819
 
 
 async def typical_price(

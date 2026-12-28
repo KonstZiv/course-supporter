@@ -148,6 +148,21 @@ class TestTheComposition:
         assert user.replace(slot, "", 1) == before_user, "one slot, nothing else"
         assert len(system) > len(before_system)
 
+    @pytest.mark.parametrize("given", sorted(_FIELDS))
+    def test_a_contradiction_with_them_is_named_without_a_description(
+        self, given: str
+    ) -> None:
+        """The answer's own section on contradictions speaks of the section's
+        description alone, and of `[]` without one."""
+        task = {**_TASK, "node_description": ""}
+
+        system, _ = _request(_V5, {**task, **_NOTHING, given: _FIELDS[given][0]})
+
+        section = system.split("### Contradictions\n")[1].split("\n### ")[0]
+        assert "also when `<node_description>` is empty" in section
+        for tag in _FIELDS:
+            assert f"`<{tag}>`" in section
+
     def test_all_four_stand_after_the_description_of_the_section(self) -> None:
         values = {name: value for name, (value, _) in _FIELDS.items()}
 

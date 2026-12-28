@@ -260,7 +260,8 @@ class TaskCriteriaListRepository:
             contradictions: Task-versus-node contradictions for the author.
             concepts_in_input: Whether a node or root summary was available.
             dropped_concept_count: Invented concepts dropped by code.
-            input_fingerprint: SHA-256 of the input context (diagnostics).
+            input_fingerprint: What the author gave the composition
+                (``homework.composition_input.input_fingerprint``).
 
         Returns:
             True if the row is now ``ready``.

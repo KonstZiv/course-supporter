@@ -41,6 +41,13 @@ from course_supporter.agents.criteria_decomposer import (
 )
 from course_supporter.criteria_kinds import CriteriaLayer
 from course_supporter.criteria_list_state import CriteriaListState
+from course_supporter.homework.composition_input import (
+    CompositionInput,
+    composed_from_current_input,
+    input_fingerprint,
+    load_composition_input,
+    load_finals,
+)
 from course_supporter.homework.criteria_form import (
     CriteriaComposition,
     CriterionDraft,
@@ -51,7 +58,6 @@ from course_supporter.homework.criteria_list_service import (
     CriteriaListService,
     CriteriaUnavailable,
     UnavailableReason,
-    input_fingerprint,
     load_in_force,
     recorded_stop,
 )
@@ -62,6 +68,7 @@ from course_supporter.llm.error_categories import (
 )
 from course_supporter.llm.finish_reason import FinishReason
 from course_supporter.llm.ladder_config import load_ladder_config
+from course_supporter.llm.prompt_loader_md import load_prompt
 from course_supporter.llm.providers.base import LLMProvider
 from course_supporter.llm.registry import load_registry
 from course_supporter.llm.schemas import LLMRequest, LLMResponse
@@ -84,7 +91,7 @@ from course_supporter.storage.task_criteria_list_repository import (
 from course_supporter.storage.task_criteria_override_repository import (
     TaskCriteriaOverrideRepository,
 )
-from tests._helpers.author_guide import GUIDE_MARK, add_material
+from tests._helpers.author_guide import GUIDE_MARK, GUIDE_TEXT, add_material
 from tests._helpers.course_node_factory import make_root_course_node
 
 pytestmark = pytest.mark.requires_db
@@ -751,7 +758,7 @@ class TestRecomposedOnce:
 
         assert composer.calls == 2
         assert composer.last is not None
-        assert composer.last["node_concepts"] == ["Recursion"]
+        assert composer.last["node_concepts"] == ("Recursion",)
         assert isinstance(second, CriteriaInForce)
         assert second.source_id != first.source_id
         assert second.criteria[0].concepts == ("Recursion",)
@@ -948,18 +955,17 @@ class TestInput:
             "task_type": "task",
             "language": "Ukrainian",
             "node_description": "Recursion in Python.",
-            "node_concepts": ["Recursion", "Base Case"],
-            "root_concepts": ["Functions"],
+            "node_concepts": ("Recursion", "Base Case"),
+            "root_concepts": ("Functions",),
+            "author_guide": "",
+            "learning_objectives": (),
+            "success_criteria": (),
+            "common_mistakes": (),
         }
-        document = await _document(session_factory, course["task"])
         [row] = await _rows(session_factory, course["task"])
         assert row.concepts_in_input is True
         assert row.input_fingerprint == input_fingerprint(
-            content_hash=document.content_hash or "",
-            node_description="Recursion in Python.",
-            node_concepts=["Recursion", "Base Case"],
-            root_concepts=["Functions"],
-            prompt_hash=_PROMPT_HASH,
+            CompositionInput(**composer.last)
         )
 
     async def test_a_task_on_the_root_reads_one_summary_not_two(
@@ -1009,8 +1015,8 @@ class TestInput:
 
         assert composer.last is not None
         assert composer.last["node_description"] == "The course."
-        assert composer.last["node_concepts"] == ["Functions"]
-        assert composer.last["root_concepts"] == []
+        assert composer.last["node_concepts"] == ("Functions",)
+        assert composer.last["root_concepts"] == ()
 
     async def test_an_authors_empty_module_gives_its_own_description(
         self,
@@ -1060,9 +1066,6 @@ async def _composed_request(
 
 
 class TestTheAuthorsGuide:
-    @pytest.mark.xfail(
-        strict=True, reason="M-66: the composition reads neither the guide nor fields"
-    )
     async def test_the_request_carries_the_guide_and_the_three_fields(
         self,
         session_factory: async_sessionmaker[AsyncSession],
@@ -1077,10 +1080,64 @@ class TestTheAuthorsGuide:
             description="Recursion in Python.",
             learning_objectives=["ЦІЛЬ: писати рекурсію"],
             success_criteria=["КРИТЕРІЙ: є базовий випадок"],
-            common_mistakes=["ПОМИЛКА: немає базового випадку"],
+            common_mistakes=["ПОМИЛКА: немає базового випадку", " "],
         )
+
+        with capture_logs() as logs:
+            request = await _composed_request(session_factory, course["task"])
+
+        for tag, given in (
+            ("author_guide", f"Методичка\n\n{GUIDE_TEXT}"),
+            ("learning_objectives", '["ЦІЛЬ: писати рекурсію"]'),
+            ("success_criteria", '["КРИТЕРІЙ: є базовий випадок"]'),
+            ("common_mistakes", '["ПОМИЛКА: немає базового випадку"]'),
+        ):
+            assert f"<{tag}>\n{given}\n</{tag}>" in request.prompt, tag
+        [composed] = [e for e in logs if e["event"] == "criteria_list_composed"]
+        assert composed["author_guide_chars"] == len(f"Методичка\n\n{GUIDE_TEXT}")
+        assert composed["prompt_hash"] == (
+            load_prompt("prompts/criteria_decomposition/v5.md").content_hash()
+        )
+        assert GUIDE_MARK not in repr(logs)
+
+    async def test_the_guide_of_the_course_is_not_the_sections(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        course: dict[str, uuid.UUID],
+    ) -> None:
+        async with session_factory() as session:
+            await add_material(session, node_id=course["root"], root_id=course["root"])
+            await session.commit()
+        await _add_final(session_factory, course["root"], success_criteria=["КОРІНЬ"])
 
         request = await _composed_request(session_factory, course["task"])
 
-        for given in (GUIDE_MARK, "ЦІЛЬ:", "КРИТЕРІЙ:", "ПОМИЛКА:"):
-            assert given in request.prompt, given
+        assert "<author_guide>" not in request.prompt
+        assert "КОРІНЬ" not in request.prompt
+
+    async def test_the_row_says_whether_the_author_has_changed_the_input_since(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        course: dict[str, uuid.UUID],
+    ) -> None:
+        """What part 2 will ask (M-66): the stored list against the course now."""
+
+        async def current() -> bool | None:
+            [row] = await _rows(session_factory, course["task"])
+            async with session_factory() as session:
+                document = await session.get(AuthoredDocument, course["task"])
+                assert document is not None
+                node_final, root_final = await load_finals(session, document)
+                given = await load_composition_input(
+                    session, document, node_final=node_final, root_final=root_final
+                )
+            return composed_from_current_input(row.input_fingerprint, given)
+
+        await _add_final(session_factory, course["node"], description="Recursion.")
+        await _service(session_factory, _FakeComposer()).get_or_compose(course["task"])
+        assert await current() is True
+
+        async with session_factory() as session:
+            await add_material(session, node_id=course["node"], root_id=course["root"])
+            await session.commit()
+        assert await current() is False

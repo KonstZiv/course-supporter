@@ -21,7 +21,7 @@ import json
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 import structlog
 
@@ -36,6 +36,9 @@ from course_supporter.cost_estimate.actions import (
 )
 from course_supporter.cost_estimate.settings import get_estimate_settings
 from course_supporter.cost_estimate.shadow import load_catalog, load_ladder_stages
+
+if TYPE_CHECKING:
+    from course_supporter.homework.composition_input import CompositionInput
 
 logger = structlog.get_logger(__name__)
 
@@ -114,21 +117,33 @@ def key_explanation_task_chars(task_text: str, answers: object) -> int:
     return len(task_text) + len(json.dumps(answers, default=str))
 
 
-def criteria_decomposition_task_chars(
-    title: str | None,
-    description: str | None,
-    text: str | None,
-    node_description: str | None,
-) -> int:
+def criteria_decomposition_task_chars(given: CompositionInput) -> int:
     """The size of what the decomposition of a task's criteria is shown, in characters.
+
+    The task's texts, the section's description and what the author gives beside
+    them (M-66): the guide as it is sent and the three fields. The concepts are
+    not counted; the step's ``prompt_tokens`` hold them.
 
     One rule for the two places that price the work: the composition that
     reserves E before its model call (``CriteriaListService``) and the route
     that checks the author's threshold before asking for it
-    (``POST /documents/{document_id}/criteria/compose``) — so the price the
+    (``POST /documents/{document_id}/criteria/compose``) — both on the input of
+    ``homework.composition_input.load_composition_input``, so the price the
     author is held to is the E the composition reserves.
     """
-    return sum(len(part or "") for part in (title, description, text, node_description))
+    return sum(
+        len(part)
+        for part in (
+            given.task_title,
+            given.task_description,
+            given.task_text,
+            given.node_description,
+            given.author_guide,
+            *given.learning_objectives,
+            *given.success_criteria,
+            *given.common_mistakes,
+        )
+    )
 
 
 def processing_e_usd(

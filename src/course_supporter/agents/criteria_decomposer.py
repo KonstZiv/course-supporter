@@ -17,13 +17,14 @@ schema/semantic violations raise :class:`StructuralRetryError` so the
 router's instructor-style retry + fallback kicks in; ladder exhaustion
 surfaces as :class:`LadderExhaustedError` for the caller to handle.
 
-The ladder's prompt is ``v4.md`` (task 13b, step 2, addendum 3): ``v3.md``
-— the ``v2.md`` form of task 08 plus ``scope`` on every item that gets a
-verdict (step 1) — plus one marked block of examples of ``scope``, in the same
-form. ``v3.md``, ``v2.md`` and ``v1.md`` (the ``{statement, evidence}`` pairs
-of the retired cache) stay in the tree for the register rows that name them —
-the stage kept its name, and the register tells the versions apart by
-``prompt_ref``.
+The ladder's prompt is ``v5.md`` (M-66): ``v4.md`` plus marked blocks with what
+the author gives the Mentor — the section's guide and the three fields of its
+description — each only when there is something in it. The earlier versions stay
+in the tree for the register rows that name them: ``v4.md`` (examples of
+``scope``, task 13b), ``v3.md`` (``scope`` on every item that gets a verdict),
+``v2.md`` (the form of task 08) and ``v1.md`` (the ``{statement, evidence}``
+pairs of the retired cache). The stage kept its name, and the register tells the
+versions apart by ``prompt_ref``.
 """
 
 from __future__ import annotations
@@ -139,8 +140,12 @@ class CriteriaDecomposerAgent:
         node_description: str,
         node_concepts: Sequence[str],
         root_concepts: Sequence[str],
+        author_guide: str = "",
+        learning_objectives: Sequence[str] = (),
+        success_criteria: Sequence[str] = (),
+        common_mistakes: Sequence[str] = (),
     ) -> CriteriaComposition:
-        """Compose one task version's criteria list in form 3 (``v4.md``).
+        """Compose one task version's criteria list in form 3 (``v5.md``).
 
         The model reads the task in its course (``TASK.md`` 3.2) and writes
         drafts; the code checks them, then assigns the identifiers and drops
@@ -166,6 +171,13 @@ class CriteriaDecomposerAgent:
                 when there is none — contradictions are sought against it.
             node_concepts: The main concepts of the task's node.
             root_concepts: The main concepts of the course root.
+            author_guide: The guide the author wrote for whoever reviews work
+                in the task's section, ``""`` when there is none.
+            learning_objectives: The section's field of that name.
+            success_criteria: The section's field of that name.
+            common_mistakes: The section's field of that name. The request
+                shows each of these four only when it is not empty; with none
+                of them it is byte for byte the request of ``v4.md``.
 
         Returns:
             The composition: criteria, contradictions for the author, and the
@@ -218,6 +230,10 @@ class CriteriaDecomposerAgent:
             node_description=node_description,
             node_concepts=list(node_concepts),
             root_concepts=list(root_concepts),
+            author_guide=author_guide,
+            learning_objectives=list(learning_objectives),
+            success_criteria=list(success_criteria),
+            common_mistakes=list(common_mistakes),
         )
 
         response = parsed["response"]

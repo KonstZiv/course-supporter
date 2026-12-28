@@ -586,6 +586,24 @@ class AuthoredDocumentRepository:
         await self._session.flush()
         return entry
 
+    async def lock_live(self, entry_id: uuid.UUID) -> bool:
+        """Lock the material's row; ``False`` when the material is deleted.
+
+        Read from the database, not from the session: another transaction may
+        have deleted the material since it was loaded. One that is deleting it
+        now is waited for. The lock lasts until the caller's commit and does not
+        stop an insert that refers to the row.
+        """
+        found = await self._session.scalar(
+            select(AuthoredDocument.id)
+            .where(
+                AuthoredDocument.id == entry_id,
+                AuthoredDocument.deleted_at.is_(None),
+            )
+            .with_for_update(key_share=True)
+        )
+        return found is not None
+
     async def set_text_copy_key(
         self,
         entry_id: uuid.UUID,

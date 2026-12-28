@@ -12,8 +12,9 @@ Locks:
 * a UTF-8 file has no copy and the portal answers with the original;
 * a second run keeps the key; a file that became UTF-8 loses the copy;
 * a failed upload fails the material before any paid step;
-* deleting the material or its section queues the original and the copy, and
-  the orphan scan keeps the copy of a live material;
+* deleting the material or its section queues the original and the copy, also
+  when the deletion comes during the upload; the orphan scan keeps the copy of a
+  live material;
 * the migration goes down and up.
 """
 
@@ -232,10 +233,10 @@ async def world(session_factory: Sessions) -> AsyncGenerator[World]:
         for key in await w.stored():
             await s3.delete_object(key)
     async with session_factory() as session:
-        await session.execute(delete(Job).where(Job.tenant_id == w.tenant))
         await session.execute(
             delete(AuthoredDocument).where(AuthoredDocument.course_root_id == w.root)
         )
+        await session.execute(delete(Job).where(Job.tenant_id == w.tenant))
         await session.execute(
             delete(StudentEnrollment).where(StudentEnrollment.course_node_id == w.root)
         )
@@ -548,6 +549,42 @@ async def test_a_deletion_queues_the_original_and_the_copy(
     assert sorted(world.arq.cleaned) == sorted(
         [original, world.copy_key(document, ".txt")]
     )
+
+
+@pytest.mark.parametrize("processed_before", [False, True])
+@pytest.mark.parametrize("what", ["document", "section"])
+async def test_a_material_deleted_during_the_upload_leaves_no_copy(
+    world: World,
+    client: httpx.AsyncClient,
+    paid: PaidSteps,
+    what: str,
+    processed_before: bool,
+) -> None:
+    """The deletion queues what it sees; the copy is stored after it."""
+    document, _ = await world.upload("lecture.txt", _TXT.encode("cp1251"))
+    if processed_before:
+        assert await world.process(document) == "complete"
+        paid.safety.reset_mock()
+        paid.mapping.reset_mock()
+    path = {
+        "document": f"/documents/{document}",
+        "section": f"/nodes/{world.section}",
+    }[what]
+
+    async def upload(key: str, data: bytes, content_type: str) -> Any:
+        assert (await client.delete(path)).status_code == 204
+        world.arq.cleaned.clear()
+        return await world.s3.upload_file(key, data, content_type)
+
+    s3 = MagicMock(wraps=world.s3)
+    s3.upload_file = AsyncMock(side_effect=upload)
+
+    status = await world.process(document, s3=s3)
+
+    s3.upload_file.assert_awaited_once()
+    assert world.arq.cleaned == [world.copy_key(document, ".txt")]
+    assert paid.calls == 0
+    assert status != "complete"
 
 
 async def test_the_orphan_scan_keeps_the_copy_of_a_live_material(

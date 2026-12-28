@@ -5,8 +5,9 @@ Route
 - ``GET /portal/materials/{authored_document_id}`` — issue how to render a
   material to the student: an external link, a presigned-GET URL for uploaded
   media, or the ordered presigned-GET URLs of a presentation's persisted WebP
-  slides. Materials are shown originals-only; the backend never proxies media
-  bytes (presigned-GET drops straight into the player/<img>).
+  slides. Materials are shown as the author uploaded them; a text in an old
+  encoding is shown from its UTF-8 copy. The backend never proxies media bytes
+  (presigned-GET drops straight into the player/<img>).
 
 Lives on the native session path (bearer token, ``get_current_student``): no
 API key, no scope. Course-scoped access is gated by enrollment — the same
@@ -150,7 +151,7 @@ async def get_portal_material(
         Path(description="The material (AuthoredDocument) to render."),
     ],
 ) -> PortalMediaResponse:
-    """Issue how to render a material to the student (originals-only, KD17).
+    """Issue how to render a material to the student (KD17).
 
     Gated by enrollment (Q7); any access failure → generic 404. The descriptor
     discriminates on ``source_type``:
@@ -158,7 +159,8 @@ async def get_portal_material(
     - ``presentation`` → ``slides`` with fresh presigned-GET URLs for the
       persisted WebP renders (empty list for a pre-T3 presentation, never 500).
     - uploaded media (an S3 ``source_url``) → ``file`` with a fresh
-      presigned-GET URL.
+      presigned-GET URL: of the original, or of the UTF-8 copy of a text saved
+      in an old encoding (``text_copy_key``).
     - YouTube/web (a non-S3 ``source_url``) → ``external`` with the link.
 
     presigned-GET URLs are issued fresh on every call (KD17); session lifetime

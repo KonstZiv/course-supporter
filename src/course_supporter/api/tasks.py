@@ -190,14 +190,20 @@ async def _settle_text_copy(
     differs after the material moved to another node, and the copy under the
     old key goes to the cleanup too.
 
+    A material deleted while its file was being read or uploaded refers to no
+    copy, and its deletion queued only what was there before: the copy just
+    uploaded goes to the cleanup, and the run stops.
+
     Raises:
-        ValueError: The material has no root node, so the copy has no key.
+        ValueError: The material has no root node, so the copy has no key; or
+            it was deleted meanwhile.
     """
     from course_supporter.ingestion.text_copy import persist_text_copy
     from course_supporter.storage.authored_document_repository import (
         AuthoredDocumentRepository,
     )
 
+    entry_repo = AuthoredDocumentRepository(session)
     original_key = s3.extract_key(entry.source_url)
     new_key: str | None = None
     if recovered_text is not None and original_key is not None:
@@ -212,14 +218,21 @@ async def _settle_text_copy(
             original_key=original_key,
             text=recovered_text,
         )
+        if not await entry_repo.lock_live(entry.id):
+            await enqueue_s3_cleanup(
+                session=session,
+                arq=redis,
+                file_keys=[new_key],
+                tenant_id=tenant_id,
+                course_node_id=entry.course_node_id,
+            )
+            msg = f"Text {entry.id} was deleted while it was being processed"
+            raise ValueError(msg)
 
     old_key = entry.text_copy_key
-    if new_key == old_key:
-        return
-    await AuthoredDocumentRepository(session).set_text_copy_key(
-        entry.id, text_copy_key=new_key
-    )
-    if old_key is None:
+    if new_key != old_key:
+        await entry_repo.set_text_copy_key(entry.id, text_copy_key=new_key)
+    if old_key is None or new_key == old_key:
         await session.commit()
     else:
         await enqueue_s3_cleanup(

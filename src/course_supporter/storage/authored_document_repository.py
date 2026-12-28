@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
+from typing import Final
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -13,6 +15,18 @@ from course_supporter.models.source import AssignmentType, MaterialRole
 from course_supporter.security.exceptions import ErrorCategory
 from course_supporter.storage.content_hash import ContentHashService
 from course_supporter.storage.orm import AuthoredDocument, CourseNode
+
+_LOCK_NOT_AVAILABLE: Final = "55P03"
+"""Postgres: a lock not granted in ``lock_timeout``, or at once with NOWAIT."""
+
+REORDER_LOCK_TIMEOUT: Final = "3s"
+"""How long :meth:`AuthoredDocumentRepository.reorder` waits for the node's row:
+enough for another reorder or a processing step's short write, and short enough
+for a person who pressed a button."""
+
+
+class MaterialsBusyError(Exception):
+    """The node's materials are being written by another transaction."""
 
 
 class AuthoredDocumentRepository:
@@ -190,7 +204,10 @@ class AuthoredDocumentRepository:
     async def get_for_node(
         self, node_id: uuid.UUID, *, source_type: str | None = None
     ) -> list[AuthoredDocument]:
-        """Get entries for a node, ordered by position.
+        """Get a node's materials, soft-deleted ones left out, in their order.
+
+        The order is that of ``CourseNode.documents``: ``order``, then
+        ``created_at``, then id.
 
         Args:
             node_id: FK to the parent CourseNode.
@@ -198,8 +215,15 @@ class AuthoredDocumentRepository:
         """
         stmt = (
             select(AuthoredDocument)
-            .where(AuthoredDocument.course_node_id == node_id)
-            .order_by(AuthoredDocument.order)
+            .where(
+                AuthoredDocument.course_node_id == node_id,
+                AuthoredDocument.deleted_at.is_(None),
+            )
+            .order_by(
+                AuthoredDocument.order,
+                AuthoredDocument.created_at,
+                AuthoredDocument.id,
+            )
             # L3 (Рат.6): eager-load each row's in-flight Job so the
             # ``processing_phase`` derivation on the list response is
             # O(1)-in-queries (one batched IN-select), not a per-row lazy
@@ -210,6 +234,77 @@ class AuthoredDocumentRepository:
             stmt = stmt.where(AuthoredDocument.source_type == source_type)
         result = await self._session.execute(stmt)
         return list(result.scalars().all())
+
+    async def reorder(
+        self, entry: AuthoredDocument, *, new_order: int
+    ) -> AuthoredDocument | None:
+        """Move a material to a place among its node's materials.
+
+        The places count every material that is not soft-deleted, whatever its
+        role or state; afterwards their ``order`` is 0, 1, 2, … without gaps.
+        Only ``order`` is written: it is no part of ``content_hash``, so nothing
+        becomes stale and nothing is processed again.
+
+        Locks. The node's row comes first, so two reorders of one node run one
+        after the other, the second over what the first left. A material's
+        processing locks in the opposite order (the material, then its node, for
+        ``content_hash``) and may hold both for long: a presentation uploads its
+        slides before the commit. Hence the materials are locked without
+        waiting: this transaction never waits while it holds the node, so it
+        cannot deadlock with the processing, and it gives up instead of hanging.
+        Neither lock stops an insert that refers to these rows (a submission, a
+        new material).
+
+        Args:
+            entry: The material to move.
+            new_order: Its new place from zero; past the end means the last.
+
+        Returns:
+            The material, or ``None`` when it was soft-deleted meanwhile.
+
+        Raises:
+            MaterialsBusyError: another transaction holds the node's row for
+                longer than ``REORDER_LOCK_TIMEOUT``, or a material's row. The
+                transaction is lost: roll it back.
+        """
+        await self._session.execute(
+            select(func.set_config("lock_timeout", REORDER_LOCK_TIMEOUT, True))
+        )
+        try:
+            await self._session.execute(
+                select(CourseNode.id)
+                .where(CourseNode.id == entry.course_node_id)
+                .with_for_update(key_share=True)
+            )
+            found = await self._session.scalars(
+                select(AuthoredDocument)
+                .where(
+                    AuthoredDocument.course_node_id == entry.course_node_id,
+                    AuthoredDocument.deleted_at.is_(None),
+                )
+                .order_by(
+                    AuthoredDocument.order,
+                    AuthoredDocument.created_at,
+                    AuthoredDocument.id,
+                )
+                .with_for_update(key_share=True, nowait=True)
+                .execution_options(populate_existing=True)
+            )
+        except OperationalError as exc:
+            if getattr(exc.orig, "sqlstate", None) != _LOCK_NOT_AVAILABLE:
+                raise
+            raise MaterialsBusyError from exc
+
+        materials = list(found)
+        if entry not in materials:
+            return None
+        materials.remove(entry)
+        materials.insert(new_order, entry)
+        for place, material in enumerate(materials):
+            if material.order != place:
+                material.order = place
+        await self._session.flush()
+        return entry
 
     async def get_by_source_url(self, source_url: str) -> AuthoredDocument | None:
         """Find an entry by its source_url (exact match)."""

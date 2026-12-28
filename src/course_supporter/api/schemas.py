@@ -347,6 +347,23 @@ class NodeReorderRequest(BaseModel):
     )
 
 
+class DocumentReorderRequest(BaseModel):
+    """Request body for reordering a material among those of its node.
+
+    The node's materials are renumbered (0-based) after the operation.
+    """
+
+    order: int = Field(
+        ge=0,
+        description=(
+            "Desired 0-based position among the node's materials that are not "
+            "deleted, whatever their role or state. A value past the end means "
+            "the last position."
+        ),
+        examples=[0, 2],
+    )
+
+
 class NodeResponse(BaseModel):
     """Response schema for a single material tree node.
 

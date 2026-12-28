@@ -586,6 +586,30 @@ class AuthoredDocumentRepository:
         await self._session.flush()
         return entry
 
+    async def set_text_copy_key(
+        self,
+        entry_id: uuid.UUID,
+        *,
+        text_copy_key: str | None,
+    ) -> AuthoredDocument:
+        """Record the UTF-8 copy of a text material, or that there is none.
+
+        Args:
+            entry_id: AuthoredDocument id to update.
+            text_copy_key: S3 key of the copy; ``None`` when the original is
+                shown as it is.
+
+        Returns:
+            The updated AuthoredDocument.
+
+        Raises:
+            ValueError: If entry not found.
+        """
+        entry = await self._require(entry_id)
+        entry.text_copy_key = text_copy_key
+        await self._session.flush()
+        return entry
+
     async def update_material_role(
         self,
         entry: AuthoredDocument,

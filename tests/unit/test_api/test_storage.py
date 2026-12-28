@@ -197,6 +197,7 @@ class TestDeleteFile:
         document.id = document_id
         document.course_node_id = course_node_id
         document.source_url = f"http://localhost:9000/course-materials/{key}"
+        document.text_copy_key = None
 
         cascade_mock = AsyncMock()
         enqueue_mock = AsyncMock()

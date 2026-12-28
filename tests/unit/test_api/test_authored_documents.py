@@ -150,6 +150,7 @@ def _mock_entry(
     # Phase 6 T3: explicit so MagicMock auto-attr does not make the
     # delete-cleanup slide-key gathering branch spuriously truthy.
     entry.slide_keys = slide_keys
+    entry.text_copy_key = None
     entry.created_at = datetime.now(UTC)
     entry.updated_at = datetime.now(UTC)
     return entry

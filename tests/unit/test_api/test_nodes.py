@@ -641,6 +641,7 @@ class TestDeleteNode:
         doc = MagicMock()
         doc.source_url = "http://localhost:9000/bucket/tenants/t/file.pdf"
         doc.slide_keys = None
+        doc.text_copy_key = None
         node = _mock_node()
         tree_node = _mock_node(node_id=node.id)
         tree_node.documents = [doc]
@@ -682,6 +683,7 @@ class TestDeleteNode:
         """
         doc = MagicMock()
         doc.source_url = "http://localhost:9000/bucket/tenants/t/deck.pptx"
+        doc.text_copy_key = None
         doc.slide_keys = [
             "tenants/t/nodes/n/slides/d/0001.webp",
             "tenants/t/nodes/n/slides/d/0002.webp",
@@ -731,12 +733,14 @@ class TestDeleteNode:
         project_doc.task_type = "project"
         project_doc.source_url = "https://example.com/project"
         project_doc.slide_keys = None
+        project_doc.text_copy_key = None
 
         regular_doc = MagicMock()
         regular_doc.id = uuid.uuid4()
         regular_doc.task_type = None
         regular_doc.source_url = "http://localhost:9000/bucket/tenants/t/doc.pdf"
         regular_doc.slide_keys = None
+        regular_doc.text_copy_key = None
 
         base = MagicMock()
         base.archive_key = "tenants/t/bases/d/v1/original.zip"
@@ -799,6 +803,7 @@ class TestDeleteNode:
         doc = MagicMock()
         doc.source_url = "https://example.com/video.mp4"
         doc.slide_keys = None
+        doc.text_copy_key = None
         node = _mock_node()
         tree_node = _mock_node(node_id=node.id)
         tree_node.documents = [doc]

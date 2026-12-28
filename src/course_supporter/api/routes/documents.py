@@ -1789,9 +1789,9 @@ async def delete_document(
         document_repo, node_repo, document_id, tenant.tenant_id
     )
 
-    # (2) Capture all S3 keys (source_url, slide_keys, and project_bases
-    # archive_key/snapshot_key) before cascade scrub blanks ``source_url``
-    # and removes ``project_bases`` rows (DD-6-U).
+    # (2) Capture all S3 keys (source_url, slide_keys, text_copy_key, and
+    # project_bases archive_key/snapshot_key) before cascade scrub blanks
+    # ``source_url`` and removes ``project_bases`` rows (DD-6-U).
     course_node_id = document.course_node_id
     file_keys = await collect_documents_s3_keys(
         [document],

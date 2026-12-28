@@ -146,6 +146,9 @@ async def delete_file(
         # Mode A — with DB row. Cascade soft-delete + s3_cleanup enqueue.
         course_node_id = document.course_node_id
         document_id = document.id
+        file_keys = [key]
+        if document.text_copy_key:
+            file_keys.append(document.text_copy_key)
 
         content_hash_service = ContentHashService(session)
         job_cancellation_service = JobCancellationService(session)
@@ -171,7 +174,7 @@ async def delete_file(
         await enqueue_s3_cleanup(
             session=session,
             arq=arq,
-            file_keys=[key],
+            file_keys=file_keys,
             tenant_id=tenant.tenant_id,
             course_node_id=course_node_id,
         )

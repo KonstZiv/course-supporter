@@ -191,11 +191,14 @@ async def get_portal_material(
         # Text materials (source_type == "text") get a charset-bearing
         # Content-Type so the browser reads UTF-8 instead of guessing a
         # single-byte codepage (mojibake); every other kind stays byte-identical.
-        override = (
-            _text_charset_override(material.filename or key)
-            if material.source_type == "text"
-            else None
-        )
+        # A text the author saved in an old encoding is shown from its UTF-8
+        # copy: that header would be untrue of the original's bytes.
+        override = None
+        if material.source_type == "text":
+            override = _text_charset_override(
+                material.text_copy_key or material.filename or key
+            )
+            key = material.text_copy_key or key
         url = await s3.generate_presigned_get_url(key, response_content_type=override)
         return PortalMediaResponse(kind="file", url=url)
 

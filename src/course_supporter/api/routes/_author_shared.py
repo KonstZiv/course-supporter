@@ -50,9 +50,10 @@ async def collect_documents_s3_keys(
 ) -> list[str]:
     """Collect deduplicated S3 object keys for documents before cascade scrub.
 
-    Gathers ``source_url`` keys, persisted ``slide_keys``, and ``project_bases``
-    ``archive_key`` / ``snapshot_key`` entries for project tasks before
-    cascade soft-delete scrubs ``source_url`` or removes ``project_bases`` rows.
+    Gathers ``source_url`` keys, persisted ``slide_keys``, the UTF-8 copy
+    of a text (``text_copy_key``), and ``project_bases`` ``archive_key`` /
+    ``snapshot_key`` entries for project tasks before cascade soft-delete scrubs
+    ``source_url`` or removes ``project_bases`` rows.
     """
     file_keys: list[str] = []
     project_doc_ids: list[uuid.UUID] = []
@@ -63,6 +64,8 @@ async def collect_documents_s3_keys(
             file_keys.append(s3_key)
         if doc.slide_keys:
             file_keys.extend(key for key in doc.slide_keys if key)
+        if doc.text_copy_key:
+            file_keys.append(doc.text_copy_key)
         if doc.task_type in _PROJECT_TASK_TYPES:
             project_doc_ids.append(doc.id)
 

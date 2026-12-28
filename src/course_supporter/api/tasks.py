@@ -172,6 +172,65 @@ async def _inherit_course_language(
         )
 
 
+async def _settle_text_copy(
+    session: AsyncSession,
+    s3: S3Client,
+    redis: ArqRedis,
+    *,
+    entry: AuthoredDocument,
+    tenant_id: uuid.UUID | None,
+    recovered_text: str | None,
+) -> None:
+    """Make the material's UTF-8 copy match the file just read; commits.
+
+    ``recovered_text`` is what a file in an old encoding was read as: it is
+    uploaded for the portal and its key recorded. ``None`` -- the original is
+    shown as it is, so a copy of an earlier file goes to the cleanup. The key
+    is the same on every run, so usually only the object is overwritten; it
+    differs after the material moved to another node, and the copy under the
+    old key goes to the cleanup too.
+
+    Raises:
+        ValueError: The material has no root node, so the copy has no key.
+    """
+    from course_supporter.ingestion.text_copy import persist_text_copy
+    from course_supporter.storage.authored_document_repository import (
+        AuthoredDocumentRepository,
+    )
+
+    original_key = s3.extract_key(entry.source_url)
+    new_key: str | None = None
+    if recovered_text is not None and original_key is not None:
+        if tenant_id is None:
+            msg = f"Text {entry.id} has no root CourseNode; cannot key its copy"
+            raise ValueError(msg)
+        new_key = await persist_text_copy(
+            s3,
+            tenant_id=tenant_id,
+            node_id=entry.course_node_id,
+            document_id=entry.id,
+            original_key=original_key,
+            text=recovered_text,
+        )
+
+    old_key = entry.text_copy_key
+    if new_key == old_key:
+        return
+    await AuthoredDocumentRepository(session).set_text_copy_key(
+        entry.id, text_copy_key=new_key
+    )
+    if old_key is None:
+        await session.commit()
+    else:
+        await enqueue_s3_cleanup(
+            session=session,
+            arq=redis,
+            file_keys=[old_key],
+            tenant_id=tenant_id,
+            course_node_id=entry.course_node_id,
+        )
+
+
 async def _ingest_on_terminal(
     ctx: dict[str, Any],
     job_id: str,
@@ -251,6 +310,7 @@ async def arq_ingest_material(
     )
     from course_supporter.ingestion.presentation import PresentationProcessor
     from course_supporter.ingestion.slide_persist import persist_slide_webps
+    from course_supporter.ingestion.text import TextProcessor
     from course_supporter.ingestion_callback import IngestionCallback
     from course_supporter.job_priority import JobPriority, check_work_window
     from course_supporter.llm.stage_router import StageRouter
@@ -391,6 +451,23 @@ async def arq_ingest_material(
             finally:
                 reset_progress_writer(progress_token)
 
+            root_node = await node_repo.get_root_for(entry.course_node_id)
+
+            # ── UTF-8 copy of a text in an old encoding — text only ──
+            # Before Stage 2, the first paid step: a storage failure must not
+            # waste calls already paid for. In a commit of its own: the
+            # material's row lock is taken only once the upload is over and is
+            # not held through a model call.
+            if isinstance(processor, TextProcessor) and s3 is not None:
+                await _settle_text_copy(
+                    session,
+                    s3,
+                    redis,
+                    entry=entry,
+                    tenant_id=root_node.tenant_id if root_node else None,
+                    recovered_text=processor.recovered_text,
+                )
+
             # ── №21 BE8 — file-role precondition guard (code docs only) ──
             # The expensive pipeline must never run without the author's decision
             # matching THIS extraction: ``compute_tree_digest`` over the
@@ -420,7 +497,6 @@ async def arq_ingest_material(
             # deletes the document in its fresh session.
             await job_repo.update_stage(jid, "checking_safety")
 
-            root_node = await node_repo.get_root_for(entry.course_node_id)
             target_node = await node_repo.get_by_id(entry.course_node_id)
             course_context = CourseContext(
                 course_title=(root_node.title if root_node else ""),

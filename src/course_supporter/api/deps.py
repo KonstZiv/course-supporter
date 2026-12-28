@@ -167,7 +167,7 @@ async def get_arq_redis(request: Request) -> ArqRedis:
 
 
 def get_rate_limiter(request: Request) -> RedisRateLimiter:
-    """The Redis rate limiter of the open-course routes (O-1).
+    """The Redis rate limiter of the public portal routes (O-1, password reset).
 
     Counts on the app's Redis (the ARQ pool opened at startup); without it —
     the app not started — every check passes with a WARNING.

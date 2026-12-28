@@ -110,7 +110,8 @@ class Settings(BaseSettings):
     # supplied via PORTAL_BASE_URL in ``.env.prod`` (Phase 6 password-recovery).
     portal_base_url: str = "http://localhost:5173"
 
-    # --- Open courses (O-1): rate limits of the public enrollment routes ---
+    # --- Rate limits of the public portal routes: open courses (O-1) and the
+    # password reset ---
     # Counted in Redis, so every API process shares them (auth.rate_limits);
     # fixed windows. Over a limit: 429 rate_limited with Retry-After. Redis
     # unavailable: the request passes and a WARNING is logged.
@@ -121,6 +122,7 @@ class Settings(BaseSettings):
     rate_limit_login_by_email_email: RateLimit = RateLimit(limit=10, window_s=900)
     rate_limit_login_by_email_ip: RateLimit = RateLimit(limit=30, window_s=900)
     rate_limit_join_course_student: RateLimit = RateLimit(limit=10, window_s=3600)
+    rate_limit_password_reset_ip: RateLimit = RateLimit(limit=30, window_s=900)
 
     # --- Billing (BIL-A) ---
     # The revision of the billing terms in force: the date it took effect,

@@ -1,7 +1,8 @@
-"""What the open-course routes share (O-1).
+"""What the open-course routes share (O-1), and the portal's password routes with
+them: the rate limit and the private 422.
 
 Refusals:
-    Every 4xx of these routes carries a code a screen picks its words by, in
+    Every 4xx of the open-course routes carries a code a screen picks its words by, in
     the project's coded form (``_billing_shared``)::
 
         {"detail": {"code": "<code>", "details": "<text for the logs>"}}
@@ -10,8 +11,9 @@ Refusals:
     email, login, token or password, not even echoed back. :class:`JoinRefusal`
     is every code; the code fixes the status. Request validation (422) answers
     too without the values: :class:`PrivateValidationRoute` drops ``input`` from
-    FastAPI's error list — for these routes only, the rest of the API is as it
-    was.
+    FastAPI's error list. The routers that take a password use it too
+    (``portal_auth``, ``portal_recovery``, ``students``); the rest of the API
+    answers with FastAPI's own list.
 
 Rate limits:
     :func:`limit` counts a request in Redis (``auth.rate_limits``) and turns an

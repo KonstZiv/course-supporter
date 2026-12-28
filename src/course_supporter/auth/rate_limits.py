@@ -2,8 +2,8 @@
 
 The process-local :class:`~course_supporter.auth.rate_limiter.InMemoryRateLimiter`
 counts per process (DD-6-C): with several workers a client gets the limit once
-per worker. The public enrollment routes count in Redis instead, so the limit
-holds across processes.
+per worker. The public enrollment routes and the password reset count in Redis
+instead, so the limit holds across processes.
 
 Counting:
     A fixed window per (limit name, subject): the first request of a window
@@ -19,7 +19,7 @@ Privacy:
 
 Redis unavailable:
     The request passes and a WARNING is logged (``rate_limit_unavailable``):
-    enrollment is not blocked by the limiter's own failure.
+    a student is not blocked by the limiter's own failure.
 """
 
 from __future__ import annotations

@@ -27,7 +27,7 @@ mask only (condition of Mentor 5): never an email, login, token or password.
 
 from __future__ import annotations
 
-import functools
+import asyncio
 import secrets
 import uuid
 from datetime import UTC, datetime
@@ -76,8 +76,8 @@ from course_supporter.auth.context import StudentContext
 from course_supporter.auth.rate_limits import RedisRateLimiter
 from course_supporter.auth.student_passwords import (
     WeakPasswordError,
-    hash_password,
-    verify_password,
+    hash_password_async,
+    verify_password_async,
 )
 from course_supporter.auth.student_session import issue_session_token
 from course_supporter.billing.errors import BillingConflictError
@@ -220,7 +220,9 @@ async def post_signup(
 
     Nothing but the request is created; the same email may already be on other
     logins of this author (a family, a shared mailbox) — that changes nothing,
-    and the answer does not say whether it is so.
+    and the answer does not say whether it is so. The read transaction ends
+    before the password is hashed, so a burst of signups waiting for the hash
+    holds no database connections.
     """
     settings = get_settings()
     await limit(
@@ -236,8 +238,9 @@ async def post_signup(
     current = settings.billing_terms_version
     if body.terms_version != current:
         raise terms_changed(current)
+    await session.commit()  # frees the connection for the wait below
     try:
-        password_hash = hash_password(body.password)
+        password_hash = await hash_password_async(body.password)
     except WeakPasswordError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -490,11 +493,18 @@ async def post_course_join(
 # ── Login by email (variant A) ──────────────────────────────────────────────
 
 
-@functools.cache
-def _decoy_hash() -> str:
+_decoy: list[str] = []
+_decoy_lock = asyncio.Lock()
+
+
+async def _decoy_hash() -> str:
     """A hash no password matches: checked when there is no candidate, so an
-    unknown email takes as long as a wrong password."""
-    return hash_password(secrets.token_urlsafe(32))
+    unknown email takes as long as a wrong password. Computed once a process:
+    requests that come during the computation wait for it."""
+    async with _decoy_lock:
+        if not _decoy:
+            _decoy.append(await hash_password_async(secrets.token_urlsafe(32)))
+        return _decoy[0]
 
 
 @router.post(
@@ -518,7 +528,9 @@ async def post_login_by_email(
     session, ``choose`` lists only the matched logins — send again with
     ``tenant_id`` and ``login`` from it, and the password is checked again for
     that login alone. None: 401 with the text of ``POST /portal/login``, the
-    same whether the email is unknown or the password wrong.
+    same whether the email is unknown or the password wrong. The read
+    transaction ends before the checks, so their wait holds no database
+    connection.
     """
     settings = get_settings()
     await limit(
@@ -536,12 +548,13 @@ async def post_login_by_email(
     candidates = await email_login_candidates(
         session, email=body.email, tenant_id=body.tenant_id, login=body.login
     )
+    await session.commit()  # frees the connection for the wait below
     if not candidates:
-        verify_password(body.password, _decoy_hash())
+        await verify_password_async(body.password, await _decoy_hash())
     matched = [
         c
         for c in candidates
-        if verify_password(body.password, c.credential.password_hash)
+        if await verify_password_async(body.password, c.credential.password_hash)
     ]
     if not matched:
         logger.info(

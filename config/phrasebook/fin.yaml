@@ -49,3 +49,6 @@ reply.work_only: Arvioimme vain itse työn – ratkaisutiedostot, emme sen ohess
 reply.hostile.fallback: Mielenkiintoinen veto! Arvioimme vain itse työn – ratkaisutiedostot, emme sen ohessa olevaa tekstiä. Parantaaksenne tulosta muokatkaa ratkaisua tämän arvostelun huomautusten mukaisesti.
 reply.off_topic.wrap_up: 'Tästä voisi puhua pitkään, mutta työ odottaa, ja aika kannattaa käyttää kurssiin ”{course}”. Keskustelu maksaa rahaa: olen valmis juttelemaan ikuisesti, mutta tavallinen chatbot tekee sen halvemmalla, ja kanssani kannattaa mieluummin opiskella kurssia ”{course}”.'
 reply.said.withheld: (tämän viestin tekstiä ei näytetä arvostelussa)
+reply.understood.question: Ymmärsin tämän kysymyksenä.
+reply.understood.objection: Ymmärsin tämän vastalauseena.
+reply.understood.comment: Ymmärsin tämän kommenttina.

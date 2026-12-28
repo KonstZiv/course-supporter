@@ -49,3 +49,6 @@ reply.work_only: 'Yalnızca çalışmanın kendisini değerlendiriyoruz: yanınd
 reply.hostile.fallback: 'İlginç bir hamle! Yalnızca çalışmanın kendisini değerlendiriyoruz: yanındaki yazıları değil, çözüm dosyalarını. Sonucu iyileştirmek için çözümü bu incelemedeki geri bildirimlere göre geliştiriniz.'
 reply.off_topic.wrap_up: 'Bu konu hakkında uzun uzun konuşulabilir ancak bizi bekleyen bir iş var ve zamanı "{course}" kursuna harcamak daha iyi olur. Sohbet etmek maliyetlidir: Sonsuza kadar konuşmaya hazırım ama sıradan bir sohbet botu bunu daha ucuza yapacaktır; benimle ise "{course}" çalışmak daha verimli.'
 reply.said.withheld: (bu yanıtın metni incelemede gösterilmemektedir)
+reply.understood.question: Bunu bir soru olarak anladım.
+reply.understood.objection: Bunu bir itiraz olarak anladım.
+reply.understood.comment: Bunu bir yorum olarak anladım.

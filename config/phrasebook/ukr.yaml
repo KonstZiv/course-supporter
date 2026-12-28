@@ -10,7 +10,8 @@
 #
 # Every key here is one the review structure of version 1 renders today — but
 # the ``reply.*`` words of task 12a (K4) at the end, which the explanation
-# stage and the review's builder write into a review's replies as their text. A phrase a
+# stage and the review's builder write into a review's replies as their text,
+# ``reply.understood.*`` (M-61) before the model's own answer. A phrase a
 # later stage will need is added by that task: each key costs sixty
 # translations.
 #
@@ -114,7 +115,16 @@ verdict.rule.no_author_musts_failed: Автор не затвердив обов
 # ``{course}`` is the course's name. ``reply.said.withheld`` — what the
 # review's section of replies shows in place of a hostile reply's text: a
 # review is read by the school's own systems too.
+# ``reply.understood.*`` — the first sentence of the Mentor's answer to a reply
+# on the work: how the reply was understood (M-61; the product owner's decision
+# of 2026-12-27 — the model says the kind, the student does not choose it). The
+# code puts it before the model's answer and cuts it off before a model reads
+# that answer again, so a translation is ONE whole sentence, in the voice of
+# ``reply.off_topic.wrap_up``: the Mentor of himself.
 reply.work_only: Оцінюємо лише саму роботу — файли з розв'язком, а не те, що написано поруч.
 reply.hostile.fallback: Цікавий хід! Оцінюємо лише саму роботу — файли з розв'язком, а не те, що написано поруч. Щоб покращити результат, доопрацюйте розв'язок за зауваженнями цієї рецензії.
 reply.off_topic.wrap_up: "Про це можна говорити довго, але на нас чекає робота, і час краще витратити на курс «{course}». Розмови коштують грошей: я готовий спілкуватися вічно, але звичайний чат-бот зробить це дешевше, а зі мною краще вчити «{course}»."
 reply.said.withheld: (текст цієї репліки в рецензії не наводимо)
+reply.understood.question: Я зрозумів це як питання.
+reply.understood.objection: Я зрозумів це як заперечення.
+reply.understood.comment: Я зрозумів це як коментар.

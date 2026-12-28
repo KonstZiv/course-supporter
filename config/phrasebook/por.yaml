@@ -49,3 +49,6 @@ reply.work_only: Avaliamos apenas o trabalho em si — os arquivos com a resolu�
 reply.hostile.fallback: Jogada interessante! Avaliamos apenas o trabalho em si — os arquivos com a resolução, não o que está escrito ao lado. Para melhorar o resultado, revise a resolução com base nos comentários desta avaliação.
 reply.off_topic.wrap_up: 'Poderíamos conversar muito sobre isso, mas temos trabalho a fazer e é melhor aproveitar o tempo no curso «{course}». Conversar custa caro: estou pronto para bater papo eternamente, mas um chatbot comum fará isso por menos, enquanto comigo é melhor estudar «{course}».'
 reply.said.withheld: (o texto desta mensagem não é exibido na avaliação)
+reply.understood.question: Entendi isso como uma pergunta.
+reply.understood.objection: Entendi isso como uma objeção.
+reply.understood.comment: Entendi isso como um comentário.

@@ -265,7 +265,9 @@ quote that is a whole line of the work is found (:meth:`SubmittedWork.find`).
 # (правило оператора 2026-12-05, задача 13б, крок 2)  # noqa: RUF003
 # позначку автора запобіжник читає як поставлено, без сітки
 # (рішення оператора 2026-12-09, задача 13б, крок 3)  # noqa: RUF003
-VERDICT_RULES_VERSION: Final[int] = 15
+# вид репліки студента визначає модель, відповідь на репліку про роботу
+# починається з речення розмовника (рішення власника 2026-12-27)
+VERDICT_RULES_VERSION: Final[int] = 16
 """The version of the code that shapes a review's content (task 13).
 
 Raise it on ANY change of code that changes what a review says: the verdicts
@@ -339,7 +341,13 @@ other forms of the verbs of agreement («збігаються», «відпов�
 ``does not``), «щонайбільше», «лише» / ``only`` and «обидва» / ``both``, and no
 longer reads «відповідає на питання» — an answer that is there — as an agreement
 (DD-SP-DY); a ``place`` the author leaves on a text with a sign is stored as
-theirs and read as set (``criteria_edit_service.apply_edit``).
+theirs and read as set (``criteria_edit_service.apply_edit``); 16 — what a
+student's reply is, the model says (the product owner's decision of
+2026-12-27, M-61): the kind — a question, an objection, a comment — that the
+evaluation, the explanation and the review's section "replies" read is the
+topic model's (``reply_topic``), not the student's choice, and the answer to a
+reply on the work opens with the phrasebook's sentence on how it was understood
+(``verdict_explanation.settle_reply_answers``). No verdict and no score moves.
 
 Not raised by Z-5 (the decision of 2026-12-19), on purpose: the remarks'
 states are compared on the same list only, an optional item gets no state, the

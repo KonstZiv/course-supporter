@@ -49,3 +49,6 @@ reply.work_only: We beoordelen alleen het werk zelf — de bestanden met de oplo
 reply.hostile.fallback: Interessante zet! We beoordelen alleen het werk zelf — de bestanden met de oplossing, niet wat erbij geschreven staat. Pas uw oplossing aan op basis van de opmerkingen in deze review om uw resultaat te verbeteren.
 reply.off_topic.wrap_up: 'Hierover kunnen we lang praten, maar er wacht werk op ons en de tijd kan beter besteed worden aan de cursus «{course}». Kletsen kost geld: ik wil best eindeloos blijven praten, maar een gewone chatbot doet dat goedkoper, en met mij kunt u beter «{course}» leren.'
 reply.said.withheld: (de tekst van deze reactie wordt niet vermeld in de review)
+reply.understood.question: Ik heb dit opgevat als een vraag.
+reply.understood.objection: Ik heb dit opgevat als een bezwaar.
+reply.understood.comment: Ik heb dit opgevat als een opmerking.

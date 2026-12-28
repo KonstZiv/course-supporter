@@ -49,3 +49,6 @@ reply.work_only: Vi vurderer kun selve arbeidet – løsningsfilene, og ikke det
 reply.hostile.fallback: Interessant trekk! Vi vurderer kun selve arbeidet – løsningsfilene, og ikke det som er skrevet ved siden av. For å forbedre resultatet, vennligst bearbeid løsningen etter merknadene i denne vurderingen.
 reply.off_topic.wrap_up: 'Dette kan man snakke lenge om, men arbeidet venter, og tiden brukes best på kurset «{course}». Prating koster penger: Jeg kan snakke i det uendelige, men en vanlig chatbot gjør det billigere, og med meg er det bedre å lære «{course}».'
 reply.said.withheld: (teksten i denne replikken vises ikke i vurderingen)
+reply.understood.question: Jeg har forstått dette som et spørsmål.
+reply.understood.objection: Jeg har forstått dette som en innsigelse.
+reply.understood.comment: Jeg har forstått dette som en kommentar.

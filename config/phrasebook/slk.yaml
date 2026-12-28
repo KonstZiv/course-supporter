@@ -49,3 +49,6 @@ reply.work_only: Hodnotíme iba samotnú prácu – súbory s riešením, nie to
 reply.hostile.fallback: Zaujímavý ťah! Hodnotíme iba samotnú prácu – súbory s riešením, nie to, čo je napísané vedľa. Ak chcete zlepšiť výsledok, prepracujte riešenie podľa pripomienok v tejto recenzii.
 reply.off_topic.wrap_up: 'O tom by sa dalo hovoriť dlho, ale čaká nás práca a čas je lepšie venovať kurzu „{course}“. Rozhovory stoja peniaze: ja som ochotný debatovať večne, no bežný četbot to zvládne lacnejšie a so mnou je lepšie študovať „{course}“.'
 reply.said.withheld: (text tejto repliky v recenzii neuvádzame)
+reply.understood.question: Pochopil som to ako otázku.
+reply.understood.objection: Pochopil som to ako námietku.
+reply.understood.comment: Pochopil som to ako komentár.

@@ -14,6 +14,7 @@ phrasebook, without the model.
 from __future__ import annotations
 
 import doctest
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -23,6 +24,7 @@ from course_supporter.homework.reply_humor import HumorStyle, choose_style
 from course_supporter.homework.student_replies import (
     CUT_MARK,
     ENTRY_OVERHEAD_CHARS,
+    MAX_SHOWN_TEXT_CHARS,
     AnswerWay,
     RepliesPlan,
     ThreadEntry,
@@ -398,6 +400,46 @@ class TestHowEachReplyIsAnswered:
         # to answer by time across the threads.
         assert [a.entry.comment_id for a in plan.asked] == ["s2", "s3", "s1"]
         assert plan.to_answer == ("r3", "r1", "r2")
+
+
+class TestTheSentenceBeforeAnAnswer:
+    """The code opens an answer on the work with how the reply was understood;
+    the model that writes the next one is not shown that sentence (M-61)."""
+
+    _UNDERSTOOD = ("I took it as a question.", "I took it as an objection.")
+
+    def _shown(self, answer: str, *, reply: str = "And now?") -> list[str]:
+        first = _reply("s1", 0, answered=True)
+        said = replace(_answer("m1", 1, "s1"), text=answer)
+        plan = plan_replies(
+            [first, said, _reply("s2", 2, parent="s1", text=reply)],
+            styles=_STYLES,
+            course=_COURSE,
+            work_only=_WORK_ONLY,
+            understood=self._UNDERSTOOD,
+        )
+        (thread,) = plan.view.threads
+        return [str(entry.text) for entry in thread.entries]
+
+    @pytest.mark.parametrize("sentence", _UNDERSTOOD)
+    def test_it_is_cut_off_the_start_of_an_earlier_answer(self, sentence: str) -> None:
+        shown = self._shown(f"{sentence} See line 3. {sentence}")
+
+        # Off the start alone: the words inside the answer are the model's.
+        assert shown == ["text of s1", f"See line 3. {sentence}", "And now?"]
+
+    def test_an_answer_without_it_is_shown_as_it_is(self) -> None:
+        assert self._shown("See line 3.")[1] == "See line 3."
+
+    def test_a_students_words_are_never_cut(self) -> None:
+        reply = f"{self._UNDERSTOOD[0]} Is it?"
+
+        assert self._shown("See line 3.", reply=reply)[2] == reply
+
+    def test_it_is_cut_before_the_text_is_measured(self) -> None:
+        answer = "x" * MAX_SHOWN_TEXT_CHARS
+
+        assert self._shown(f"{self._UNDERSTOOD[0]} {answer}")[1] == answer
 
 
 class TestAHostileReplyByItsCategory:

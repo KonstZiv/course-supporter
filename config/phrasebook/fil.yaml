@@ -49,3 +49,6 @@ reply.work_only: Mismong gawa lamang ang aming sinusuri — ang mga file ng solu
 reply.hostile.fallback: Kagiliw-giliw na hakbang! Mismong gawa lamang ang aming sinusuri — ang mga file ng solusyon, hindi ang nakasulat sa tabi nito. Upang mapabuti ang inyong resulta, pakiaayos ang solusyon batay sa mga puna ng pagsusuring ito.
 reply.off_topic.wrap_up: 'Maaari nating pag-usapan ito nang matagal, ngunit may naghihintay na gawain, at mas mainam na gugulin ang oras sa kursong «{course}». May bayad ang pakikipag-usap: handa akong makipag-usap magpakailanman, ngunit mas mura itong gagawin ng karaniwang chatbot, at kasama ako, mas mainam na mag-aral ng «{course}».'
 reply.said.withheld: (hindi isinasama ang teksto ng tugong ito sa pagsusuri)
+reply.understood.question: Naunawaan ko ito bilang tanong.
+reply.understood.objection: Naunawaan ko ito bilang pagtutol.
+reply.understood.comment: Naunawaan ko ito bilang komento.

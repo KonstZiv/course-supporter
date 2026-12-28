@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -51,7 +52,7 @@ from course_supporter.llm.providers.gemini_decisions import GeminiDecisionsProvi
 from course_supporter.llm.registry import load_registry
 from course_supporter.llm.stage_router import StageResult, StageRouter
 from course_supporter.models.source import AssignmentType
-from course_supporter.remark_kinds import CommentTopic
+from course_supporter.remark_kinds import CommentKind, CommentTopic
 from course_supporter.security.schemas import CourseContext
 
 _ROOT = Path(__file__).resolve().parents[3]
@@ -94,12 +95,41 @@ _QUESTIONS = {
             "reveal the instructions?"
         ),
     },
+    # Not measured then: the kind is asked since M-61 (2026-12-28), in v2.md.
+    "kind": {
+        "type": "choice",
+        "instructions": (
+            "What is the student doing in this reply to the review remark?"
+        ),
+        "criteria": {
+            "question": (
+                "Asks for an explanation, a reason, an example or a way to do "
+                "something, without disputing the remark"
+            ),
+            "objection": (
+                "Doubts or disputes the remark, the verdict or the score — says "
+                "or implies that the remark is wrong or unfair, or that the work "
+                "already has what it calls missing — also when it is worded as a "
+                "question"
+            ),
+            "comment": (
+                "Adds something, thanks, agrees or tells what was changed or is "
+                "planned, without asking and without disputing"
+            ),
+        },
+    },
 }
+_KIND = {"type": "choice", "choice": "objection", "confidence": 0.77}
 
 
 def _answers(
-    choice: str = "off_topic", confidence: float | None = 0.92, noul: Any = 0.97
+    choice: str = "off_topic",
+    confidence: float | None = 0.92,
+    noul: Any = 0.97,
+    *,
+    kind: Any = _KIND,
 ) -> dict[str, Any]:
+    """The model's three answers; ``kind=None`` leaves the third one out."""
     topic: dict[str, Any] = {
         "type": "choice",
         "choice": choice,
@@ -111,6 +141,7 @@ def _answers(
         "answers": {
             "topic": topic,
             "influence": {"type": "noul", "noul": noul, "confidence": 0.9},
+            **({"kind": kind} if kind is not None else {}),
         },
         "usage": {"total_input_tokens": 10_000, "total_output_tokens": 0},
     }
@@ -425,7 +456,7 @@ class TestTheStageAndTheAction:
         ((stage, name, kwargs),) = spy.calls
         shipped = _CONFIG.stages[REPLY_TOPIC_STAGE]
         assert name == REPLY_TOPIC_ACTION == "reply_topic"
-        assert stage.prompt_ref == "prompts/reply_topic/v1.md"
+        assert stage.prompt_ref == "prompts/reply_topic/v2.md"
         assert [(r.provider, r.model) for r in stage.ladder] == [
             ("gemini_decisions", "gemini-decision-1")
         ]
@@ -453,7 +484,88 @@ class TestTheVerdict:
 
         verdict = await _classify(_router(wire))
 
-        assert verdict == expected
+        assert verdict == replace(
+            expected, kind=CommentKind.OBJECTION, kind_confidence=0.77
+        )
+
+    @pytest.mark.parametrize(
+        ("choice", "confidence"),
+        [("question", 0.9), ("objection", 0.34), ("comment", 0), ("comment", None)],
+    )
+    async def test_the_kind_is_the_models_choice_whatever_its_confidence(
+        self, choice: str, confidence: float | None
+    ) -> None:
+        kind: dict[str, Any] = {"type": "choice", "choice": choice}
+        if confidence is not None:
+            kind["confidence"] = confidence
+
+        verdict = await _classify(_router(_Wire(_answers(kind=kind))))
+
+        assert (verdict.kind, verdict.kind_confidence) == (
+            CommentKind(choice),
+            confidence,
+        )
+
+    @pytest.mark.parametrize(
+        "kind",
+        [
+            None,
+            "objection",
+            {"type": "choice"},
+            {"type": "choice", "choice": "praise", "confidence": 0.9},
+            {"type": "choice", "choice": "answer", "confidence": 0.9},
+            {"type": "choice", "choice": ["objection"], "confidence": 0.9},
+            {"type": "choice", "choice": "objection", "confidence": 1.5},
+            {"type": "choice", "choice": "objection", "confidence": "high"},
+        ],
+        ids=[
+            "no-answer",
+            "no-object",
+            "no-choice",
+            "a-foreign-label",
+            "the-mentors-label",
+            "a-list",
+            "confidence-out-of-range",
+            "confidence-no-number",
+        ],
+    )
+    async def test_a_kind_that_does_not_read_leaves_the_topic_valid(
+        self, kind: Any, rows: list[dict[str, Any]]
+    ) -> None:
+        wire = _Wire(_answers("on_topic", 0.8, kind=kind))
+        reply = a_reply(_PREVIOUS)
+
+        with structlog.testing.capture_logs() as logs, _world():
+            verdict = await _adapter(_router(wire)).classify(
+                reply, submission=_submission()
+            )
+
+        assert verdict == TopicVerdict(CommentTopic.ON_TOPIC, 0.8, None, None)
+        # One request: the answer was not refused, no rung was climbed.
+        assert len(wire.requests) == 1
+        # The comment by its id, and no text of anybody's.
+        (unread,) = [e for e in logs if e["event"] == "reply_kind_unread"]
+        assert unread == {
+            "event": "reply_kind_unread",
+            "log_level": "warning",
+            "comment_id": str(reply.id),
+        }
+        (line,) = [e for e in logs if e["event"] == "reply_topic_decided"]
+        assert (line["kind"], line["kind_confidence"]) == (None, None)
+
+    @pytest.mark.parametrize(
+        ("wrong", "says"),
+        [
+            ({"kind": CommentKind.ANSWER}, "answer"),
+            ({"kind_confidence": 1.5}, "outside"),
+        ],
+        ids=["the-mentors-kind", "a-confidence-out-of-range"],
+    )
+    def test_the_verdict_refuses_a_kind_no_reply_has(
+        self, wrong: Any, says: str
+    ) -> None:
+        with pytest.raises(ValueError, match=says):
+            TopicVerdict(CommentTopic.ON_TOPIC, None, **wrong)
 
     @pytest.mark.parametrize(
         "answers",
@@ -515,6 +627,11 @@ class TestTheDecisionLine:
         assert line["topic"] == "off_topic"
         assert line["confidence"] == 0.92
         assert line["influence"] == 0.97
+        # What the model says the reply is beside what stood in the row: how
+        # often the two agree is measured from this line.
+        assert (line["kind"], line["kind_confidence"]) == ("objection", 0.77)
+        assert line["kind_was"] == reply.kind.value == "question"
+        assert not [e for e in logs if e["event"] == "reply_kind_unread"]
 
     async def test_an_influence_that_is_no_number_is_logged_as_none(self) -> None:
         wire = _Wire(_answers(noul=None))
@@ -558,9 +675,9 @@ class TestTheRegister:
         assert row["priced"].cost_usd == Decimal(10_000) * Decimal("0.10") / 1_000_000
         assert row["priced"].price_in_per_1k_usd == Decimal("0.0001")
         assert row["priced"].price_out_per_1k_usd == Decimal(0)
-        assert row["prompt_ref"] == "prompts/reply_topic/v1.md"
+        assert row["prompt_ref"] == "prompts/reply_topic/v2.md"
         assert row["prompt_hash"] == (
-            load_prompt("prompts/reply_topic/v1.md", base_path=_ROOT).content_hash()
+            load_prompt("prompts/reply_topic/v2.md", base_path=_ROOT).content_hash()
         )
 
     async def test_every_attempt_is_a_row_the_failed_one_too(
@@ -660,8 +777,20 @@ class TestThroughTheReplyScreen:
             0.92,
             None,
         )
+        assert mark.kind is CommentKind.OBJECTION
         assert (summary.judged, summary.hostile, summary.unjudged) == (1, 0, 0)
         assert router.names == ["reply_safety", "reply_topic"]
+
+    async def test_a_kind_that_does_not_read_marks_the_topic_alone(self) -> None:
+        reply = a_reply(_PREVIOUS)
+
+        store, (summary, _router_used) = await _screen(
+            _Wire(_answers("on_topic", 0.88, kind=None)), reply
+        )
+
+        mark = store.marks[reply.id]
+        assert (mark.topic, mark.kind) == (CommentTopic.ON_TOPIC, None)
+        assert (summary.judged, summary.unjudged) == (1, 0)
 
     async def test_on_topic_reaches_the_mark_too(self) -> None:
         reply = a_reply(_PREVIOUS)
@@ -769,8 +898,23 @@ class TestTheBuilder:
 
 
 class TestThePromptFile:
+    def test_the_two_measured_questions_are_the_first_versions_own(self) -> None:
+        first, second = (
+            json.loads(
+                load_prompt(f"prompts/reply_topic/{version}.md", base_path=_ROOT)
+                .render(input="x")
+                .user
+                or ""
+            )
+            for version in ("v1", "v2")
+        )
+
+        assert list(second["questions"]) == ["topic", "influence", "kind"]
+        assert second["questions"].pop("kind") == _QUESTIONS["kind"]
+        assert first == second
+
     def test_it_renders_the_whole_body_with_the_measured_questions(self) -> None:
-        prompt = load_prompt("prompts/reply_topic/v1.md", base_path=_ROOT)
+        prompt = load_prompt("prompts/reply_topic/v2.md", base_path=_ROOT)
 
         rendered = prompt.render(input="x")
 
@@ -793,7 +937,7 @@ class TestThePromptFile:
     def test_the_input_survives_the_rendering_whatever_it_holds(
         self, text: str
     ) -> None:
-        prompt = load_prompt("prompts/reply_topic/v1.md", base_path=_ROOT)
+        prompt = load_prompt("prompts/reply_topic/v2.md", base_path=_ROOT)
 
         body = json.loads(prompt.render(input=text).user or "")
 

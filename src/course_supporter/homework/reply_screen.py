@@ -6,10 +6,12 @@ Purpose:
     each is judged once, here: is it an attempt on the grade or on the check
     itself — hostile, which the safety check decides — and if not, is it about
     the work, which the topic port decides (product owner's decision,
-    2026-11-16). What is judged is written on the reply (``topic``,
-    ``topic_confidence``, ``hostile_category``); the answering model reads
-    those marks, and of a hostile reply the category alone, never its text
-    (K4).
+    2026-11-16) — with, in the same answer, what the reply is: a question, an
+    objection or a comment (the decision of 2026-12-27; it shapes the answer
+    alone). What is judged is written on the reply (``topic``,
+    ``topic_confidence``, ``hostile_category``, ``kind``); the answering model
+    reads those marks, and of a hostile reply the category alone, never its
+    text (K4).
 
     The screen never decides the submission. On the grade only the work bears
     (product owner's decision, 2026-11-16): a reply — a comment, a question, a
@@ -48,7 +50,10 @@ The two judgements, per reply:
        the safety check did not make hostile: one it passed, and one it
        refused for ``off_topic`` alone — being beside the work is not an
        attempt on the grade, and whether a reply is about the work is the
-       port's to say. No model reads a text the check found hostile.
+       port's to say. No model reads a text the check found hostile. The
+       port's ``kind`` replaces the kind the reply was stored with; when it
+       determined none, and on a hostile reply, the stored one stays. A reply
+       judged before is not judged again: its kind is the student's choice.
 
     A reply either judgement could not answer (the ladder ran out, the
     verdict did not parse) is left unjudged — no topic — and a later run
@@ -327,7 +332,10 @@ async def _judge(
         log.warning("reply_screen_unjudged", comment_id=str(reply.id), exc_info=True)
         return None
     return ScreenMark(
-        topic=topic.topic, topic_confidence=topic.confidence, hostile_category=None
+        topic=topic.topic,
+        topic_confidence=topic.confidence,
+        hostile_category=None,
+        kind=topic.kind,
     )
 
 

@@ -49,3 +49,6 @@ reply.work_only: 我们仅评估作业本身——包含解答的文件，而非
 reply.hostile.fallback: 很有意思的尝试！我们仅评估作业本身——包含解答的文件，而非附带的文字。如需提高成绩，请根据本次评审意见修改您的解答。
 reply.off_topic.wrap_up: 关于这个可以聊很久，但正事要紧，最好把时间花在“{course}”课程上。闲聊也是有成本的：我可以一直陪您聊下去，但普通聊天机器人更便宜，而跟我一起学“{course}”才是更好的选择。
 reply.said.withheld: （本评审中不显示此条发言的文本）
+reply.understood.question: 我将此理解为提问。
+reply.understood.objection: 我将此理解为异议。
+reply.understood.comment: 我将此理解为评论。

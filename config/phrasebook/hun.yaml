@@ -49,3 +49,6 @@ reply.work_only: Kizárólag magát a munkát értékeljük – a megoldást tar
 reply.hostile.fallback: Érdekes próbálkozás! Kizárólag magát a munkát értékeljük – a megoldást tartalmazó fájlokat, nem pedig a mellé írt szöveget. Az eredmény javításához dolgozza át a megoldást az értékelés észrevételei alapján.
 reply.off_topic.wrap_up: 'Erről hosszan lehetne beszélni, de munka vár ránk, és az időt érdemesebb a(z) „{course}” kurzusra fordítani. A csevegés pénzbe kerül: készen állok a végtelenségig beszélgetni, de egy hagyományos chatbot ezt olcsóbban megteszi, velem pedig jobb a(z) „{course}” kurzust tanulni.'
 reply.said.withheld: (e hozzászólás szövegét nem jelenítjük meg az értékelésben)
+reply.understood.question: Ezt kérdésként értelmeztem.
+reply.understood.objection: Ezt ellenvetésként értelmeztem.
+reply.understood.comment: Ezt megjegyzésként értelmeztem.

@@ -185,8 +185,9 @@ async def _rows(sessions: Sessions, model: Any, *where: Any) -> list[dict[str, A
         ("a", 2, "bca"),
         ("b", 1, "abc"),
         ("a", 99, "bca"),
+        ("a", 10**30, "bca"),
     ],
-    ids=["up", "down-one", "down-to-the-end", "same-place", "past-the-end"],
+    ids=["up", "down-one", "down-to-the-end", "same-place", "past-the-end", "huge"],
 )
 async def test_a_material_takes_its_new_place(
     course: Course, name: str, place: int, after: str

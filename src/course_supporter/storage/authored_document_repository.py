@@ -299,7 +299,7 @@ class AuthoredDocumentRepository:
         if entry not in materials:
             return None
         materials.remove(entry)
-        materials.insert(new_order, entry)
+        materials.insert(min(new_order, len(materials)), entry)
         for place, material in enumerate(materials):
             if material.order != place:
                 material.order = place

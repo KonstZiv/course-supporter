@@ -8,6 +8,7 @@ and the size the composition is priced on. The reads of the input itself are in
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import replace
 from typing import Any
 
@@ -45,6 +46,21 @@ class TestTheFingerprint:
         assert len(made) == 64
         assert made.startswith("a1:")
         int(made.removeprefix("a1:"), 16)
+
+    def test_the_recipe_is_locked(self) -> None:
+        """Taken by hand from the five things the author gives and nothing else
+        — no prompt, no concepts. Another recipe takes another prefix, or every
+        stored list would read as composed before a change."""
+        canonical = (
+            '{"author_guide":"Методичка\\n\\nНе вимагайте type hints.",'
+            '"common_mistakes":["немає базового випадку"],'
+            '"learning_objectives":["писати рекурсію"],'
+            '"node_description":"Рекурсія в Python.",'
+            '"success_criteria":["є базовий випадок"]}'
+        )
+
+        digest = hashlib.sha256(canonical.encode()).hexdigest()
+        assert input_fingerprint(_GIVEN) == f"a1:{digest[:61]}"
 
     @pytest.mark.parametrize(
         ("field", "value"),

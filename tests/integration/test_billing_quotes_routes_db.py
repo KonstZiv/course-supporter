@@ -74,6 +74,7 @@ from course_supporter.storage.orm import (
 from course_supporter.storage.task_criteria_list_repository import (
     TaskCriteriaListRepository,
 )
+from tests._helpers.author_guide import add_material
 from tests._helpers.billing_cleanup import drop_billing_of_tenant
 from tests._helpers.course_node_factory import make_root_course_node
 from tests._helpers.path_config import shipped_without_replies
@@ -1521,3 +1522,35 @@ class TestTheSameWorkInAnotherLanguage:
                 )
             ).all()
         assert len(stored) == 1  # the earlier attempt alone; nothing new
+
+
+# ── The author's guide in the price (M-66) ────────────────────────────
+
+
+async def _add_guide(
+    session_factory: async_sessionmaker[AsyncSession], world: World, chars: int
+) -> None:
+    """A guide of ``chars`` characters in the task's section, its name included."""
+    async with session_factory() as session:
+        await add_material(
+            session,
+            node_id=world.course_id,
+            root_id=world.course_id,
+            title="М",
+            text="х" * (chars - len("М\n\n")),
+        )
+        await session.commit()
+
+
+@pytest.mark.usefixtures("signed_in")
+class TestTheGuideInThePrice:
+    @pytest.mark.xfail(strict=True, reason="M-66: the price knows no guide")
+    async def test_a_guide_raises_the_price_shown(
+        self, session_factory: async_sessionmaker[AsyncSession], world: World
+    ) -> None:
+        without = await _estimate_work(world)
+        await _add_guide(session_factory, world, 21_600)
+
+        with_guide = await _estimate_work(world)
+
+        assert with_guide["price_units"] > without["price_units"] > 0

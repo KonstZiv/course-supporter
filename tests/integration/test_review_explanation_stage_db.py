@@ -123,6 +123,7 @@ from course_supporter.storage.task_criteria_list_repository import (
 from course_supporter.storage.task_criteria_override_repository import (
     TaskCriteriaOverrideRepository,
 )
+from tests._helpers.author_guide import GUIDE_MARK, add_material
 from tests._helpers.course_node_factory import make_root_course_node
 
 pytestmark = pytest.mark.requires_db
@@ -2025,3 +2026,32 @@ class TestAReadOfTheEarlierWorkThatFailsInTheDatabase:
         assert outcome == StageOutcome.ok()
         (request,) = router.requests
         assert request["render"]["work_changes"] == []
+
+
+class TestTheAuthorsGuide:
+    """The guide of the task's section, in the request that writes the review (M-66)."""
+
+    @pytest.mark.xfail(strict=True, reason="M-66: the explanation reads no guide")
+    async def test_the_request_carries_the_guide(
+        self,
+        db_session: AsyncSession,
+        submission: HomeworkSubmission,
+        doc: AuthoredDocument,
+    ) -> None:
+        source_id = await _authors_list(db_session, doc)
+        await _verdicts(
+            db_session, submission, layer=CriteriaLayer.AUTHOR, source_id=source_id
+        )
+        await add_material(
+            db_session, node_id=doc.course_node_id, root_id=doc.course_root_id
+        )
+        router = _Router(_answer())
+        context = _context(db_session, router, submission)
+
+        assert await explain_verdicts(context, execution=_execution(context)) == (
+            StageOutcome.ok()
+        )
+
+        (request,) = router.requests
+        rendered = load_prompt(context.stage.prompt_ref).render(**request["render"])
+        assert GUIDE_MARK in (rendered.user or "")

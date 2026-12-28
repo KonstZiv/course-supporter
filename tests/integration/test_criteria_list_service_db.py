@@ -64,7 +64,7 @@ from course_supporter.llm.finish_reason import FinishReason
 from course_supporter.llm.ladder_config import load_ladder_config
 from course_supporter.llm.providers.base import LLMProvider
 from course_supporter.llm.registry import load_registry
-from course_supporter.llm.schemas import LLMResponse
+from course_supporter.llm.schemas import LLMRequest, LLMResponse
 from course_supporter.llm.stage_router import StageRouter
 from course_supporter.storage.document_summary_repository import (
     DocumentSummaryRepository,
@@ -84,6 +84,7 @@ from course_supporter.storage.task_criteria_list_repository import (
 from course_supporter.storage.task_criteria_override_repository import (
     TaskCriteriaOverrideRepository,
 )
+from tests._helpers.author_guide import GUIDE_MARK, add_material
 from tests._helpers.course_node_factory import make_root_course_node
 
 pytestmark = pytest.mark.requires_db
@@ -1029,3 +1030,57 @@ class TestInput:
 
         assert composer.last is not None
         assert composer.last["node_description"] == "The author's words."
+
+
+# ── The author's guide and expectations (M-66) ──────────────────────
+
+
+async def _composed_request(
+    session_factory: async_sessionmaker[AsyncSession], task_id: uuid.UUID
+) -> LLMRequest:
+    """The one request the real agent and router send for ``task_id``'s list."""
+    answering = _provider(
+        '{"criteria": [{"text": "t", "evidence": "e", "weight": "must",'
+        ' "check_method": "model_verdict", "scope": "work"}]}',
+        FinishReason.STOP,
+        tokens_out=300,
+    )
+    router = StageRouter(
+        load_ladder_config(Path("config")),
+        {"deepseek_thinking": answering, "dashscope": answering, "deepseek": answering},
+        registry=load_registry(Path("config/external_services.yaml")),
+    )
+    result = await _service(
+        session_factory, CriteriaDecomposerAgent(router)
+    ).get_or_compose(task_id)
+    assert isinstance(result, CriteriaInForce)
+    answering.complete.assert_awaited_once()
+    request: LLMRequest = answering.complete.await_args.args[0]
+    return request
+
+
+class TestTheAuthorsGuide:
+    @pytest.mark.xfail(
+        strict=True, reason="M-66: the composition reads neither the guide nor fields"
+    )
+    async def test_the_request_carries_the_guide_and_the_three_fields(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        course: dict[str, uuid.UUID],
+    ) -> None:
+        async with session_factory() as session:
+            await add_material(session, node_id=course["node"], root_id=course["root"])
+            await session.commit()
+        await _add_final(
+            session_factory,
+            course["node"],
+            description="Recursion in Python.",
+            learning_objectives=["ЦІЛЬ: писати рекурсію"],
+            success_criteria=["КРИТЕРІЙ: є базовий випадок"],
+            common_mistakes=["ПОМИЛКА: немає базового випадку"],
+        )
+
+        request = await _composed_request(session_factory, course["task"])
+
+        for given in (GUIDE_MARK, "ЦІЛЬ:", "КРИТЕРІЙ:", "ПОМИЛКА:"):
+            assert given in request.prompt, given

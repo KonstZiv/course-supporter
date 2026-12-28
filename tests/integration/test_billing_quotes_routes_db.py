@@ -451,21 +451,24 @@ class TestReviewEstimate:
             SubmissionState.REPEAT_WITHOUT_REPLIES, config=shipped_without_replies()
         )
 
-    async def test_a_test_is_free_with_a_balance_and_closed_without(
+    async def test_a_test_is_free_and_open_whatever_the_balance(
         self, session_factory: async_sessionmaker[AsyncSession], world: World
     ) -> None:
         url = f"/api/v1/portal/tasks/{world.test_id}/estimate"
         async with _client() as client:
             empty = (await client.post(url)).json()
-            await buy(session_factory, world.student, 1)
+            await buy(session_factory, world.student, 3)
             funded = (await client.post(url)).json()
 
-        assert (empty["price_units"], empty["enough"], empty["missing_units"]) == (
-            0,
-            False,
-            1,
-        )
-        assert (funded["price_units"], funded["enough"]) == (0, True)
+        assert [
+            (
+                body["price_units"],
+                body["available_units"],
+                body["enough"],
+                body["missing_units"],
+            )
+            for body in (empty, funded)
+        ] == [(0, 0, True, 0), (0, 3, True, 0)]
 
     async def test_charging_off_or_test_mode_refuses_nothing(
         self, world: World, monkeypatch: pytest.MonkeyPatch

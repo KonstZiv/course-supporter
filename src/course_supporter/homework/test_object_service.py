@@ -411,7 +411,9 @@ class TestObjectService:
 
         A submission's step once its review is out: for the version it was taken
         for — not the newest — in the review's language (task 07b, decisions 13
-        and 14). A stuck version is asked for again; a failed one is not, so a
+        and 14). Which languages a submission may ask for is its caller's rule
+        (:data:`~course_supporter.homework.test_result.EXPLANATION_LANGUAGES`),
+        not checked here. A stuck version is asked for again; a failed one is not, so a
         generation that keeps failing is not paid for once per submission.
 
         A version where the author wrote a non-blank explanation for every

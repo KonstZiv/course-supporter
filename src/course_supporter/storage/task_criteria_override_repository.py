@@ -13,6 +13,7 @@ The caller owns the transaction: every method flushes and none commits.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Collection
 from datetime import UTC, datetime
 from typing import Any, Final
 
@@ -47,6 +48,22 @@ class TaskCriteriaOverrideRepository:
             .execution_options(populate_existing=True)
         )
         return (await self._session.execute(stmt)).scalar_one_or_none()
+
+    async def live_among(
+        self, authored_document_ids: Collection[uuid.UUID]
+    ) -> dict[uuid.UUID, TaskCriteriaOverride]:
+        """The live edits of these tasks, by task — one query for a whole tree.
+
+        A task without one is absent. No ids, no query.
+        """
+        if not authored_document_ids:
+            return {}
+        stmt = select(TaskCriteriaOverride).where(
+            TaskCriteriaOverride.authored_document_id.in_(authored_document_ids),
+            TaskCriteriaOverride.deleted_at.is_(None),
+        )
+        rows = (await self._session.execute(stmt)).scalars()
+        return {row.authored_document_id: row for row in rows}
 
     async def replace(
         self,

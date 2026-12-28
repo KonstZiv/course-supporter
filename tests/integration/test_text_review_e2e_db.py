@@ -62,7 +62,7 @@ from course_supporter.api.routes._portal_shared import (
     curated_presentation,
     curated_verdict,
 )
-from course_supporter.api.schemas import PortalVerdict
+from course_supporter.api.schemas import PortalPassRule, PortalVerdict
 from course_supporter.api.tasks import arq_process_homework
 from course_supporter.criteria_kinds import CriteriaLayer
 from course_supporter.funds_port import (
@@ -885,7 +885,11 @@ class TestAFirstSubmissionIsReviewedFromItsVerdicts:
         assert payload.review.review_text == submission.review_markdown
         assert curated_verdict(
             submission.review_result, score=submission.score
-        ) == PortalVerdict(passed=False, correctness="partially_correct")
+        ) == PortalVerdict(
+            passed=False,
+            correctness="partially_correct",
+            pass_rule=PortalPassRule(threshold=80, required_unmet=False),
+        )
 
         # ── After delivery: two criteria not met, neither linked (K6) ──
         assert await _metrics(session_factory, submission_id) == [(0.0, None)]

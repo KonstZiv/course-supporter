@@ -1,0 +1,142 @@
+"""What the course tree tells of a step before it is opened.
+
+Purpose:
+    The page of a lesson shows what each step is: what the task is about, the
+    score it needs, how long a video lasts, how many slides or questions there
+    are. :func:`load_step_facts` collects this for the documents of one tree.
+
+Interface:
+    :class:`StepFacts` — one document's facts; ``None`` in a field means the
+    server does not know, and the portal shows nothing.
+    :func:`load_step_facts` — the facts of many documents by their ids.
+
+Reads:
+    One query for each kind of fact, over the documents it applies to, whatever
+    the size of the course — and none when it applies to no document. What the
+    published tests ask is read by the caller, who needs it to choose which
+    tests are shown at all.
+
+A task's description is its author's paragraph only
+(:mod:`~course_supporter.homework.task_brief`): the one a model wrote of the
+task can hint at the answer.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Collection, Mapping
+from dataclasses import dataclass, replace
+from typing import Final
+
+import structlog
+from pydantic import ValidationError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from course_supporter.homework.criteria_form import author_musts
+from course_supporter.homework.criteria_list_service import author_edit_in_force
+from course_supporter.homework.criteria_verdicts import (
+    PASS_THRESHOLD_AUTHOR_MUSTS,
+    PASS_THRESHOLD_NO_AUTHOR_MUSTS,
+)
+from course_supporter.homework.task_brief import brief_of
+from course_supporter.homework.task_context import load_task_openings
+from course_supporter.models.source import AssignmentType, SourceType
+from course_supporter.models.stored_read import problems_without_values
+from course_supporter.storage.job_repository import JobRepository
+from course_supporter.storage.orm import AuthoredDocument, TaskCriteriaOverride
+from course_supporter.storage.task_criteria_override_repository import (
+    TaskCriteriaOverrideRepository,
+)
+from course_supporter.storage.test_object_repository import PublishedTest
+
+logger = structlog.get_logger()
+
+# The tasks judged by a criteria list; a test is counted by its own pass mark.
+_JUDGED_BY_CRITERIA: Final = frozenset(
+    {
+        AssignmentType.SHORT_TASK.value,
+        AssignmentType.TASK.value,
+        AssignmentType.PROJECT.value,
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class StepFacts:
+    """What is known of one document; the fields are ``PortalMaterialItem``'s."""
+
+    brief: str | None = None
+    pass_threshold: int | None = None
+    has_required_criteria: bool = False
+    duration_sec: int | None = None
+    slide_count: int | None = None
+    question_count: int | None = None
+
+
+NO_FACTS: Final = StepFacts()
+
+
+async def load_step_facts(
+    session: AsyncSession,
+    documents: Collection[AuthoredDocument],
+    published: Mapping[uuid.UUID, PublishedTest],
+) -> dict[uuid.UUID, StepFacts]:
+    """The facts of each of ``documents``, by its id.
+
+    ``published`` — the latest version of each published test among them.
+    """
+    judged = {d.id for d in documents if d.task_type in _JUDGED_BY_CRITERIA}
+    texts = {d.id for d in documents if d.source_type == SourceType.TEXT.value}
+    videos = {d.id for d in documents if d.source_type == SourceType.VIDEO.value}
+
+    openings = await load_task_openings(session, judged & texts)
+    edits = await TaskCriteriaOverrideRepository(session).live_among(judged)
+    durations = await JobRepository(session).latest_ingest_durations(videos)
+
+    facts: dict[uuid.UUID, StepFacts] = {}
+    for document in documents:
+        found = NO_FACTS
+        if document.id in judged:
+            found = _pass_rule(document, edits.get(document.id))
+        elif (test := published.get(document.id)) is not None:
+            found = StepFacts(
+                pass_threshold=test.pass_threshold, question_count=test.question_count
+            )
+        duration = durations.get(document.id)
+        slides = (
+            document.slide_keys
+            if document.source_type == SourceType.PRESENTATION.value
+            else None
+        )
+        facts[document.id] = replace(
+            found,
+            brief=brief_of(openings.get(document.id, "")),
+            duration_sec=None if duration is None else round(duration),
+            slide_count=len(slides) if slides else None,
+        )
+    return facts
+
+
+def _pass_rule(
+    document: AuthoredDocument, edit: TaskCriteriaOverride | None
+) -> StepFacts:
+    """The score the task needs, and whether the author made criteria mandatory.
+
+    The threshold ``criteria_verdicts.pass_decision`` will use: the lower one
+    only when the author's edit in force has a "must" of the author's own. An
+    edit that does not read leaves the threshold unknown, and is logged.
+    """
+    try:
+        in_force = author_edit_in_force(document, edit)
+    except ValidationError as exc:
+        logger.error(
+            "criteria_override_invalid",
+            authored_document_id=str(document.id),
+            problems=problems_without_values(exc),
+        )
+        return NO_FACTS
+    if in_force is not None and author_musts(in_force.criteria):
+        return StepFacts(
+            pass_threshold=PASS_THRESHOLD_AUTHOR_MUSTS, has_required_criteria=True
+        )
+    return StepFacts(pass_threshold=PASS_THRESHOLD_NO_AUTHOR_MUSTS)

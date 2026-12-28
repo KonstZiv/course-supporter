@@ -2670,6 +2670,20 @@ class WrittenTestPublicationResponse(BaseModel):
     )
 
 
+class PortalPassRule(BaseModel):
+    """The rule that decided a verdict, as the review recorded it.
+
+    A work scored above ``threshold`` may still not pass: ``required_unmet``
+    says that is because of a mandatory criterion, not the score.
+    """
+
+    threshold: int = Field(description="The score the work needed, whole percent.")
+    required_unmet: bool = Field(
+        description="True when the work did not pass because a criterion the "
+        "author made mandatory is not met."
+    )
+
+
 class PortalVerdict(BaseModel):
     """Caller-facing verdict shown to the student (Phase 6 T2 read-path).
 
@@ -2685,6 +2699,12 @@ class PortalVerdict(BaseModel):
     passed: bool = Field(description="Whether the submission meets the bar.")
     correctness: str = Field(
         description="Coarse correctness (correct / partially_correct / incorrect)."
+    )
+    pass_rule: PortalPassRule | None = Field(
+        default=None,
+        description="The pass rule of the task's criteria, as it decided this "
+        "verdict; null for a test and for a review written before the rule was "
+        "recorded.",
     )
 
 
@@ -3605,10 +3625,13 @@ class PortalMaterialItem(BaseModel):
 
     ``kind`` discriminates (mirroring the T3 descriptor so the FE consumes one
     flat contract): ``material`` (``task_type`` IS NULL) carries no overlay;
-    ``task`` (``task_type`` IS NOT NULL) carries the submission overlay and no
-    ``description``.
+    ``task`` (``task_type`` IS NOT NULL) carries the submission overlay, and its
+    ``description`` is its author's words only.
     ``task_type`` and ``base`` (KD18 P5) let the portal render the project
     affordance (base download + echo) without a second call.
+    ``pass_threshold``, ``has_required_criteria``, ``duration_sec``,
+    ``slide_count`` and ``question_count`` say what the step is before it is
+    opened; null means the server does not know, and nothing is to be shown.
     """
 
     id: uuid.UUID
@@ -3623,8 +3646,9 @@ class PortalMaterialItem(BaseModel):
     )
     description: str | None = Field(
         default=None,
-        description="What a reading material is about, from its summary; null "
-        "without one, and always null when ``kind=task``.",
+        description="What the document is about. A reading material: from its "
+        "summary. A task: the paragraph its author started with «Коротко:», as "
+        "plain text of at most 600 characters. Null without one.",
     )
     source_type: str = Field(description="video / presentation / text / web / audio.")
     order: int = Field(description="0-based position among sibling documents.")
@@ -3649,6 +3673,27 @@ class PortalMaterialItem(BaseModel):
         "(task 07): show the questions of GET /portal/tasks/{id}/test instead of "
         "a file upload. False for every other document — and for a test while "
         "tests are still answered with a file.",
+    )
+    pass_threshold: int | None = Field(
+        default=None,
+        description="The score that passes this task, whole percent. A test: the "
+        "pass mark of its latest published version, null when its author set "
+        "none. Null for a material.",
+    )
+    has_required_criteria: bool = Field(
+        default=False,
+        description="True when the task has criteria its author made mandatory: "
+        "the score alone does not pass it.",
+    )
+    duration_sec: int | None = Field(
+        default=None, description="A video's length in whole seconds."
+    )
+    slide_count: int | None = Field(
+        default=None, description="How many slides a presentation has."
+    )
+    question_count: int | None = Field(
+        default=None,
+        description="How many questions the latest published version of a test has.",
     )
 
 

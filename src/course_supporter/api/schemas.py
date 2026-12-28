@@ -20,6 +20,7 @@ from pydantic import (
     model_validator,
 )
 
+from course_supporter.auth.student_passwords import MAX_PASSWORD_LENGTH
 from course_supporter.billing.statement import StatementLineKind
 from course_supporter.criteria_kinds import CriteriaLayer
 from course_supporter.email_address import single_email_address
@@ -1768,7 +1769,11 @@ class PortalLoginRequest(BaseModel):
 
     tenant_id: uuid.UUID = Field(description="Tenant the student belongs to.")
     login: str = Field(min_length=1, max_length=200, description="Student login.")
-    password: str = Field(min_length=1, description="Student password (plaintext).")
+    password: str = Field(
+        min_length=1,
+        max_length=MAX_PASSWORD_LENGTH,
+        description="Student password (plaintext).",
+    )
 
 
 class PortalLoginResponse(BaseModel):
@@ -1898,6 +1903,7 @@ class RecoveryEmailRequest(BaseModel):
     current_password: str | None = Field(
         default=None,
         min_length=1,
+        max_length=MAX_PASSWORD_LENGTH,
         description="The student's current password (plaintext). Needed when "
         "``email`` differs from the stored address or none is stored; without "
         "it — 403 ``current_password_required``. Not needed to mail the "
@@ -1946,13 +1952,17 @@ class ForgotPasswordRequest(BaseModel):
 class ResetPasswordRequest(BaseModel):
     """Request body for POST /portal/password/reset (public).
 
-    ``password`` carries the schema floor only (``min_length=1``); the real
-    minimum-length policy is enforced at hash time (argon2id), mapping a weak
-    password to 422 — mirroring provisioning.
+    The schema bounds ``password`` from above; the minimum-length policy is
+    checked by the route, before the token, mapping a weak password to 422 as
+    provisioning does.
     """
 
     token: str = Field(min_length=1, description="The password-reset token.")
-    password: str = Field(min_length=1, description="New password (plaintext).")
+    password: str = Field(
+        min_length=1,
+        max_length=MAX_PASSWORD_LENGTH,
+        description="New password (plaintext).",
+    )
 
 
 class ProvisionStudentRequest(BaseModel):
@@ -1984,6 +1994,7 @@ class ProvisionStudentRequest(BaseModel):
     login: str = Field(min_length=1, max_length=200, description="Portal login.")
     password: str = Field(
         min_length=1,
+        max_length=MAX_PASSWORD_LENGTH,
         description="Portal password (plaintext; only the argon2id hash is "
         "stored). Must meet the minimum-length policy.",
     )
@@ -2014,12 +2025,16 @@ class SetStudentPasswordRequest(BaseModel):
     """Request body for POST /students/{id}/password (DD-6-J, scope PREP).
 
     Author-side password reset — the fallback path when a student has no
-    confirmed recovery email. Schema floor only (``min_length=1``); the real
+    confirmed recovery email. The schema bounds the length from above; the
     minimum-length policy is enforced at hash time (argon2id, mapping a weak
     password to 422), exactly as provisioning does.
     """
 
-    password: str = Field(min_length=1, description="New portal password (plaintext).")
+    password: str = Field(
+        min_length=1,
+        max_length=MAX_PASSWORD_LENGTH,
+        description="New portal password (plaintext).",
+    )
 
 
 #: Who made an enrollment (O-1): ``student_enrollments.source``.
@@ -2204,7 +2219,7 @@ class JoinSignupRequest(BaseModel):
     login: str = Field(min_length=1, max_length=200, description="Portal login.")
     password: str = Field(
         min_length=1,
-        max_length=1024,
+        max_length=MAX_PASSWORD_LENGTH,
         description="Portal password (plaintext; only the argon2id hash is "
         "kept). Must meet the minimum-length policy (422 otherwise).",
     )
@@ -2291,7 +2306,9 @@ class PortalEmailLoginRequest(BaseModel):
 
     email: JoinEmail
     password: str = Field(
-        min_length=1, max_length=1024, description="Password (plaintext)."
+        min_length=1,
+        max_length=MAX_PASSWORD_LENGTH,
+        description="Password (plaintext).",
     )
     tenant_id: uuid.UUID | None = Field(
         default=None, description="The tenant chosen from ``choose``."

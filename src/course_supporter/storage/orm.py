@@ -400,6 +400,11 @@ class CourseNode(SoftDeleteMixin, Base):
         back_populates="node",
         cascade="save-update, merge",
         foreign_keys="AuthoredDocument.course_node_id",
+        # The order every reader of a node's materials keeps, as
+        # ``AuthoredDocumentRepository.get_for_node`` does: the author's
+        # ``order``, then the older one, then the id.
+        order_by="(AuthoredDocument.order, AuthoredDocument.created_at, "
+        "AuthoredDocument.id)",
     )
 
 

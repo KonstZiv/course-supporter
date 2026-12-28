@@ -426,7 +426,8 @@ class CourseNodeRepository:
         tenant_id: uuid.UUID | None = None,
     ) -> list[CourseNode]:
         """Subtree variant that eager-loads ONLY active (non-soft-deleted)
-        ``AuthoredDocument`` rows per node.
+        ``AuthoredDocument`` rows per node, in their order (the relationship's:
+        ``order``, ``created_at``, id).
 
         Soft-deleted documents stay in the database for cascade + audit
         per the Phase 1 KD3 contract. User-facing endpoints must NOT
@@ -637,7 +638,9 @@ class CourseNodeRepository:
         """Move a node to a new position among its siblings.
 
         Shifts other siblings to make room. Order values are
-        renumbered 0, 1, 2, ... after the operation.
+        renumbered 0, 1, 2, ... after the operation. Soft-deleted siblings
+        take no place and keep their number: the database refuses any
+        UPDATE of a soft-deleted row.
 
         Args:
             node_id: UUID of the node to reorder.
@@ -647,7 +650,8 @@ class CourseNodeRepository:
             Updated CourseNode.
 
         Raises:
-            ValueError: If node not found or new_order is negative.
+            ValueError: If node not found (or soft-deleted), or new_order is
+                negative.
         """
         if new_order < 0:
             msg = f"new_order must be non-negative, got {new_order}"
@@ -658,13 +662,14 @@ class CourseNodeRepository:
             msg = f"CourseNode not found: {node_id}"
             raise ValueError(msg)
 
-        # Get siblings (including this node), ordered
+        # Get live siblings (including this node), ordered
         # SQLAlchemy translates `column == None` to `IS NULL`
         stmt = (
             select(CourseNode)
             .where(
                 CourseNode.parent_id == node.parent_id,
                 CourseNode.tenant_id == node.tenant_id,
+                CourseNode.deleted_at.is_(None),
             )
             .order_by(
                 CourseNode.order.asc().nulls_last(),
@@ -673,6 +678,9 @@ class CourseNodeRepository:
         )
         result = await self._session.execute(stmt)
         siblings = list(result.scalars().all())
+        if node not in siblings:
+            msg = f"CourseNode not found: {node_id}"
+            raise ValueError(msg)
 
         # Remove node from current position
         siblings = [s for s in siblings if s.id != node_id]

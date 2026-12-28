@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import func, select, update
+from sqlalchemy import ColumnElement, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from course_supporter.storage.orm import StudentCredentialToken
@@ -61,6 +61,32 @@ class StudentCredentialTokenRepository:
             stmt = stmt.where(StudentCredentialToken.purpose == purpose)
         await self._session.execute(stmt.values(used_at=func.now()))
 
+    @staticmethod
+    def _redeemable(token_hash: str, purpose: str) -> tuple[ColumnElement[bool], ...]:
+        """The token of this hash, of ``purpose``, unused and unexpired."""
+        return (
+            StudentCredentialToken.token_hash == token_hash,
+            StudentCredentialToken.purpose == purpose,
+            StudentCredentialToken.used_at.is_(None),
+            StudentCredentialToken.expires_at > func.now(),
+        )
+
+    async def find_redeemable(
+        self,
+        *,
+        token_hash: str,
+        purpose: str,
+    ) -> uuid.UUID | None:
+        """The ``credential_id`` :meth:`redeem` would return now, or None.
+
+        Consumes nothing and promises nothing: the token may be used or burned
+        a moment later. For refusing a bad token before expensive work.
+        """
+        stmt = select(StudentCredentialToken.credential_id).where(
+            *self._redeemable(token_hash, purpose)
+        )
+        return (await self._session.execute(stmt)).scalar_one_or_none()
+
     async def redeem(
         self,
         *,
@@ -78,12 +104,7 @@ class StudentCredentialTokenRepository:
         """
         stmt = (
             update(StudentCredentialToken)
-            .where(
-                StudentCredentialToken.token_hash == token_hash,
-                StudentCredentialToken.purpose == purpose,
-                StudentCredentialToken.used_at.is_(None),
-                StudentCredentialToken.expires_at > func.now(),
-            )
+            .where(*self._redeemable(token_hash, purpose))
             .values(used_at=func.now())
             .returning(StudentCredentialToken.credential_id)
         )

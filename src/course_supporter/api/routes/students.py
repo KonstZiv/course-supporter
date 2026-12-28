@@ -17,6 +17,9 @@ Routes
 
 The roster row and each enrollment carry ``source`` (O-1): 'author' for a grant
 the author made, 'self' for an enrollment by the course link.
+
+A 422 on the request names the fields and the rules, not the values sent, since
+two of the bodies carry a password (``PrivateValidationRoute``).
 """
 
 from __future__ import annotations
@@ -30,6 +33,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from course_supporter.api.deps import get_session
+from course_supporter.api.routes._join_shared import PrivateValidationRoute
 from course_supporter.api.schemas import (
     EnrollmentRequest,
     ProvisionStudentRequest,
@@ -43,7 +47,10 @@ from course_supporter.api.schemas import (
 from course_supporter.auth.context import TenantContext
 from course_supporter.auth.registry import AuthScope
 from course_supporter.auth.scopes import require_scope
-from course_supporter.auth.student_passwords import WeakPasswordError, hash_password
+from course_supporter.auth.student_passwords import (
+    WeakPasswordError,
+    hash_password_async,
+)
 from course_supporter.open_courses.service import SOURCE_AUTHOR
 from course_supporter.storage.course_node_repository import CourseNodeRepository
 from course_supporter.storage.student_credential_repository import (
@@ -56,7 +63,7 @@ from course_supporter.storage.student_repository import StudentRepository
 
 logger = structlog.get_logger()
 
-router = APIRouter(tags=["students"])
+router = APIRouter(tags=["students"], route_class=PrivateValidationRoute)
 
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
 PrepDep = Annotated[TenantContext, Depends(require_scope(AuthScope.PREP))]
@@ -72,10 +79,12 @@ async def provision_student(
 
     Student and credential are created in one transaction — a credential
     conflict rolls back the student too, so no student is left without a
-    credential.
+    credential. The password is hashed before that transaction starts, with no
+    database connection held.
     """
+    await session.commit()  # ends the read of the API key
     try:
-        password_hash = hash_password(body.password)
+        password_hash = await hash_password_async(body.password)
     except WeakPasswordError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -255,13 +264,15 @@ async def set_student_password(
     same min-length policy as provisioning) and never touches ``is_active`` —
     resetting the secret is the student's tier, not access. The student's
     sessions end and the recovery links already mailed stop working. 404 if the
-    student is unknown to the tenant or has no credential.
+    student is unknown to the tenant or has no credential. The read transaction
+    ends before the hashing, so its wait holds no database connection.
     """
     student = await StudentRepository(session).get_by_id(student_id)
     if student is None or student.tenant_id != tenant.tenant_id:
         raise HTTPException(status_code=404, detail="Student not found.")
+    await session.commit()  # frees the connection for the wait below
     try:
-        password_hash = hash_password(body.password)
+        password_hash = await hash_password_async(body.password)
     except WeakPasswordError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     updated = await StudentCredentialRepository(session).set_password(

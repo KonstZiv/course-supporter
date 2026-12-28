@@ -10,7 +10,8 @@ Routes
   the portal pages (M-3); it is kept on the student's record.
 
 These live on the native session path: no API key, no scope. Tenant is
-resolved explicitly from the request, never guessed.
+resolved explicitly from the request, never guessed. Their 422 names the
+fields, not the values sent (``PrivateValidationRoute``).
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from course_supporter.api.deps import get_current_student, get_session
+from course_supporter.api.routes._join_shared import PrivateValidationRoute
 from course_supporter.api.schemas import (
     InterfaceLanguageRequest,
     InterfaceLanguageResponse,
@@ -32,7 +34,7 @@ from course_supporter.api.schemas import (
 )
 from course_supporter.auth.context import StudentContext
 from course_supporter.auth.scopes import rate_limiter
-from course_supporter.auth.student_passwords import verify_password
+from course_supporter.auth.student_passwords import verify_password_async
 from course_supporter.auth.student_session import issue_session_token
 from course_supporter.storage.orm import Student, Tenant
 from course_supporter.storage.student_credential_repository import (
@@ -42,7 +44,7 @@ from course_supporter.storage.student_repository import StudentRepository
 
 logger = structlog.get_logger()
 
-router = APIRouter(tags=["portal"])
+router = APIRouter(tags=["portal"], route_class=PrivateValidationRoute)
 
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
 StudentDep = Annotated[StudentContext, Depends(get_current_student)]
@@ -83,12 +85,19 @@ async def portal_login(
     body: PortalLoginRequest,
     session: SessionDep,
 ) -> PortalLoginResponse:
-    """Authenticate a student and issue a bearer session token."""
+    """Authenticate a student and issue a bearer session token.
+
+    The read transaction ends before the password check: the check waits for a
+    hashing thread, and the database connection is not held meanwhile. What
+    changed during the wait is caught by the first request with the token
+    (``get_current_student``): it carries the ``session_version`` read here.
+    """
     limit_password_attempts(body.tenant_id, body.login)
 
     cred_repo = StudentCredentialRepository(session)
     credential = await cred_repo.get_active_by_tenant_login(body.tenant_id, body.login)
-    if credential is None or not verify_password(
+    await session.commit()  # frees the connection for the wait below
+    if credential is None or not await verify_password_async(
         body.password, credential.password_hash
     ):
         raise HTTPException(status_code=401, detail=INVALID_CREDENTIALS)

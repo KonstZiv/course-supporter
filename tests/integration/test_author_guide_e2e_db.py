@@ -30,6 +30,7 @@ from structlog.testing import capture_logs
 
 from course_supporter.billing import charging, quotes
 from course_supporter.billing.held import price_of_held
+from course_supporter.billing.kinds import ActionKind
 from course_supporter.funds_port import FundsAnswer, SubmissionContext
 from course_supporter.homework import author_guide
 from course_supporter.homework.doors import DoorReading
@@ -351,3 +352,36 @@ class TestThePriceShownIsThePriceOfTheRun:
 
         assert start == held < with_guide
         assert await thresholds() == (with_guide, with_guide)
+
+    async def test_a_held_review_is_priced_as_its_next_run_will_price_it(
+        self, session_factory: Sessions, world: dict[str, Any], tmp_path: Path
+    ) -> None:
+        """The estimate row is written once; the run counts today's guide.
+
+        A guide added while the review waited: started at the row's P, the
+        review would be refused at the higher one and held again on every sweep.
+        """
+        submission, _, _ = await _review(session_factory, world, tmp_path)
+        row = await _row(session_factory, submission.id)
+
+        async def needed() -> int:
+            async with session_factory() as session:
+                task = await session.get(AuthoredDocument, world["doc_id"])
+                assert task is not None
+                return await price_of_held(session, submission, task)
+
+        assert await needed() == row.p_units
+
+        await _add_guide(session_factory, world, "х" * 21_600)
+        other = await _another_student(session_factory, world)
+        shown = await _shown(session_factory, world, student_id=other)
+        _, _, port = await _review(session_factory, world, tmp_path, student_id=other)
+
+        [expected] = port.expected
+        assert expected is not None
+        assert await needed() == charging.price_of(expected) == shown > row.p_units
+        async with session_factory() as session:
+            cap = await charging.shown_price_units(
+                session, ActionKind.REVIEW, str(submission.id)
+            )
+        assert cap == row.p_units, "the charge stays capped at the price first shown"

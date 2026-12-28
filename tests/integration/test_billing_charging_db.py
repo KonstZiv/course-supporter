@@ -566,17 +566,22 @@ class TestStudentReview:
 
 
 class TestTests:
-    """A test (kind ``test``): free while the payer's balance is above 0."""
+    """A test (kind ``test``) is free for everyone, with no units at all."""
 
-    async def test_without_balance_a_test_cannot_be_sent(
+    async def test_without_units_it_is_taken_and_creates_nothing(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         w = await make_world(session_factory, task_type="test")
         port = funds.LedgerFundsPort(session_factory)
 
         answer = await port.check_and_reserve(review(w, AssignmentType.TEST), 0.0)
+        await port.release_remainder(
+            review(w, AssignmentType.TEST), SubmissionOutcome.COMPLETED
+        )
 
-        assert answer.decision is FundsDecision.REFUSED
+        assert answer.decision is FundsDecision.ALLOWED
+        assert await reservations(session_factory, ActionKind.REVIEW, key_of(w)) == []
+        assert await movements_of_tenant(session_factory, w) == 0
 
     async def test_with_balance_it_is_free(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -596,21 +601,18 @@ class TestTests:
 
 
 class TestTestsUnderTheAuthorsRule:
-    async def test_with_a_balance_of_zero_it_waits_with_credit_it_goes(
+    async def test_the_author_at_zero_does_not_hold_it(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        """As for a student: free while the author's balance is above 0."""
+        """As for a student: the author's units are not asked for."""
         w = await make_world(session_factory, task_type="test")
         await course_rule(session_factory, w)
-        port = funds.LedgerFundsPort(session_factory)
-        context = review(w, AssignmentType.TEST)
 
-        empty = await port.check_and_reserve(context, 1.0)
-        await set_credit(session_factory, w, credit_allowed=True)
-        credit = await port.check_and_reserve(context, 1.0)
+        answer = await funds.LedgerFundsPort(session_factory).check_and_reserve(
+            review(w, AssignmentType.TEST), 1.0
+        )
 
-        assert empty.decision is FundsDecision.REFUSED
-        assert credit.decision is FundsDecision.ALLOWED
+        assert answer.decision is FundsDecision.ALLOWED
         assert await movements_of_tenant(session_factory, w) == 0
 
     async def test_with_a_balance_it_is_free(
@@ -626,6 +628,60 @@ class TestTestsUnderTheAuthorsRule:
 
         assert answer.decision is FundsDecision.ALLOWED
         assert (await balance(session_factory, w.author)).available == 1
+
+
+class TestHeldTests:
+    """A test already held in ``awaiting_funds`` waits for nothing."""
+
+    async def _hold(
+        self, session_factory: async_sessionmaker[AsyncSession], w: World
+    ) -> None:
+        async with session_factory() as session:
+            await session.execute(
+                update(HomeworkSubmission)
+                .where(HomeworkSubmission.id == w.submission_id)
+                .values(status="awaiting_funds")
+            )
+            await session.execute(
+                update(Job).where(Job.id == w.homework_job_id).values(status="complete")
+            )
+            await session.commit()
+
+    @pytest.mark.parametrize("by_rule", [False, True], ids=["student", "author"])
+    async def test_it_is_continued_with_zero_units(
+        self, session_factory: async_sessionmaker[AsyncSession], by_rule: bool
+    ) -> None:
+        from unittest.mock import AsyncMock, MagicMock
+
+        from course_supporter.billing.resume_funded import resume_funded
+
+        w = await make_world(session_factory, task_type="test")
+        if by_rule:
+            await course_rule(session_factory, w)
+        await self._hold(session_factory, w)
+        arq = AsyncMock()
+        arq.enqueue_job = AsyncMock(return_value=MagicMock(job_id="arq:hw:resume"))
+
+        async with session_factory() as session:
+            done = await resume_funded(session, arq, dry_run=False)
+
+        assert w.submission_id in done.resumed
+
+    async def test_the_author_misses_no_units_for_it(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        from course_supporter.billing.held import held_for_author
+
+        w = await make_world(session_factory, task_type="test")
+        await course_rule(session_factory, w)
+        await self._hold(session_factory, w)
+
+        async with session_factory() as session:
+            held = await held_for_author(
+                session, tenant_id=w.tenant_id, account_id=w.author
+            )
+
+        assert (held.count, held.missing_units) == (1, 0)
 
 
 CEILING_USD = 0.89

@@ -10,8 +10,8 @@ what counts as an orphan and why: ``orphans.md`` next to this file.
 An object is an **orphan** when all three hold:
 
 * (a) no live row refers to it — a document that is not soft-deleted (its
-  ``source_url`` or ``slide_keys``), or a base of such a document
-  (``project_bases.archive_key`` / ``snapshot_key``);
+  ``source_url``, ``slide_keys`` or ``text_copy_key``), or a base of such a
+  document (``project_bases.archive_key`` / ``snapshot_key``);
 * (b) the course node named by its key is soft-deleted or does not exist;
 * (c) it is older than the minimum age, so an upload that has not yet written
   its row is never touched.
@@ -55,6 +55,7 @@ _REFERENCE_CHUNK = 200
 # Key layouts the application writes (see the command page):
 #   tenants/{t}/nodes/{n}/{uuid}/{name}                      presigned upload
 #   tenants/{t}/nodes/{n}/slides/{doc}/{NNNN}.webp           slide render
+#   tenants/{t}/nodes/{n}/text/{doc}/utf-8{ext}              UTF-8 copy of a text
 #   tenants/{t}/nodes/{n}/bases/{doc}/{uuid}/original.{ext}  base archive
 #   tenants/{t}/nodes/{n}/bases/{doc}/{uuid}/snapshot.zip    base snapshot
 #   {n}/{uuid}/{name}                                        upload_smart
@@ -270,13 +271,20 @@ async def _live_references(session: AsyncSession, keys: Sequence[str]) -> set[st
 async def _referenced_by_documents(
     session: AsyncSession, chunk: Sequence[str]
 ) -> set[str]:
-    """Keys in ``source_url`` or ``slide_keys`` of a document not soft-deleted.
+    """Keys a document not soft-deleted holds: its original and what is made of it.
+
+    The original is in ``source_url``; the slides and the UTF-8 copy are in
+    ``slide_keys`` and ``text_copy_key``.
 
     ``source_url`` holds a URL, not a key, and the host part may differ, so it
     is matched by the ``/<key>`` it ends with; the match may be too wide
     (another key ending the same way), never too narrow.
     """
-    stmt = select(AuthoredDocument.source_url, AuthoredDocument.slide_keys).where(
+    stmt = select(
+        AuthoredDocument.source_url,
+        AuthoredDocument.slide_keys,
+        AuthoredDocument.text_copy_key,
+    ).where(
         AuthoredDocument.deleted_at.is_(None),
         or_(
             *(
@@ -284,13 +292,14 @@ async def _referenced_by_documents(
                 for key in chunk
             ),
             AuthoredDocument.slide_keys.has_any(array(chunk, type_=Text)),
+            AuthoredDocument.text_copy_key.in_(chunk),
         ),
     )
     wanted = set(chunk)
     found: set[str] = set()
-    for source_url, slide_keys in (await session.execute(stmt)).all():
+    for source_url, slide_keys, copy_key in (await session.execute(stmt)).all():
         found.update(key for key in chunk if source_url.endswith(f"/{key}"))
-        found.update(wanted.intersection(slide_keys or ()))
+        found.update(wanted.intersection((*(slide_keys or ()), copy_key)))
     return found
 
 

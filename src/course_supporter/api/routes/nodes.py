@@ -50,6 +50,9 @@ from course_supporter.homework.test_object import PublicationState
 from course_supporter.homework.test_object_service import TestObjectService
 from course_supporter.jobs.cancellation_service import JobCancellationService
 from course_supporter.services.s3_cleanup_orchestration import enqueue_s3_cleanup
+from course_supporter.storage.authored_document_repository import (
+    AuthoredDocumentRepository,
+)
 from course_supporter.storage.cascade import CascadeDeleteService, build_cascade_map
 from course_supporter.storage.content_hash import ContentHashService
 from course_supporter.storage.course_node_repository import (
@@ -621,6 +624,12 @@ async def delete_node(
         cascade_map,
         on_cancel_jobs=job_cancellation_service.cancel_jobs_for_entities,
         on_invalidate_hashes=invalidate_hook,
+    )
+
+    # The UTF-8 copies only now: the write above has waited for a run that was
+    # recording one (``text_copy_keys``).
+    file_keys += await AuthoredDocumentRepository(session).text_copy_keys(
+        [doc.id for doc in subtree_docs]
     )
 
     # (4) Persist the s3_cleanup Job + dispatch ARQ task. Helper owns

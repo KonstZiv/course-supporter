@@ -3503,14 +3503,15 @@ class PortalBaseDownload(BaseModel):
 
 
 class PortalMediaResponse(BaseModel):
-    """How to render a material to the student, originals-only (Phase 6 T3).
+    """How to render a material to the student (Phase 6 T3).
 
     A single descriptor the portal SPA branches on (KD17). ``kind``:
 
     - ``external`` — YouTube/web: ``url`` is the original external link
       (never proxied through S3).
-    - ``file`` — uploaded video/audio: ``url`` is a fresh presigned-GET on the
-      object (flat 300-min TTL, KD17).
+    - ``file`` — an uploaded file: ``url`` is a fresh presigned-GET on the
+      object (flat 300-min TTL, KD17). A text saved in an old encoding is given
+      by its UTF-8 copy, anything else by the original.
     - ``slides`` — presentation: ``slide_urls`` is the ordered list of fresh
       presigned-GET URLs for the persisted WebP renders (empty for a
       presentation ingested before T3 — never an error).

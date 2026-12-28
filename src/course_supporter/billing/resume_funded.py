@@ -19,12 +19,12 @@ When the payer can pay:
     key: the submission); without a row, the threshold of a review priced at
     its ceiling — the task's typical price, else ``available > 0``
     (:func:`.held.price_of_held`, :func:`.quotes.ceiling_threshold`). A test
-    needs a balance above 0. An author with credit is never waited for: their
-    reviews are continued at once. Neither is a payer charging no longer
-    applies to (:func:`.charging.charging_applies` — the mark was taken off
-    while the review waited, operator 2026-11-17): the review is continued at
-    once, and its run reserves and charges nothing, as with charging off,
-    where nothing is held.
+    needs no units: one held earlier is continued at once. An author with credit
+    is never waited for: their reviews are continued at once. Neither is a payer
+    charging no longer applies to (:func:`.charging.charging_applies` — the mark
+    was taken off while the review waited, operator 2026-11-17): the review is
+    continued at once, and its run reserves and charges nothing, as with
+    charging off, where nothing is held.
 
 Idempotent: a submission with a job in flight is skipped
 (``start_continuation_job``), and a continued one leaves ``awaiting_funds``
@@ -71,6 +71,8 @@ async def can_pay(session: AsyncSession, submission: HomeworkSubmission) -> bool
     task = await session.get(AuthoredDocument, submission.authored_document_id)
     if task is None:
         return False
+    if task.task_type == AssignmentType.TEST.value:
+        return True
     payer = await payer_of_held(session, submission, task)
     if payer is None:
         return False
@@ -78,8 +80,6 @@ async def can_pay(session: AsyncSession, submission: HomeworkSubmission) -> bool
         return True
     if not await charging.charging_applies(session, payer.account_id):
         return True
-    if task.task_type == AssignmentType.TEST.value:
-        return await charging.test_allowed(session, payer)
     available = await charging.available_units(session, payer.account_id)
     return available >= await price_of_held(session, submission, task)
 

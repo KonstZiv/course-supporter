@@ -373,14 +373,6 @@ async def submit_portal_test(
     answers sent twice are two attempts.
     """
     task_doc, published = await _published_test(session, student, authored_document_id)
-    # A test is free while the student's balance is above 0 (BIL-E, B3).
-    await _require_units(
-        session,
-        task_doc,
-        student,
-        file=None,
-        response_language=body.response_language,
-    )
     student_obj = await session.get(Student, student.student_id)
     if student_obj is None:
         raise HTTPException(status_code=401, detail="Session is no longer valid")
@@ -427,9 +419,9 @@ async def _require_units(
     priced as one, so the price here is the one the copy rule will follow; a
     file the doors refuse
     is left to them (it is refused for free); a price that could not be
-    estimated is the ceiling N (BIL-E2, 4a). A test: free while the balance
-    is above 0. A review the author pays for is never refused here: it is
-    taken, and waits for the author's units if it must (5a, item 2).
+    estimated is the ceiling N (BIL-E2, 4a). The test route does not ask: a
+    test is free for everyone. A review the author pays for is never refused
+    here: it is taken, and waits for the author's units if it must (5a, item 2).
     """
     from course_supporter.billing.charging import charging_possible
     from course_supporter.billing.quotes import (

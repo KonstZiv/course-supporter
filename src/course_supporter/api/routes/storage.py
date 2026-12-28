@@ -167,11 +167,14 @@ async def delete_file(
             on_cancel_jobs=job_cancellation_service.cancel_jobs_for_entities,
             on_invalidate_hashes=invalidate_hook,
         )
+        # The UTF-8 copy only now: the write above has waited for a run that
+        # was recording one (``text_copy_keys``).
+        copy_keys = await document_repo.text_copy_keys([document_id])
 
         await enqueue_s3_cleanup(
             session=session,
             arq=arq,
-            file_keys=[key],
+            file_keys=[key, *copy_keys],
             tenant_id=tenant.tenant_id,
             course_node_id=course_node_id,
         )

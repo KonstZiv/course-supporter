@@ -50,9 +50,12 @@ async def collect_documents_s3_keys(
 ) -> list[str]:
     """Collect deduplicated S3 object keys for documents before cascade scrub.
 
-    Gathers ``source_url`` keys, persisted ``slide_keys``, and ``project_bases``
-    ``archive_key`` / ``snapshot_key`` entries for project tasks before
-    cascade soft-delete scrubs ``source_url`` or removes ``project_bases`` rows.
+    Gathers ``source_url`` keys, persisted ``slide_keys``, and
+    ``project_bases`` ``archive_key`` / ``snapshot_key`` entries for project
+    tasks before cascade soft-delete scrubs ``source_url`` or removes
+    ``project_bases`` rows. The UTF-8 copies of texts are not here: the caller
+    reads them after the cascade
+    (:meth:`AuthoredDocumentRepository.text_copy_keys`).
     """
     file_keys: list[str] = []
     project_doc_ids: list[uuid.UUID] = []

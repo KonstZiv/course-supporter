@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Collection
 from datetime import UTC, datetime
 from typing import Final
 
@@ -583,6 +584,67 @@ class AuthoredDocumentRepository:
         """
         entry = await self._require(entry_id)
         entry.slide_keys = slide_keys
+        await self._session.flush()
+        return entry
+
+    async def lock_live(self, entry_id: uuid.UUID) -> bool:
+        """Lock the material's row; ``False`` when the material is deleted.
+
+        Read from the database, not from the session: another transaction may
+        have deleted the material since it was loaded. One that is deleting it
+        now is waited for. The lock lasts until the caller's commit and does not
+        stop an insert that refers to the row.
+        """
+        found = await self._session.scalar(
+            select(AuthoredDocument.id)
+            .where(
+                AuthoredDocument.id == entry_id,
+                AuthoredDocument.deleted_at.is_(None),
+            )
+            .with_for_update(key_share=True)
+        )
+        return found is not None
+
+    async def text_copy_keys(self, entry_ids: Collection[uuid.UUID]) -> list[str]:
+        """The UTF-8 copies these materials refer to, read from the database now.
+
+        A deletion asks after its own write to the materials, not before: that
+        write has waited for a run that was recording a copy, so this read sees
+        its key, and a run that comes later finds the material deleted
+        (:meth:`lock_live`). Takes no lock: one taken before the write would be
+        held while the deletion waits for the job of a run that itself waits
+        for the material.
+        """
+        if not entry_ids:
+            return []
+        keys = await self._session.scalars(
+            select(AuthoredDocument.text_copy_key).where(
+                AuthoredDocument.id.in_(entry_ids)
+            )
+        )
+        return [key for key in keys if key]
+
+    async def set_text_copy_key(
+        self,
+        entry_id: uuid.UUID,
+        *,
+        text_copy_key: str | None,
+    ) -> AuthoredDocument:
+        """Record the UTF-8 copy of a text material, or that there is none.
+
+        Args:
+            entry_id: AuthoredDocument id to update.
+            text_copy_key: S3 key of the copy; ``None`` when the original is
+                shown as it is.
+
+        Returns:
+            The updated AuthoredDocument.
+
+        Raises:
+            ValueError: If entry not found.
+        """
+        entry = await self._require(entry_id)
+        entry.text_copy_key = text_copy_key
         await self._session.flush()
         return entry
 

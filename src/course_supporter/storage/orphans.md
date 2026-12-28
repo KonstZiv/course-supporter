@@ -67,6 +67,7 @@ tenants: 2  (+ 1 object(s) with no tenant known)
 |---|---|
 | `tenants/{t}/nodes/{n}/{uuid}/{ім'я}` | пряме завантаження за підписаним посиланням |
 | `tenants/{t}/nodes/{n}/slides/{doc}/{NNNN}.webp` | відрендерені слайди презентації |
+| `tenants/{t}/nodes/{n}/text/{doc}/utf-8{.ext}` | копія в UTF-8 тексту в старому кодуванні |
 | `tenants/{t}/nodes/{n}/bases/{doc}/{uuid}/original.{ext}` | архів бази проєкту |
 | `tenants/{t}/nodes/{n}/bases/{doc}/{uuid}/snapshot.zip` | знімок бази поруч з архівом |
 | `{n}/{uuid}/{ім'я}` | завантаження через `upload_smart` (ровно три сегменти) |
@@ -77,6 +78,7 @@ tenants: 2  (+ 1 object(s) with no tenant known)
 |---|---|---|
 | `authored_documents.source_url` | повний URL завантаженого файла (`{endpoint}/{bucket}/{key}`) або зовнішнє посилання; після м'якого видалення — мітка | `deleted_at IS NULL` |
 | `authored_documents.slide_keys` | JSON-список ключів слайдів `.webp` | `deleted_at IS NULL` |
+| `authored_documents.text_copy_key` | ключ копії тексту в UTF-8 | `deleted_at IS NULL` |
 | `project_bases.archive_key` | ключ архіву бази | документ-власник `deleted_at IS NULL` |
 | `project_bases.snapshot_key` | ключ знімка бази | документ-власник `deleted_at IS NULL` |
 | `homework_submissions.file_url`, `.snapshot_key` | роботи студентів (`homework/…`) | команда їх не розглядає |
@@ -84,8 +86,8 @@ tenants: 2  (+ 1 object(s) with no tenant known)
 **`project_bases` не має `deleted_at`, і м'яке видалення не прибирає її рядків** — вони
 лишаються після видалення документа (прибирає їх лише фізичне видалення через FK `CASCADE`).
 Тому рядок бази вважається живим рівно тоді, коли живий його документ. Так само
-`slide_keys` м'яко видаленого документа лишається в рядку, але посиланням не є. Без цього
-архіви й знімки розділів, видалених до №735, захищав би власний осиротілий рядок.
+`slide_keys` і `text_copy_key` м'яко видаленого документа лишаються в рядку, але посиланням
+не є. Без цього архіви й знімки розділів, видалених до №735, захищав би власний осиротілий рядок.
 
 `source_url` збігається за закінченням `/{ключ}`, тож збіг може бути ширшим, ніж треба (інший
 ключ із тим самим закінченням) і ніколи не вужчим: помилка завжди на користь «лишити».

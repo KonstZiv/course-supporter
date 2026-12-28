@@ -564,6 +564,20 @@ class AuthoredDocument(SoftDeleteMixin, Base):
         "content_hash (derived render artifact, re-produced on reprocess).",
     )
 
+    # ── UTF-8 copy of a text in an old encoding ──
+    text_copy_key: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+        default=None,
+        comment="S3 object key of the UTF-8 copy of a text material, shown by "
+        "the portal instead of the original. NULL: the original is already "
+        "UTF-8, or the material is not a text. Written on the "
+        "arq_ingest_material seam before the first paid step, and again on "
+        "re-ingest: under the same key while the document stays in its node. "
+        "The object is cleaned up when the document is deleted. NOT in "
+        "content_hash.",
+    )
+
     # ── Pending "receipt" ──
     job_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("jobs.id", ondelete="SET NULL"),

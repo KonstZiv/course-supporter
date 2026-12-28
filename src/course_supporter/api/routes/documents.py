@@ -1827,6 +1827,10 @@ async def delete_document(
         on_invalidate_hashes=invalidate_hook,
     )
 
+    # The UTF-8 copy only now: the write above has waited for a run that was
+    # recording one (``text_copy_keys``).
+    file_keys += await document_repo.text_copy_keys([document.id])
+
     # (4) Persist the s3_cleanup Job + dispatch ARQ task. Helper owns
     # the QQ5 commit boundary; we pass ``course_node_id`` so tenant
     # scope on the Job row is recoverable via the

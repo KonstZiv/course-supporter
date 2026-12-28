@@ -44,16 +44,20 @@ SUPPORTED_EXTENSIONS = {".md", ".markdown", ".docx", ".html", ".htm", ".txt"}
 _TEXT_PARAGRAPH_TYPES = frozenset({ChunkType.PARAGRAPH})
 
 
-def _read_text_file(path: Path, *, languages: Sequence[str]) -> str:
+def _read_text_file(path: Path, *, languages: Sequence[str]) -> tuple[str, str | None]:
     """The file's text, whatever encoding it was saved in.
+
+    Returns the text to parse and, when the file is not UTF-8, the recovered
+    text exactly as it was read (``None`` for a UTF-8 file).
 
     The same recovery the upload check accepted the file with
     (:func:`~course_supporter.security.charset_recovery.recover_text`):
     UTF-8 is read as is, anything else only when the recovered text is
     verified as written in one of ``languages``.
 
-    Line endings become ``\\n``, as text-mode reading makes them: the
-    heading pattern and the numbered lines of Pass 2a count on it.
+    In the text to parse line endings become ``\\n``, as text-mode reading
+    makes them: the heading pattern and the numbered lines of Pass 2a count
+    on it.
 
     Raises:
         CategorisedProcessingError: ``CHARSET_VIOLATION`` -- the encoding
@@ -79,7 +83,10 @@ def _read_text_file(path: Path, *, languages: Sequence[str]) -> str:
             size_bytes=len(raw),
             encoding=recovered.encoding,
         )
-    return recovered.text.replace("\r\n", "\n").replace("\r", "\n")
+    return (
+        recovered.text.replace("\r\n", "\n").replace("\r", "\n"),
+        None if recovered.encoding == "utf-8" else recovered.text,
+    )
 
 
 class TextProcessor(MaterialProcessor):
@@ -90,10 +97,26 @@ class TextProcessor(MaterialProcessor):
     material's language, or refused with ``CHARSET_VIOLATION``.
     """
 
+    def __init__(self) -> None:
+        super().__init__()
+        self._recovered_text: str | None = None
+
+    @property
+    def recovered_text(self) -> str | None:
+        """The whole text of the last file read, if it was not UTF-8.
+
+        Set by ``process_raw``; ``None`` for a UTF-8 file and for ``.docx``.
+        Line endings and markup are the file's own. ``arq_ingest_material``
+        reads it to store the copy the portal shows
+        (``ingestion/text_copy.py``).
+        """
+        return self._recovered_text
+
     async def process_raw(
         self,
         source: AuthoredDocument,
     ) -> SourceDocument:
+        self._recovered_text = None
         if source.source_type != SourceType.TEXT:
             raise UnsupportedFormatError(
                 f"TextProcessor expects 'text', got '{source.source_type}'"
@@ -121,7 +144,9 @@ class TextProcessor(MaterialProcessor):
             # inherited from the course root before processing starts.
             languages = [source.language] if source.language else []
             # Off the event loop: recovering a large file is seconds of CPU.
-            text = await asyncio.to_thread(_read_text_file, path, languages=languages)
+            text, self._recovered_text = await asyncio.to_thread(
+                _read_text_file, path, languages=languages
+            )
             if ext in {".md", ".markdown"}:
                 chunks = self._parse_markdown_text(text)
             elif ext in {".html", ".htm"}:

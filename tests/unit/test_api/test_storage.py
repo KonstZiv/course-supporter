@@ -214,6 +214,7 @@ class TestDeleteFile:
             ),
         ):
             repo_cls.return_value.get_by_source_url = AsyncMock(return_value=document)
+            repo_cls.return_value.text_copy_keys = AsyncMock(return_value=[])
             resp = await client.delete(f"/api/v1/storage/files/{key}")
 
         assert resp.status_code == 204
@@ -324,6 +325,7 @@ class TestDeleteFile:
             ),
         ):
             repo_cls.return_value.get_by_source_url = AsyncMock(return_value=document)
+            repo_cls.return_value.text_copy_keys = AsyncMock(return_value=[])
             resp = await client.delete(f"/api/v1/storage/files/{key}")
 
             assert resp.status_code == 204

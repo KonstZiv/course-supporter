@@ -56,6 +56,7 @@ def _mock_material(
     material.source_type = source_type
     material.source_url = source_url
     material.slide_keys = slide_keys
+    material.text_copy_key = None
     material.course_root_id = course_root_id or uuid.uuid4()
     material.deleted_at = deleted_at
     material.material_role = material_role

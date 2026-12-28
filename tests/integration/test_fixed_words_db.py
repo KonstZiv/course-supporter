@@ -85,7 +85,8 @@ class _History:
 
     @property
     def tenant_id(self) -> uuid.UUID:
-        return self._task["tenant_id"]
+        tenant_id: uuid.UUID = self._task["tenant_id"]
+        return tenant_id
 
     async def attempt(
         self,

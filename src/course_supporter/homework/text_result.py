@@ -535,8 +535,7 @@ async def _fixed_words(
     fixed criterion neither has a remark on — or when an attempt reviewed
     since the stage ran is the earlier one now and has none.
     """
-    fixed = {item for item, state in states.items() if state is RemarkState.FIXED}
-    if not fixed:
+    if RemarkState.FIXED not in states.values():
         return None
     earlier = await read_earlier_review(session, submission)
     remarks: dict[str, CriterionRemark] = {}
@@ -544,13 +543,7 @@ async def _fixed_words(
         remarks.update(earlier.remarks)
         remarks.update(
             await read_run_start_remarks(
-                session,
-                submission,
-                earlier,
-                fixed=fixed,
-                criteria_layer=judged_layer(rows),
-                criteria_source_id=rows[0].criteria_source_id,
-                language=language,
+                session, submission, earlier, rows=rows, language=language
             )
         )
     criteria = await read_judged_list(session, submission, rows)

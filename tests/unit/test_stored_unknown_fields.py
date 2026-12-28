@@ -330,6 +330,7 @@ class TestTheStoredExplanation:
                 submission,  # type: ignore[arg-type]
                 [],
                 states={"c1": RemarkState.FIXED},
+                language="eng",
             )
 
         assert fixed is not None

@@ -134,7 +134,7 @@ Replacing:
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, Protocol
@@ -288,19 +288,18 @@ async def read_run_start_remarks(
     submission: HomeworkSubmission,
     earlier: EarlierReview,
     *,
-    fixed: Collection[str],
-    criteria_layer: CriteriaLayer,
-    criteria_source_id: uuid.UUID,
+    rows: Sequence[StatedRow],
     language: str,
 ) -> dict[str, CriterionRemark]:
     """The remark of a fixed criterion as it was worded when first raised.
 
-    Only for the criteria of ``fixed`` that were "open" on the earlier
-    attempt: the remark there is written as a continuation ("still missing")
-    and, under "fixed", would deny the heading. Its words are taken from the
-    attempt where the criterion's unbroken run of "not met" began — walking
-    back from the earlier attempt, the latest one where its state is not
-    "open" (``SubmissionVerdictRepository.run_starts``).
+    Only for the criteria ``rows`` name fixed that were "open" on the earlier
+    attempt, matched by the list's address and the id as
+    :func:`previous_remarks` matches them: the remark there is written as a
+    continuation ("still missing") and, under "fixed", would deny the heading.
+    Its words are taken from the attempt where the criterion's unbroken run of
+    "not met" began — walking back from the earlier attempt, the latest one
+    where its state is not "open" (``SubmissionVerdictRepository.run_starts``).
 
     A criterion has no entry — the caller keeps the earlier attempt's words —
     when that attempt cannot be named (it was deleted; the row found is a
@@ -312,28 +311,30 @@ async def read_run_start_remarks(
 
     Args:
         earlier: The attempt :func:`read_earlier_review` read.
-        fixed: The criteria fixed since it.
-        criteria_layer: Whose list this submission was judged against.
-        criteria_source_id: The row of that list.
+        rows: This attempt's verdict rows, with their states.
         language: The language of this review's explanation.
     """
+    fixed = {
+        (row.criteria_layer, row.criteria_source_id, row.item_id)
+        for row in rows
+        if row.remark_state == RemarkState.FIXED
+    }
     still_open = [
-        row.item_id
+        row
         for row in earlier.rows
-        if row.item_id in fixed
-        and row.remark_state == RemarkState.OPEN
-        and row.criteria_layer == criteria_layer
-        and row.criteria_source_id == criteria_source_id
+        if row.remark_state == RemarkState.OPEN
+        and (row.criteria_layer, row.criteria_source_id, row.item_id) in fixed
     ]
     if not still_open:
         return {}
+    # One list: the rows of this attempt are all judged against one.
     stored = SubmissionVerdictRepository(session)
     found = await stored.run_starts(
         tenant_id=submission.tenant_id,
         submission_id=submission.id,
-        criteria_layer=criteria_layer,
-        criteria_source_id=criteria_source_id,
-        item_ids=still_open,
+        criteria_layer=CriteriaLayer(still_open[0].criteria_layer),
+        criteria_source_id=still_open[0].criteria_source_id,
+        item_ids=[row.item_id for row in still_open],
     )
     starts = {
         item_id: row.submission_id

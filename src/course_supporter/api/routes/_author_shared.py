@@ -27,9 +27,6 @@ from course_supporter.homework.test_yaml import (
 )
 from course_supporter.models.source import AssignmentType
 from course_supporter.security.exceptions import SecurityRejectedError
-from course_supporter.storage.authored_document_repository import (
-    AuthoredDocumentRepository,
-)
 from course_supporter.storage.project_base_repository import ProjectBaseRepository
 
 if TYPE_CHECKING:
@@ -53,10 +50,12 @@ async def collect_documents_s3_keys(
 ) -> list[str]:
     """Collect deduplicated S3 object keys for documents before cascade scrub.
 
-    Gathers ``source_url`` keys, persisted ``slide_keys``, the UTF-8 copy
-    of a text (``text_copy_key``), and ``project_bases`` ``archive_key`` /
-    ``snapshot_key`` entries for project tasks before cascade soft-delete scrubs
-    ``source_url`` or removes ``project_bases`` rows.
+    Gathers ``source_url`` keys, persisted ``slide_keys``, and
+    ``project_bases`` ``archive_key`` / ``snapshot_key`` entries for project
+    tasks before cascade soft-delete scrubs ``source_url`` or removes
+    ``project_bases`` rows. The UTF-8 copies of texts are not here: the caller
+    reads them after the cascade
+    (:meth:`AuthoredDocumentRepository.text_copy_keys`).
     """
     file_keys: list[str] = []
     project_doc_ids: list[uuid.UUID] = []
@@ -69,12 +68,6 @@ async def collect_documents_s3_keys(
             file_keys.extend(key for key in doc.slide_keys if key)
         if doc.task_type in _PROJECT_TASK_TYPES:
             project_doc_ids.append(doc.id)
-
-    # Read again, not from ``documents``: a run may have recorded a copy since
-    # they were loaded.
-    file_keys += await AuthoredDocumentRepository(session).lock_text_copy_keys(
-        {doc.id for doc in documents}
-    )
 
     if project_doc_ids:
         bases = await ProjectBaseRepository(session).list_for_documents(

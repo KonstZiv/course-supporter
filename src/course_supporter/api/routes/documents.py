@@ -1789,9 +1789,9 @@ async def delete_document(
         document_repo, node_repo, document_id, tenant.tenant_id
     )
 
-    # (2) Capture all S3 keys (source_url, slide_keys, text_copy_key, and
-    # project_bases archive_key/snapshot_key) before cascade scrub blanks
-    # ``source_url`` and removes ``project_bases`` rows (DD-6-U).
+    # (2) Capture all S3 keys (source_url, slide_keys, and project_bases
+    # archive_key/snapshot_key) before cascade scrub blanks ``source_url``
+    # and removes ``project_bases`` rows (DD-6-U).
     course_node_id = document.course_node_id
     file_keys = await collect_documents_s3_keys(
         [document],
@@ -1826,6 +1826,10 @@ async def delete_document(
         on_cancel_jobs=job_cancellation_service.cancel_jobs_for_entities,
         on_invalidate_hashes=invalidate_hook,
     )
+
+    # The UTF-8 copy only now: the write above has waited for a run that was
+    # recording one (``text_copy_keys``).
+    file_keys += await document_repo.text_copy_keys([document.id])
 
     # (4) Persist the s3_cleanup Job + dispatch ARQ task. Helper owns
     # the QQ5 commit boundary; we pass ``course_node_id`` so tenant

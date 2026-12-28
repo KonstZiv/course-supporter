@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator, Collection, Iterator
+from collections.abc import AsyncGenerator, AsyncIterator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -59,6 +59,7 @@ from course_supporter.security.schemas import SafetyResult
 from course_supporter.storage.authored_document_repository import (
     AuthoredDocumentRepository,
 )
+from course_supporter.storage.cascade import CascadeDeleteService
 from course_supporter.storage.database import get_session
 from course_supporter.storage.job_repository import JobRepository
 from course_supporter.storage.orm import (
@@ -606,42 +607,78 @@ async def test_a_copy_recorded_while_the_deletion_runs_is_cleaned_with_it(
         "section": f"/nodes/{world.section}",
         "file": f"/storage/files/{original}",
     }[what]
-    settle = AuthoredDocumentRepository.lock_text_copy_keys
-    recorded = False
+    cascade = CascadeDeleteService.soft_delete_with_cascade
+    runs: list[str] = []
 
-    async def after_the_run(
-        self: AuthoredDocumentRepository, entry_ids: Collection[uuid.UUID]
-    ) -> list[str]:
-        nonlocal recorded
-        assert await world.process(document) == "complete"
-        recorded = True
-        return await settle(self, entry_ids)
+    async def after_the_run(*args: Any, **kwargs: Any) -> None:
+        if not runs:
+            runs.append("started")
+            runs.append(await world.process(document))
+        await cascade(*args, **kwargs)
 
-    monkeypatch.setattr(
-        AuthoredDocumentRepository, "lock_text_copy_keys", after_the_run
-    )
+    monkeypatch.setattr(CascadeDeleteService, "soft_delete_with_cascade", after_the_run)
 
     assert (await client.delete(path)).status_code == 204
 
-    assert recorded
+    assert runs == ["started", "complete"]
     assert set(world.arq.cleaned) == {original, world.copy_key(document, ".txt")}
 
 
-async def test_a_deletion_waits_for_the_copy_being_recorded(world: World) -> None:
-    document, _ = await world.upload("lecture.txt", _TXT.encode("cp1251"))
-    async with world.sessions() as run, world.sessions() as deletion:
+@pytest.mark.parametrize("what", ["document", "section", "file"])
+async def test_a_deletion_waits_for_the_copy_being_recorded(
+    world: World, client: httpx.AsyncClient, what: str
+) -> None:
+    document, original = await world.upload("lecture.txt", _TXT.encode("cp1251"))
+    copy = world.copy_key(document, ".txt")
+    path = {
+        "document": f"/documents/{document}",
+        "section": f"/nodes/{world.section}",
+        "file": f"/storage/files/{original}",
+    }[what]
+    async with world.sessions() as run:
         recording = AuthoredDocumentRepository(run)
         assert await recording.lock_live(document)
-        await recording.set_text_copy_key(document, text_copy_key="copy")
+        await recording.set_text_copy_key(document, text_copy_key=copy)
 
-        asked = asyncio.create_task(
-            AuthoredDocumentRepository(deletion).lock_text_copy_keys([document])
-        )
-        done, _ = await asyncio.wait({asked}, timeout=0.5)
+        deletion = asyncio.create_task(client.delete(path))
+        done, _ = await asyncio.wait({deletion}, timeout=0.5)
         assert not done
         await run.commit()
 
-        assert await asked == ["copy"]
+    assert (await deletion).status_code == 204
+    assert set(world.arq.cleaned) == {original, copy}
+
+
+@pytest.mark.parametrize("what", ["document", "section"])
+async def test_a_deletion_during_the_safety_check_cancels_the_run(
+    world: World, client: httpx.AsyncClient, paid: PaidSteps, what: str
+) -> None:
+    """The run holds its job's row through the check, then writes the material's.
+
+    A deletion that took the two rows the other way round would deadlock.
+    """
+    document, original = await world.upload("lecture.txt", _TXT.encode("cp1251"))
+    path = {
+        "document": f"/documents/{document}",
+        "section": f"/nodes/{world.section}",
+    }[what]
+    deletions: list[asyncio.Task[httpx.Response]] = []
+
+    async def check(*_: Any, **__: Any) -> SafetyResult:
+        deletions.append(asyncio.create_task(client.delete(path)))
+        await asyncio.sleep(0.3)
+        return SafetyResult(is_safe=True, violations=[], confidence=0.9, reasoning="")
+
+    paid.safety.side_effect = check
+
+    status = await world.process(document)
+    async with asyncio.timeout(2):
+        answer = await deletions[0]
+
+    assert answer.status_code == 204, answer.text
+    assert status == "cancelled"
+    assert (await world.document(document)).deleted_at is not None
+    assert set(world.arq.cleaned) == {original, world.copy_key(document, ".txt")}
 
 
 async def test_the_orphan_scan_keeps_the_copy_of_a_live_material(

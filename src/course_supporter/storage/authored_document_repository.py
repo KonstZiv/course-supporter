@@ -12,7 +12,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from course_supporter.models.source import AssignmentType, MaterialRole, SourceType
+from course_supporter.models.source import AssignmentType, MaterialRole
 from course_supporter.security.exceptions import ErrorCategory
 from course_supporter.storage.content_hash import ContentHashService
 from course_supporter.storage.orm import AuthoredDocument, CourseNode
@@ -605,24 +605,22 @@ class AuthoredDocumentRepository:
         )
         return found is not None
 
-    async def lock_text_copy_keys(self, entry_ids: Collection[uuid.UUID]) -> list[str]:
-        """The UTF-8 copies the texts among these materials refer to; locks them.
+    async def text_copy_keys(self, entry_ids: Collection[uuid.UUID]) -> list[str]:
+        """The UTF-8 copies these materials refer to, read from the database now.
 
-        For a deletion, which queues the files of materials it loaded earlier: a
-        run may have recorded a copy since. One that is recording it now is
-        waited for (:meth:`lock_live`), and one that comes later finds the
-        material deleted. The locks last until the caller's commit.
+        A deletion asks after its own write to the materials, not before: that
+        write has waited for a run that was recording a copy, so this read sees
+        its key, and a run that comes later finds the material deleted
+        (:meth:`lock_live`). Takes no lock: one taken before the write would be
+        held while the deletion waits for the job of a run that itself waits
+        for the material.
         """
         if not entry_ids:
             return []
         keys = await self._session.scalars(
-            select(AuthoredDocument.text_copy_key)
-            .where(
-                AuthoredDocument.id.in_(entry_ids),
-                AuthoredDocument.source_type == SourceType.TEXT.value,
+            select(AuthoredDocument.text_copy_key).where(
+                AuthoredDocument.id.in_(entry_ids)
             )
-            .order_by(AuthoredDocument.id)
-            .with_for_update(key_share=True)
         )
         return [key for key in keys if key]
 

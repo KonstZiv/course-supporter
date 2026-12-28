@@ -7,18 +7,29 @@ source of truth for "what is the task?" rather than two copies of the query.
 
 A test is read differently: :func:`load_task_source_text` gives the text a
 test's questions are parsed from, joined without the separator the models get
-(mentor-rebuild task 07).
+(mentor-rebuild task 07). :func:`load_task_openings` gives the beginning of
+that text for many tasks at once.
 """
 
 from __future__ import annotations
 
 import uuid
+from collections.abc import Collection
+from typing import Final
 
-from sqlalchemy import select
+from sqlalchemy import func, literal, select
+from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from course_supporter.homework.task_text import stitch_task_text
 from course_supporter.storage.orm import DocumentSegment, DocumentSummary
+
+TASK_OPENING_CHARS: Final = 8000
+"""How much of each task :func:`load_task_openings` reads.
+
+What the author says of a task before its text proper stands at its beginning;
+a course's tree is read on every visit and must not carry the whole course.
+"""
 
 
 async def load_task_context(
@@ -103,3 +114,37 @@ async def load_task_source_text(
         .order_by(DocumentSegment.order)
     )
     return "".join(contents.all())
+
+
+async def load_task_openings(
+    session: AsyncSession, authored_document_ids: Collection[uuid.UUID]
+) -> dict[uuid.UUID, str]:
+    """The first :data:`TASK_OPENING_CHARS` of each task's source text, by task.
+
+    The text of :func:`load_task_source_text` — the same segments, joined
+    without a separator — cut in the database, one query for a whole tree. A
+    task with no active ready summary, or with no text, is absent. No ids, no
+    query.
+    """
+    if not authored_document_ids:
+        return {}
+    text = func.string_agg(
+        DocumentSegment.content, aggregate_order_by(literal(""), DocumentSegment.order)
+    )
+    stmt = (
+        select(
+            DocumentSummary.authored_document_id, func.left(text, TASK_OPENING_CHARS)
+        )
+        .join(
+            DocumentSegment, DocumentSegment.document_summary_id == DocumentSummary.id
+        )
+        .where(
+            DocumentSummary.authored_document_id.in_(authored_document_ids),
+            DocumentSummary.deleted_at.is_(None),
+            DocumentSummary.status == "ready",
+            DocumentSegment.deleted_at.is_(None),
+        )
+        .group_by(DocumentSummary.authored_document_id)
+    )
+    rows = await session.execute(stmt)
+    return {task_id: opening for task_id, opening in rows if opening}

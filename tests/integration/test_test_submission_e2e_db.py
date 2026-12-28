@@ -33,15 +33,17 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from structlog.testing import capture_logs
 
 from course_supporter.agents.key_explainer import STAGE_NAME
 from course_supporter.api.app import app
 from course_supporter.api.deps import get_arq_redis, get_current_tenant, get_s3_client
 from course_supporter.api.tasks import arq_process_homework
 from course_supporter.auth.context import TenantContext
-from course_supporter.billing import charging, funds, quotes
+from course_supporter.billing import charging, funds, ledger, quotes
+from course_supporter.billing.accounts import get_or_create_author_account
 from course_supporter.funds_port import FUNDS_PORT_ACTION
 from course_supporter.homework.explanation_queue import ArqExplanationQueue
 from course_supporter.homework.path_config import (
@@ -68,6 +70,7 @@ from course_supporter.storage.orm import (
     BillingAccount,
     BillingMovement,
     BillingReservation,
+    CourseNode,
     ExternalServiceCall,
     HomeworkSubmission,
     Job,
@@ -80,6 +83,7 @@ from course_supporter.storage.orm import (
 )
 from course_supporter.storage.test_object_repository import TestObjectRepository
 from course_supporter.workers.key_explain import arq_explain_key
+from tests._helpers.billing_cleanup import drop_billing_of_tenant
 from tests._helpers.course_node_factory import make_root_course_node
 from tests._helpers.priced import priced_exact
 
@@ -854,6 +858,43 @@ class TestAcceptance:
             await _only_in(session_factory, tenant_id, rows_before, [], 8)
 
 
+def _switch_charging_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(charging, "charging_enabled", lambda settings=None: True)
+    monkeypatch.setattr(funds, "in_test_mode", lambda *a, **k: False)
+    monkeypatch.setattr(quotes, "in_test_mode", lambda *a, **k: False)
+
+
+async def _published_to_a_student(
+    client: tuple[AsyncClient, Callable[[TenantContext], None], _Storage],
+    world: dict[str, uuid.UUID],
+    session_factory: async_sessionmaker[AsyncSession],
+) -> tuple[Publication, dict[str, str]]:
+    """The test published, its course-language explanations written, and the
+    student signed in; the publication and the student's bearer header."""
+    ac, use_key, _ = client
+    tenant_id = world["tenant_id"]
+    model = _ExplanationsModel(session_factory)
+    publication = await _publish(session_factory, tenant_id, world["test_id"])
+    model.explanations = dict(_MODEL_UKR)
+    await _run_explanations(session_factory, tenant_id, model)
+    use_key(_key(tenant_id, "prep"))
+    provision = await ac.post(
+        "/api/v1/students",
+        json={
+            "mode": "existing",
+            "student_id": str(world["student_id"]),
+            "login": _LOGIN,
+            "password": _PASSWORD,
+        },
+    )
+    assert provision.status_code == 201, provision.text
+    login = await ac.post(
+        "/api/v1/portal/login",
+        json={"tenant_id": str(tenant_id), "login": _LOGIN, "password": _PASSWORD},
+    )
+    return publication, {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+
 async def test_a_student_without_units_answers_a_test_while_charging_is_on(
     client: tuple[AsyncClient, Callable[[TenantContext], None], _Storage],
     world: dict[str, uuid.UUID],
@@ -863,37 +904,17 @@ async def test_a_student_without_units_answers_a_test_while_charging_is_on(
     """Б-1: a test is free for every course and needs no package. The author
     publishes with charging off; then it is on, and the student — no account,
     no unit — answers through the portal and gets the result."""
-    ac, use_key, storage = client
+    ac, _, storage = client
     tenant_id, test_id = world["tenant_id"], world["test_id"]
-    model = _ExplanationsModel(session_factory)
 
     with (
         patch(_SWITCHES[0], return_value=_config()),
         patch(_SWITCHES[1], return_value=_config()),
     ):
-        publication = await _publish(session_factory, tenant_id, test_id)
-        model.explanations = dict(_MODEL_UKR)
-        await _run_explanations(session_factory, tenant_id, model)
-        use_key(_key(tenant_id, "prep"))
-        provision = await ac.post(
-            "/api/v1/students",
-            json={
-                "mode": "existing",
-                "student_id": str(world["student_id"]),
-                "login": _LOGIN,
-                "password": _PASSWORD,
-            },
+        publication, bearer = await _published_to_a_student(
+            client, world, session_factory
         )
-        assert provision.status_code == 201, provision.text
-        login = await ac.post(
-            "/api/v1/portal/login",
-            json={"tenant_id": str(tenant_id), "login": _LOGIN, "password": _PASSWORD},
-        )
-        bearer = {"Authorization": f"Bearer {login.json()['access_token']}"}
-
-        monkeypatch.setattr(charging, "charging_enabled", lambda settings=None: True)
-        monkeypatch.setattr(funds, "in_test_mode", lambda *a, **k: False)
-        monkeypatch.setattr(quotes, "in_test_mode", lambda *a, **k: False)
+        _switch_charging_on(monkeypatch)
 
         price = await ac.post(
             f"/api/v1/portal/tasks/{test_id}/estimate", headers=bearer
@@ -939,3 +960,221 @@ async def test_a_student_without_units_answers_a_test_while_charging_is_on(
                 )
                 == 0
             )
+
+
+# ── Б-1: the languages a submission orders explanations in ────────────
+
+
+async def _answer_in(
+    client: tuple[AsyncClient, Callable[[TenantContext], None], _Storage],
+    world: dict[str, uuid.UUID],
+    session_factory: async_sessionmaker[AsyncSession],
+    bearer: dict[str, str],
+    language: str | None,
+    answers: dict[str, list[str]] = _WRONG_ON_5,
+) -> dict[str, Any]:
+    """The student answers, wrong on 5, asking for the review in ``language``;
+    the submission runs, then the generations it ordered; the review."""
+    ac, _, storage = client
+    body: dict[str, Any] = {"answers": answers}
+    if language is not None:
+        body["response_language"] = language
+    answered = await ac.post(
+        f"/api/v1/portal/tasks/{world['test_id']}/test-submissions",
+        json=body,
+        headers=bearer,
+    )
+    assert answered.status_code == 202, answered.text
+    await _run_submissions(session_factory, world["tenant_id"], storage)
+    model = _ExplanationsModel(session_factory)
+    model.explanations = dict(_MODEL_ENG)
+    await _run_explanations(session_factory, world["tenant_id"], model)
+    read = await ac.get(
+        f"/api/v1/portal/submissions/{answered.json()['submission_id']}",
+        headers=bearer,
+    )
+    review: dict[str, Any] = read.json()
+    assert review["status"] == "completed", review
+    return review
+
+
+async def _ordered(
+    session_factory: async_sessionmaker[AsyncSession], test_id: uuid.UUID
+) -> list[str | None]:
+    """The language of every generation of the test, in the order asked."""
+    return [lang for _, lang, _ in await _generations(session_factory, test_id)]
+
+
+async def test_a_language_the_portal_does_not_speak_orders_nothing(
+    client: tuple[AsyncClient, Callable[[TenantContext], None], _Storage],
+    world: dict[str, uuid.UUID],
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A student with no unit cannot spend the author's in 60 languages: the
+    review in ``pol`` or ``deu`` shows the course language's explanations and
+    says so, and nothing is ordered or charged."""
+    tenant_id, test_id = world["tenant_id"], world["test_id"]
+    with (
+        patch(_SWITCHES[0], return_value=_config()),
+        patch(_SWITCHES[1], return_value=_config()),
+    ):
+        _, bearer = await _published_to_a_student(client, world, session_factory)
+        async with session_factory() as session:
+            author = await get_or_create_author_account(session, tenant_id=tenant_id)
+            await ledger.credit_purchase(
+                session,
+                account_id=author.id,
+                units=1000,
+                amount_paid_minor=500,
+                currency="EUR",
+                provider="fake",
+            )
+            await session.commit()
+        _switch_charging_on(monkeypatch)
+
+        with capture_logs() as logs:
+            reviews = [
+                await _answer_in(
+                    client, world, session_factory, bearer, language=language
+                )
+                for language in ("pol", "deu")
+            ]
+
+    async with session_factory() as session:
+        moved = list(
+            await session.scalars(
+                select(BillingMovement.kind).where(
+                    BillingMovement.account_id == author.id
+                )
+            )
+        )
+    await drop_billing_of_tenant(session_factory, tenant_id)
+
+    ordered = await _ordered(session_factory, test_id)
+    assert (ordered, moved) == (["ukr"], ["credit"]), "the publication's alone"
+    polish = reviews[0]
+    assert polish["structure"]["language"] == "pol"
+    assert polish["structure"]["test"]["explanations_in_course_language"] is True
+    assert _MODEL_UKR["5"] in polish["review_markdown"]
+    assert "Wyjaśnienia podano w języku kursu." in polish["review_markdown"]
+    assert [
+        (e["reason"], e["language"])
+        for e in logs
+        if e["event"] == "test_explanations_not_requested"
+    ] == [("language_not_offered", "pol"), ("language_not_offered", "deu")]
+
+
+async def test_english_is_ordered_once_for_everyone(
+    client: tuple[AsyncClient, Callable[[TenantContext], None], _Storage],
+    world: dict[str, uuid.UUID],
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    ac, use_key, storage = client
+    tenant_id, test_id = world["tenant_id"], world["test_id"]
+    with (
+        patch(_SWITCHES[0], return_value=_config()),
+        patch(_SWITCHES[1], return_value=_config()),
+    ):
+        _, bearer = await _published_to_a_student(client, world, session_factory)
+        await _answer_in(client, world, session_factory, bearer, language="eng")
+        use_key(_key(tenant_id, "check"))
+        another = await ac.post(
+            "/api/v1/homework/submit-test",
+            json={
+                "student_external_id": "another-student",
+                "course_node_id": str(world["course_id"]),
+                "node_id": str(world["course_id"]),
+                "authored_document_id": str(test_id),
+                "answers": _WRONG_ON_5,
+                "response_language": "eng",
+            },
+        )
+        assert another.status_code == 202, another.text
+        await _run_submissions(session_factory, tenant_id, storage)
+
+    assert await _ordered(session_factory, test_id) == ["ukr", "eng"]
+
+
+async def test_a_course_in_another_language_keeps_it_beside_the_portals(
+    client: tuple[AsyncClient, Callable[[TenantContext], None], _Storage],
+    world: dict[str, uuid.UUID],
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A course in ``deu``: its own explanations lost before they were written
+    are asked for again by a submission, and ``ukr`` and ``eng`` are ordered."""
+    test_id = world["test_id"]
+    async with session_factory() as session:
+        course = await session.get(CourseNode, world["course_id"])
+        assert course is not None
+        course.default_language = "deu"
+        await session.commit()
+
+    with (
+        patch(_SWITCHES[0], return_value=_config()),
+        patch(_SWITCHES[1], return_value=_config()),
+    ):
+        _, bearer = await _published_to_a_student(client, world, session_factory)
+        assert await _ordered(session_factory, test_id) == ["deu"]
+        # The publication's generation is lost: its job ends without a word
+        # written, so the version stays pending with nothing to write it.
+        async with session_factory() as session:
+            await session.execute(
+                update(TaskReference)
+                .where(TaskReference.authored_document_id == test_id)
+                .values(state="pending", explanations=None, doubts=None)
+            )
+            await session.commit()
+
+        # A German test letters its options in Latin.
+        latin = {"1": ["b"], "2": ["c"], "3": ["a"], "4": ["d"], "5": ["a"]}
+        reviews = [
+            await _answer_in(
+                client,
+                world,
+                session_factory,
+                bearer,
+                language=language,
+                answers=latin,
+            )
+            for language in (None, "ukr", "eng")
+        ]
+
+    assert [r["structure"]["language"] for r in reviews] == ["deu", "ukr", "eng"]
+    assert await _ordered(session_factory, test_id) == ["deu", "deu", "ukr", "eng"]
+
+
+async def test_explanations_already_written_in_another_language_are_shown(
+    client: tuple[AsyncClient, Callable[[TenantContext], None], _Storage],
+    world: dict[str, uuid.UUID],
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    tenant_id, test_id = world["tenant_id"], world["test_id"]
+    with (
+        patch(_SWITCHES[0], return_value=_config()),
+        patch(_SWITCHES[1], return_value=_config()),
+    ):
+        publication, bearer = await _published_to_a_student(
+            client, world, session_factory
+        )
+        async with session_factory() as session:
+            await TestObjectService(
+                session,
+                ArqExplanationQueue(
+                    redis=AsyncMock(enqueue_job=AsyncMock(return_value=None)),
+                    session=session,
+                    tenant_id=tenant_id,
+                ),
+            ).request_explanations(publication.version.id, "pol")
+            await session.commit()
+        model = _ExplanationsModel(session_factory)
+        model.explanations = dict(_MODEL_ENG)
+        await _run_explanations(session_factory, tenant_id, model)
+
+        review = await _answer_in(
+            client, world, session_factory, bearer, language="pol"
+        )
+
+    assert review["structure"]["test"]["explanations_in_course_language"] is False
+    assert _MODEL_ENG["5"] in review["review_markdown"]
+    assert await _ordered(session_factory, test_id) == ["ukr", "pol"]

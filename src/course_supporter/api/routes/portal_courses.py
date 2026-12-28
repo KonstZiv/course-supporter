@@ -356,7 +356,7 @@ def _project_node(
                 and document_visible_to_student(d)
                 and _shown_to_student(d, published)
             ),
-            key=lambda d: (d.order, d.created_at),
+            key=lambda d: (d.order, d.created_at, d.id),
         )
     ]
     children = [

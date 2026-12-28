@@ -16,6 +16,7 @@ Routes
 - ``GET    /documents/{did}``                      — Get single document
 - ``PATCH  /documents/{did}``                      — Update document
 - ``DELETE /documents/{did}``                      — Delete document (KD3 cascade)
+- ``POST   /documents/{did}/reorder``              — Move among its node's documents
 - ``POST   /documents/{did}/retry``                — Retry failed ingestion
 - ``POST   /documents/{did}/file-roles``           — Confirm file-role decision (№21)
 """
@@ -48,6 +49,7 @@ from course_supporter.api.schemas import (
     AuthoredDocumentResponse,
     AuthoredDocumentUpdateRequest,
     ConfirmUploadRequest,
+    DocumentReorderRequest,
     DocumentStructureEntry,
     DocumentStructureResponse,
     FileRolesDecisionRequest,
@@ -109,6 +111,7 @@ from course_supporter.security.text_screen import screen_text
 from course_supporter.services.s3_cleanup_orchestration import enqueue_s3_cleanup
 from course_supporter.storage.authored_document_repository import (
     AuthoredDocumentRepository,
+    MaterialsBusyError,
 )
 from course_supporter.storage.cascade import CascadeDeleteService, build_cascade_map
 from course_supporter.storage.content_hash import ContentHashService
@@ -1267,9 +1270,10 @@ async def list_documents(
     tenant: SharedDep,
     session: SessionDep,
 ) -> list[AuthoredDocumentResponse]:
-    """List all authored documents attached to a tree node.
+    """List the authored documents attached to a tree node.
 
-    Returns documents ordered by their position (``order`` field).
+    Returns documents ordered by their position (``order`` field); a deleted
+    document is not listed.
     """
     await _require_node_for_tenant(session, tenant.tenant_id, node_id)
 
@@ -1663,6 +1667,62 @@ async def update_document(
     # lazy load (Рат.6). Single-doc read path → one extra select, not N+1.
     await session.refresh(document, ["pending_job"])
     [response] = await _document_responses(session, [document])
+    return response
+
+
+@router.post(
+    "/documents/{document_id}/reorder",
+    responses={409: {"description": "MATERIALS_BUSY: send it again shortly."}},
+)
+async def reorder_document(
+    document_id: uuid.UUID,
+    body: DocumentReorderRequest,
+    tenant: PrepDep,
+    session: SessionDep,
+) -> AuthoredDocumentResponse:
+    """Move a document to another place among the documents of its node.
+
+    The place is counted from zero over every document of the node that is not
+    deleted — methodological, failed, in processing and unpublished ones too;
+    a place past the end is the last one. Afterwards they are numbered 0, 1, 2,
+    … without gaps. Nothing else changes: no document is processed again and
+    the node's materials do not become changed.
+
+    409 ``MATERIALS_BUSY``: a document of the node is being written right now
+    (the end of its processing); nothing was changed.
+    """
+    document_repo = AuthoredDocumentRepository(session)
+    node_repo = CourseNodeRepository(session)
+    document = await _require_document_for_tenant(
+        document_repo, node_repo, document_id, tenant.tenant_id
+    )
+    try:
+        moved = await document_repo.reorder(document, new_order=body.order)
+    except MaterialsBusyError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "MATERIALS_BUSY",
+                "details": (
+                    "a material of this section is being saved after its "
+                    "processing; the order was not changed, so send the request "
+                    "again in a moment"
+                ),
+            },
+        ) from exc
+    if moved is None:
+        raise HTTPException(status_code=404, detail=_DOCUMENT_NOT_FOUND)
+    await session.commit()
+
+    logger.info(
+        "document_reordered",
+        document_id=str(document_id),
+        course_node_id=str(moved.course_node_id),
+        order=moved.order,
+    )
+    await session.refresh(moved, ["pending_job"])
+    [response] = await _document_responses(session, [moved])
     return response
 
 

@@ -41,6 +41,7 @@ from course_supporter.api.app import app
 from course_supporter.api.deps import get_arq_redis, get_current_tenant, get_s3_client
 from course_supporter.api.tasks import arq_process_homework
 from course_supporter.auth.context import TenantContext
+from course_supporter.billing import charging, funds, quotes
 from course_supporter.funds_port import FUNDS_PORT_ACTION
 from course_supporter.homework.explanation_queue import ArqExplanationQueue
 from course_supporter.homework.path_config import (
@@ -64,6 +65,9 @@ from course_supporter.storage.content_hash import compute_content_hash
 from course_supporter.storage.database import get_session
 from course_supporter.storage.orm import (
     AuthoredDocument,
+    BillingAccount,
+    BillingMovement,
+    BillingReservation,
     ExternalServiceCall,
     HomeworkSubmission,
     Job,
@@ -848,3 +852,90 @@ class TestAcceptance:
             )
             assert len(storage.objects) == objects_before, "step 8: nothing stored"
             await _only_in(session_factory, tenant_id, rows_before, [], 8)
+
+
+async def test_a_student_without_units_answers_a_test_while_charging_is_on(
+    client: tuple[AsyncClient, Callable[[TenantContext], None], _Storage],
+    world: dict[str, uuid.UUID],
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Б-1: a test is free for every course and needs no package. The author
+    publishes with charging off; then it is on, and the student — no account,
+    no unit — answers through the portal and gets the result."""
+    ac, use_key, storage = client
+    tenant_id, test_id = world["tenant_id"], world["test_id"]
+    model = _ExplanationsModel(session_factory)
+
+    with (
+        patch(_SWITCHES[0], return_value=_config()),
+        patch(_SWITCHES[1], return_value=_config()),
+    ):
+        publication = await _publish(session_factory, tenant_id, test_id)
+        model.explanations = dict(_MODEL_UKR)
+        await _run_explanations(session_factory, tenant_id, model)
+        use_key(_key(tenant_id, "prep"))
+        provision = await ac.post(
+            "/api/v1/students",
+            json={
+                "mode": "existing",
+                "student_id": str(world["student_id"]),
+                "login": _LOGIN,
+                "password": _PASSWORD,
+            },
+        )
+        assert provision.status_code == 201, provision.text
+        login = await ac.post(
+            "/api/v1/portal/login",
+            json={"tenant_id": str(tenant_id), "login": _LOGIN, "password": _PASSWORD},
+        )
+        bearer = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+        monkeypatch.setattr(charging, "charging_enabled", lambda settings=None: True)
+        monkeypatch.setattr(funds, "in_test_mode", lambda *a, **k: False)
+        monkeypatch.setattr(quotes, "in_test_mode", lambda *a, **k: False)
+
+        price = await ac.post(
+            f"/api/v1/portal/tasks/{test_id}/estimate", headers=bearer
+        )
+        answered = await ac.post(
+            f"/api/v1/portal/tasks/{test_id}/test-submissions",
+            json={
+                "answers": _WRONG_ON_5,
+                "test_version": publication.version.content_digest,
+            },
+            headers=bearer,
+        )
+        assert answered.status_code == 202, answered.text
+        ran = await _run_submissions(session_factory, tenant_id, storage)
+        await _one_submission_without_a_call(session_factory, ran, step=1)
+        review = (
+            await ac.get(
+                f"/api/v1/portal/submissions/{answered.json()['submission_id']}",
+                headers=bearer,
+            )
+        ).json()
+
+    body = price.json()
+    assert (
+        body["price_units"],
+        body["available_units"],
+        body["enough"],
+        body["missing_units"],
+    ) == (0, 0, True, 0)
+    assert (review["status"], review["score"]) == ("completed", 80)
+    async with session_factory() as session:
+        accounts = select(BillingAccount.id).where(
+            BillingAccount.tenant_id == tenant_id,
+            BillingAccount.student_id == world["student_id"],
+        )
+        assert list(await session.scalars(accounts)) == []
+        for model_ in (BillingReservation, BillingMovement):
+            assert (
+                await session.scalar(
+                    select(func.count(model_.id)).where(
+                        model_.action_key == answered.json()["submission_id"]
+                    )
+                )
+                == 0
+            )

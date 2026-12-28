@@ -182,10 +182,10 @@ class LedgerFundsPort:
     """The funds port of BIL-E: reserve at the start, the fact at the end.
 
     A review: on the path's test mode (``path_config.in_test_mode``) nothing is
-    reserved or charged (operator 2026-11-03, item 4); a test (kind ``test``,
-    no model) is free while its payer's balance is above 0; any other review
-    is gated by :func:`.charging.threshold_applies` — a review an author
-    without credit pays for under a rule too: short, it is held in
+    reserved or charged (operator 2026-11-03, item 4), and so for a test
+    (kind ``test``, no model: free for everyone, its payer is not even read);
+    any other review is gated by :func:`.charging.threshold_applies` — a review
+    an author without credit pays for under a rule too: short, it is held in
     ``awaiting_funds`` like a student's (BIL-E2, 5a, item 2) — reserves
     ``min(2E, the path's ceiling, available)`` and is settled, at its end, with
     the cost of its calls (:func:`.charging.review_fact_usd`). A review whose
@@ -230,7 +230,7 @@ class LedgerFundsPort:
         self, context: SubmissionContext, ceiling_estimate_usd: float
     ) -> FundsAnswer:
         task_type = context.path_key.task_type
-        if in_test_mode(task_type):
+        if task_type is AssignmentType.TEST or in_test_mode(task_type):
             return FundsAnswer.allowed()
         ceiling = Decimal(str(ceiling_estimate_usd))
         at_ceiling = context.expected_usd is None
@@ -248,14 +248,6 @@ class LedgerFundsPort:
             )
             if payer is None:  # as AlwaysEnoughFundsPort: nothing held
                 return FundsAnswer.allowed()
-            if task_type is AssignmentType.TEST:
-                allowed = await charging.test_allowed(session, payer)
-                await session.commit()
-                return (
-                    FundsAnswer.allowed()
-                    if allowed
-                    else FundsAnswer.refused(FundsRefusalReason.INSUFFICIENT_FUNDS)
-                )
             threshold = charging.price_of(e_usd)
             if at_ceiling and charging.threshold_applies(
                 ActionKind.REVIEW, payer, own_action=False

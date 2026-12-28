@@ -819,11 +819,11 @@ class ReplyPhrases:
     def with_understanding(self, answer: str, kind: CommentKind) -> str:
         """``answer`` opened with how the Mentor understood a reply of ``kind``.
 
-        One such sentence, the kind's own: the sentence of another kind the
-        model opened its answer with is cut off first, and an answer that
-        opens with the right one is left as it is. A space follows the
-        sentence, except after ``。``. When the two together are longer than a
-        comment holds (``COMMENT_MAX_CHARS``), the answer is kept without any.
+        One such sentence, the kind's own: whatever such sentences the model
+        opened its answer with, of this kind or another, are cut off first. A
+        space follows the sentence, except after ``。``. When the two together
+        are longer than a comment holds (``COMMENT_MAX_CHARS``), the answer is
+        kept without any.
 
         >>> said = {CommentKind.QUESTION: "I took it as a question.",
         ...         CommentKind.OBJECTION: "I took it as an objection."}
@@ -836,8 +836,6 @@ class ReplyPhrases:
         'I took it as an objection. Line 3.'
         """
         sentence = self.understood[kind]
-        if answer.startswith(sentence):
-            return answer
         body = without_understanding(answer, self.understood.values())
         gap = "" if sentence.endswith("。") else " "
         opened = f"{sentence}{gap}{body}" if body else sentence

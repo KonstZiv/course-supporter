@@ -461,10 +461,10 @@ def _as_the_model_wrote(entry: ThreadEntry, understood: Collection[str]) -> Thre
 
 
 def without_understanding(answer: str, understood: Collection[str]) -> str:
-    """``answer`` without the sentence of ``understood`` it opens with, if any.
+    """``answer`` without the sentences of ``understood`` it opens with, if any.
 
-    With or without a space after the sentence: a language whose sentences end
-    in ``。`` puts none.
+    Every one of them, with or without a space after it: a language whose
+    sentences end in ``。`` puts none.
 
     >>> without_understanding("I took it as a question. Line 3.",
     ...                       ["I took it as a question."])
@@ -473,10 +473,13 @@ def without_understanding(answer: str, understood: Collection[str]) -> str:
     ...                       ["これを質問と理解しました。"])
     '3行目。'
     """
-    for sentence in understood:
-        if answer.startswith(sentence):
-            return answer.removeprefix(sentence).lstrip()
-    return answer
+    while True:
+        for sentence in understood:
+            if answer.startswith(sentence):
+                answer = answer.removeprefix(sentence).lstrip()
+                break
+        else:
+            return answer
 
 
 def shown_text(text: str, max_chars: int = MAX_SHOWN_TEXT_CHARS) -> str:

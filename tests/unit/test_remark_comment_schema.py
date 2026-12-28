@@ -112,10 +112,15 @@ def test_the_evaluator_is_where_it_was() -> None:
     Moved on purpose by xm6 (2026-12-25), rules 14 -> 15: the wider net of the
     whole work and the author's ``place`` left on a sign. The rules alone, no
     prompt: ``ev1:6ec81b4d766d9b36`` -> ``ev1:5a48cf54eb7127a7``.
+
+    Moved on purpose by M-61 (2026-12-28), rules 15 -> 16: the kind of a
+    student's reply is the model's and the answer on the work opens with how
+    it was understood. The rules alone, no prompt of a path's stage:
+    ``ev1:5a48cf54eb7127a7`` -> ``ev1:c0f0abf1f6a48a2d``.
     """
     shipped = load_path_config(_REPO_ROOT / "config" / "submission_paths.yaml")
 
     for task_type in (AssignmentType.TASK, AssignmentType.SHORT_TASK):
         version = evaluator_version(task_type, shipped, prompt_base_path=_REPO_ROOT)
-        assert version == "ev1:5a48cf54eb7127a7", task_type
-    assert criteria_verdicts.VERDICT_RULES_VERSION == 15
+        assert version == "ev1:c0f0abf1f6a48a2d", task_type
+    assert criteria_verdicts.VERDICT_RULES_VERSION == 16

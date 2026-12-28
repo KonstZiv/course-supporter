@@ -71,8 +71,11 @@ class CommentKind(StrEnum):
     """What a remark comment is.
 
     The student's three are answered alike but named apart — an objection
-    answered as if it were a question reads as a brush-off; ``ANSWER`` is the
-    Mentor's alone, which the database holds too.
+    answered as if it were a question reads as a brush-off. Which of them a
+    reply is the model says, on the next check
+    (``homework/reply_topic.py``; the product owner's decision of
+    2026-12-27); until then it is the kind the request named, or ``COMMENT``.
+    ``ANSWER`` is the Mentor's alone, which the database holds too.
     """
 
     QUESTION = "question"

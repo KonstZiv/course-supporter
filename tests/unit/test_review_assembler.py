@@ -196,6 +196,10 @@ _THE_EXPLANATIONS_ANSWERS = frozenset(
         "reply.work_only",
         "reply.hostile.fallback",
         "reply.off_topic.wrap_up",
+        # M-61: the first sentence of an answer on the work, the code's.
+        "reply.understood.question",
+        "reply.understood.objection",
+        "reply.understood.comment",
         "reply.said.withheld",
     }
 )

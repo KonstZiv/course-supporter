@@ -49,3 +49,6 @@ reply.work_only: Tunatathmini kazi yenyewe tu — faili za suluhisho, siyo yaliy
 reply.hostile.fallback: Mbinu ya kuvutia! Tunatathmini kazi yenyewe tu — faili za suluhisho, siyo yaliyoandikwa kando. Ili kuboresha matokeo, tafadhali rekebisha suluhisho kulingana na maoni ya tathmini hii.
 reply.off_topic.wrap_up: 'Tunaweza kuzungumzia hili kwa muda mrefu, lakini kazi inatusubiri, na ni bora kutumia muda kwenye kozi ya «{course}». Mazungumzo yanagharimu pesa: niko tayari kuongea daima, lakini roboti ya kawaida ya gumzo itafanya hivyo kwa gharama nafuu zaidi, na ukiwa nami ni bora kujifunza «{course}».'
 reply.said.withheld: (maandishi ya ujumbe huu hayajawekwa kwenye tathmini)
+reply.understood.question: Nimelielewa hili kama swali.
+reply.understood.objection: Nimelielewa hili kama pingamizi.
+reply.understood.comment: Nimelielewa hili kama maoni.

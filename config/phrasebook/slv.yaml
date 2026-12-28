@@ -49,3 +49,6 @@ reply.work_only: Ocenjujemo samo delo – datoteke z rešitvijo, ne pa tistega, 
 reply.hostile.fallback: Zanimiva poteza! Ocenjujemo samo delo – datoteke z rešitvijo, ne pa tistega, kar je napisano poleg. Če želite izboljšati rezultat, dopolnite rešitev glede na pripombe v tem pregledu.
 reply.off_topic.wrap_up: 'O tem bi lahko govorili dolgo, vendar nas čaka delo in čas je bolje porabiti za tečaj »{course}«. Pogovori stanejo: pripravljen sem se pogovarjati v nedogled, vendar bo običajen klepetalni robot to storil ceneje, z mano pa se je bolje učiti »{course}«.'
 reply.said.withheld: (besedila te replike v pregledu ne navajamo)
+reply.understood.question: To sem razumel kot vprašanje.
+reply.understood.objection: To sem razumel kot ugovor.
+reply.understood.comment: To sem razumel kot komentar.

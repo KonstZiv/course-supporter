@@ -49,3 +49,6 @@ reply.work_only: Vērtējam tikai pašu darbu — failus ar risinājumu, nevis t
 reply.hostile.fallback: Interesants gājiens! Vērtējam tikai pašu darbu — failus ar risinājumu, nevis to, kas uzrakstīts blakus. Lai uzlabotu rezultātu, pilnveidojiet risinājumu atbilstoši šīs recenzijas piezīmēm.
 reply.off_topic.wrap_up: 'Par to var runāt ilgi, taču mūs gaida darbs, un laiku labāk veltīt kursam «{course}». Sarunas maksā naudu: esmu gatavs sarunāties bezgalīgi, taču parasts tērzēšanas robots to izdarīs lētāk, bet ar mani labāk apgūt «{course}».'
 reply.said.withheld: (šīs replikas tekstu recenzijā neuzrādām)
+reply.understood.question: Es to sapratu kā jautājumu.
+reply.understood.objection: Es to sapratu kā iebildumu.
+reply.understood.comment: Es to sapratu kā komentāru.

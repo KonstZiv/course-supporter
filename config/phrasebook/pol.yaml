@@ -49,3 +49,6 @@ reply.work_only: Oceniamy wyłącznie samą pracę — pliki z rozwiązaniem, a 
 reply.hostile.fallback: Ciekawy ruch! Oceniamy wyłącznie samą pracę — pliki z rozwiązaniem, a nie to, co napisano obok. Aby poprawić wynik, proszę dopracować rozwiązanie zgodnie z uwagami w tej recenzji.
 reply.off_topic.wrap_up: 'Można o tym rozmawiać długo, ale czeka na nas praca i ten czas lepiej poświęcić na kurs „{course}”. Rozmowy kosztują: mogę rozmawiać bez końca, ale zwykły chatbot zrobi to taniej, a ze mną lepiej uczyć się „{course}”.'
 reply.said.withheld: (nie przytaczamy treści tej wypowiedzi w recenzji)
+reply.understood.question: Zrozumiałem to jako pytanie.
+reply.understood.objection: Zrozumiałem to jako sprzeciw.
+reply.understood.comment: Zrozumiałem to jako komentarz.

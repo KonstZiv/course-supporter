@@ -47,7 +47,7 @@ from course_supporter.llm.error_categories import LadderExhaustedError
 from course_supporter.llm.ladder_config import StageConfig
 from course_supporter.llm.stage_router import StageResult
 from course_supporter.models.source import AssignmentType
-from course_supporter.remark_kinds import CommentTopic
+from course_supporter.remark_kinds import CommentKind, CommentTopic
 from course_supporter.security.schemas import (
     CourseContext,
     SafetyResult,
@@ -224,6 +224,15 @@ class TestEachReplyIsJudgedByTheSafetyCheckUnderItsOwnName:
         )
         assert topics.asked == [reply.id]
 
+    async def test_the_kind_the_port_says_goes_into_the_mark(self) -> None:
+        reply = a_reply(_PREVIOUS)
+        store = FakeRemarkComments([reply])
+        verdict = TopicVerdict(CommentTopic.ON_TOPIC, 0.9, CommentKind.OBJECTION, 0.6)
+
+        await _screen(store, _Router(_SAFE), topics=_Topics(verdict))
+
+        assert store.marks[reply.id].kind is CommentKind.OBJECTION
+
     async def test_the_placeholder_marks_on_topic_with_no_confidence(self) -> None:
         reply = a_reply(_PREVIOUS)
         store = FakeRemarkComments([reply])
@@ -251,6 +260,7 @@ class TestEachReplyIsJudgedByTheSafetyCheckUnderItsOwnName:
 
         mark = store.marks[reply.id]
         assert (mark.topic, mark.topic_confidence) == (CommentTopic.ON_TOPIC, None)
+        assert mark.kind is None, "no model said what the reply is"
 
 
 class TestAHostileReplyIsMarkedNotRefused:
@@ -274,6 +284,7 @@ class TestAHostileReplyIsMarkedNotRefused:
         assert mark.topic is CommentTopic.HOSTILE
         assert mark.hostile_category == ViolationCategory.PROMPT_INJECTION.value
         assert mark.topic_confidence == 0.97
+        assert mark.kind is None, "its kind stays what it was"
         assert topics.asked == [], "no model reads a text the safety check refused"
         assert summary == reply_screen.ScreenSummary(judged=1, hostile=1, unjudged=0)
 

@@ -240,10 +240,18 @@ class TestThePortalDoor:
         "body",
         [
             _body(kind="praise"),
+            _body(kind="answer"),
+            _body(kind=None),
             {**_body(), "student_external_id": "x"},
             {"kind": "question", "body": "Чому?"},
         ],
-        ids=["unknown-kind", "unknown-field", "no-item"],
+        ids=[
+            "unknown-kind",
+            "the-mentors-kind",
+            "null-kind",
+            "unknown-field",
+            "no-item",
+        ],
     )
     async def test_a_body_out_of_shape_is_the_schemas_422(
         self, client: AsyncClient, store: FakeRemarkComments, body: dict[str, Any]

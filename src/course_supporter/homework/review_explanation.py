@@ -385,6 +385,7 @@ def replies_plan(
         styles=styles if styles is not None else get_humor_styles(),
         course=course,
         work_only=phrases.work_only,
+        understood=phrases.understood.values(),
         style_for=style_for,
     )
     return plan, phrases

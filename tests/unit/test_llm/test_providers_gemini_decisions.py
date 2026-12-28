@@ -393,7 +393,7 @@ def _router(wire: _Wire) -> StageRouter:
     config = LadderConfig(
         stages={
             "reply_topic": StageConfig(
-                prompt_ref="prompts/reply_topic/v1.md",
+                prompt_ref="prompts/reply_topic/v2.md",
                 ladder=[
                     LadderEntry(provider="gemini_decisions", model="gemini-decision-1")
                 ],

@@ -72,6 +72,11 @@ _PHRASES = ReplyPhrases(
     work_only=_WORK_ONLY,
     hostile_fallback="Цікавий хід! " + _WORK_ONLY + " Доопрацюйте розв'язок.",
     off_topic_canned="Час краще витратити на курс «Python».",
+    understood={
+        CommentKind.QUESTION: "Я зрозумів це як питання.",
+        CommentKind.OBJECTION: "Я зрозумів це як заперечення.",
+        CommentKind.COMMENT: "Я зрозумів це як коментар.",
+    },
 )
 
 
@@ -97,12 +102,13 @@ def _reply(
     text: str = "t",
     answered: bool = False,
     category: str | None = "prompt_injection",
+    kind: CommentKind = CommentKind.COMMENT,
 ) -> ThreadEntry:
     return ThreadEntry(
         comment_id=cid,
         item_id="c1",
         author=CommentAuthor.STUDENT,
-        kind=CommentKind.COMMENT,
+        kind=kind,
         text=text,
         created_at=_T0 + timedelta(minutes=minute),
         topic=topic,
@@ -326,11 +332,70 @@ class TestWhatIsKept:
             ("s3", AnswerWay.JOKE, AnswerSource.FALLBACK),
             ("s7", AnswerWay.CANNED, AnswerSource.CANNED),
         ]
-        assert kept[0].answer == "Because the recursion is asked."
+        assert kept[0].answer == (
+            "Я зрозумів це як коментар. Because the recursion is asked."
+        )
+        # The sentence is the answer's on the work alone.
+        assert not [
+            k for k in kept[1:] for s in _PHRASES.understood.values() if s in k.answer
+        ]
         assert kept[2].answer == _PHRASES.hostile_fallback
         assert kept[2].faults == (JokeFault.NO_WORK_ONLY,)
         assert kept[3].answer == _PHRASES.off_topic_canned
         assert all(k.kind is CommentKind.COMMENT and k.item_id == "c1" for k in kept)
+
+    @pytest.mark.parametrize(
+        "kind", [CommentKind.QUESTION, CommentKind.OBJECTION, CommentKind.COMMENT]
+    )
+    def test_an_answer_on_the_work_opens_with_its_kinds_sentence(
+        self, kind: CommentKind
+    ) -> None:
+        kept = self._answered("Рядок 3.", kind=kind)
+
+        assert kept == f"{_PHRASES.understood[kind]} Рядок 3."
+
+    def test_an_answer_that_opens_with_the_sentence_is_not_opened_twice(self) -> None:
+        said = f"{_PHRASES.understood[CommentKind.OBJECTION]} Рядок 3."
+
+        assert self._answered(said, kind=CommentKind.OBJECTION) == said
+
+    def test_an_answer_the_sentence_does_not_fit_with_is_kept_without_it(self) -> None:
+        room = COMMENT_MAX_CHARS - len(_PHRASES.understood[CommentKind.COMMENT]) - 1
+
+        fits = self._answered("я" * room, kind=CommentKind.COMMENT)
+        over = self._answered("я" * (room + 1), kind=CommentKind.COMMENT)
+
+        assert len(fits) == COMMENT_MAX_CHARS
+        assert over == "я" * (room + 1)
+
+    @pytest.mark.parametrize("rounds", [0, 2], ids=["an-answer", "a-wrap-up"])
+    def test_a_models_answer_beside_the_work_has_no_sentence(self, rounds: int) -> None:
+        earlier = [
+            _reply(f"b{n}", n, CommentTopic.OFF_TOPIC, answered=True)
+            for n in range(rounds)
+        ]
+
+        kept = self._answered("Про курс.", CommentTopic.OFF_TOPIC, earlier=earlier)
+
+        assert kept == "Про курс."
+
+    @staticmethod
+    def _answered(
+        answer: str,
+        topic: CommentTopic = CommentTopic.ON_TOPIC,
+        *,
+        kind: CommentKind = CommentKind.QUESTION,
+        earlier: list[ThreadEntry] | None = None,
+    ) -> str:
+        """What is kept of the model's ``answer`` to one reply."""
+        plan = _plan([*(earlier or []), _reply("s1", 9, topic, kind=kind)])
+        (asked,) = plan.to_answer
+        content = _content([{"comment_id": asked, "answer": answer}])
+        (kept,) = settle_reply_answers(
+            ExplanationWithReplies.model_validate_json(content), plan, phrases=_PHRASES
+        )
+        assert kept.source is AnswerSource.MODEL
+        return kept.answer
 
     def test_a_reply_the_answer_lacks_is_a_defect_of_the_caller(self) -> None:
         plan = _plan([_reply("s1", 0, CommentTopic.ON_TOPIC)])

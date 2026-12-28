@@ -346,6 +346,11 @@ class TestShippedFile:
         ``place`` the author leaves on a sign is theirs — the verdict rules, shared,
         went 14 -> 15, so the project's version ``ev1:b543b4bd3cfb5c3b``
         -> ``ev1:0cd2c718260af00c``; its prompts did not move.
+        Moved on purpose by M-61 (2026-12-28), rules 15 -> 16: the kind of a
+        student's reply is the model's and the answer on the work opens with
+        how it was understood — the verdict rules, shared, went 15 -> 16, so
+        the project's version ``ev1:0cd2c718260af00c`` ->
+        ``ev1:76573d932ca066aa``; its prompts did not move.
         """
         shipped = load_path_config(_REPO_ROOT / "config" / "submission_paths.yaml")
         before = shipped_with_todays_mentor_for(AssignmentType.PROJECT)
@@ -354,10 +359,10 @@ class TestShippedFile:
             return evaluator_version(task_type, config, prompt_base_path=_REPO_ROOT)
 
         assert version(AssignmentType.PROJECT, before) is None
-        assert version(AssignmentType.PROJECT, shipped) == "ev1:0cd2c718260af00c"
+        assert version(AssignmentType.PROJECT, shipped) == "ev1:76573d932ca066aa"
         for text_type in (AssignmentType.TASK, AssignmentType.SHORT_TASK):
             assert version(text_type, shipped) == version(text_type, before)
-        assert criteria_verdicts.VERDICT_RULES_VERSION == 15
+        assert criteria_verdicts.VERDICT_RULES_VERSION == 16
 
     def test_the_text_types_version_is_unchanged_by_the_traces(self) -> None:
         """Lock (2026-11-16): the call traces leave the evaluator as it was.
@@ -457,11 +462,17 @@ class TestShippedFile:
         and the author's ``place`` left on a sign (rules 14 -> 15), so
         ``ev1:6ec81b4d766d9b36`` -> ``ev1:5a48cf54eb7127a7``. No prompt and no
         first rung moved: the code's share alone.
+
+        Moved on purpose by M-61 (2026-12-28): the kind of a student's reply
+        is the model's and the answer on the work opens with how it was
+        understood (rules 15 -> 16), so ``ev1:5a48cf54eb7127a7`` ->
+        ``ev1:c0f0abf1f6a48a2d``. No prompt of a path's stage moved: the topic
+        question is no part of the evaluator.
         """
         shipped = load_path_config(_REPO_ROOT / "config" / "submission_paths.yaml")
 
         assert (
             evaluator_version(AssignmentType.TASK, shipped, prompt_base_path=_REPO_ROOT)
-            == "ev1:5a48cf54eb7127a7"
+            == "ev1:c0f0abf1f6a48a2d"
         )
-        assert criteria_verdicts.VERDICT_RULES_VERSION == 15
+        assert criteria_verdicts.VERDICT_RULES_VERSION == 16

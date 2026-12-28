@@ -49,3 +49,6 @@ reply.work_only: Kami hanya menilai pekerjaan itu sendiri — berkas solusi, buk
 reply.hostile.fallback: Langkah yang menarik! Kami hanya menilai pekerjaan itu sendiri — berkas solusi, bukan apa yang tertulis di sampingnya. Untuk meningkatkan hasil, silakan perbaiki solusi Anda berdasarkan catatan ulasan ini.
 reply.off_topic.wrap_up: 'Ini bisa dibahas panjang lebar, tetapi pekerjaan sudah menanti, dan waktu lebih baik digunakan untuk kursus «{course}». Mengobrol memerlukan biaya: saya siap mengobrol selamanya, tetapi bot obrolan biasa bisa melakukannya lebih murah, dan bersama saya lebih baik Anda mempelajari «{course}».'
 reply.said.withheld: (teks tanggapan ini tidak disertakan dalam ulasan)
+reply.understood.question: Saya memahami ini sebagai pertanyaan.
+reply.understood.objection: Saya memahami ini sebagai keberatan.
+reply.understood.comment: Saya memahami ini sebagai komentar.

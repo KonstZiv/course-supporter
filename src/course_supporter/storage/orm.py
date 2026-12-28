@@ -573,7 +573,8 @@ class AuthoredDocument(SoftDeleteMixin, Base):
         "the portal instead of the original. NULL: the original is already "
         "UTF-8, or the material is not a text. Written on the "
         "arq_ingest_material seam before the first paid step, overwritten in "
-        "place on re-ingest, scrubbed with the document. NOT in content_hash.",
+        "place on re-ingest; the object is cleaned up when the document is "
+        "deleted. NOT in content_hash.",
     )
 
     # ── Pending "receipt" ──

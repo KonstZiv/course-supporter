@@ -19,6 +19,7 @@ from httpx import ASGITransport, AsyncClient
 
 from course_supporter.api.app import app
 from course_supporter.api.deps import get_current_student, get_session
+from course_supporter.api.routes import _portal_steps
 from course_supporter.api.routes._portal_shared import material_label
 from course_supporter.api.routes.portal_courses import _base_block
 from course_supporter.auth.context import StudentContext
@@ -28,10 +29,14 @@ from course_supporter.storage.document_summary_repository import (
     DocumentSummaryRepository,
 )
 from course_supporter.storage.homework_repository import HomeworkRepository
+from course_supporter.storage.job_repository import JobRepository
 from course_supporter.storage.orm import AuthoredDocument
 from course_supporter.storage.project_base_repository import ProjectBaseRepository
 from course_supporter.storage.student_enrollment_repository import (
     StudentEnrollmentRepository,
+)
+from course_supporter.storage.task_criteria_override_repository import (
+    TaskCriteriaOverrideRepository,
 )
 
 STUB_TENANT_ID = uuid.uuid4()
@@ -61,6 +66,21 @@ def no_summaries() -> Iterator[None]:
     live database in ``tests/integration/test_material_names_db.py``.
     """
     with patch.object(DocumentSummaryRepository, "active_names", return_value={}):
+        yield
+
+
+@pytest.fixture(autouse=True)
+def no_step_facts() -> Iterator[None]:
+    """The queries of what a step is: here nothing is recorded of any document.
+
+    The mocked session cannot answer them; what they add is read from a live
+    database in ``tests/integration/test_portal_tree_fields_db.py``.
+    """
+    with (
+        patch.object(_portal_steps, "load_task_openings", return_value={}),
+        patch.object(TaskCriteriaOverrideRepository, "live_among", return_value={}),
+        patch.object(JobRepository, "latest_ingest_durations", return_value={}),
+    ):
         yield
 
 
@@ -332,7 +352,11 @@ class TestPortalMaterialsTree:
         assert task_item["overlay"]["submission_status"] == "reviewed"
         assert task_item["overlay"]["last"] == {
             "score": 80,
-            "verdict": {"passed": True, "correctness": "correct"},
+            "verdict": {
+                "passed": True,
+                "correctness": "correct",
+                "pass_rule": None,
+            },
         }
         assert task_item["overlay"]["best"]["score"] == 80
 

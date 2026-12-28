@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -709,6 +709,32 @@ class JobRepository:
         )
         result = await self._session.execute(stmt)
         return result.scalar_one_or_none()
+
+    async def latest_ingest_durations(
+        self, material_ids: Collection[uuid.UUID]
+    ) -> dict[uuid.UUID, float]:
+        """:meth:`get_latest_ingest_duration_for_material` for many — one query.
+
+        A material without a recorded duration is absent. No ids, no query.
+        """
+        if not material_ids:
+            return {}
+        stmt = (
+            select(Job.subject_id, Job.duration_sec)
+            .where(
+                Job.subject_type == JOB_SUBJECT_TYPE[JobType.DOCUMENT_PROCESSING],
+                Job.subject_id.in_(material_ids),
+                Job.duration_sec.is_not(None),
+            )
+            .order_by(Job.subject_id, Job.queued_at.desc())
+            .distinct(Job.subject_id)
+        )
+        rows = await self._session.execute(stmt)
+        return {
+            subject_id: duration
+            for subject_id, duration in rows
+            if subject_id is not None and duration is not None
+        }
 
     # ── Author work-list (step A §4) ──────────────────────────────────────
 

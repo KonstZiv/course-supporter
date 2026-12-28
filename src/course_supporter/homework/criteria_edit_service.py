@@ -119,7 +119,7 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
 
-_TEXT_TASK_TYPES: Final = frozenset(
+CRITERIA_TASK_TYPES: Final = frozenset(
     {
         AssignmentType.SHORT_TASK.value,
         AssignmentType.TASK.value,
@@ -553,7 +553,7 @@ class CriteriaEditService:
                 CriteriaRefusalCode.TASK_NOT_READY, "the task does not exist any more"
             )
         task_type = document.task_type
-        if task_type is None or task_type not in _TEXT_TASK_TYPES:
+        if task_type is None or task_type not in CRITERIA_TASK_TYPES:
             raise CriteriaRefusedError(
                 CriteriaRefusalCode.NOT_A_TEXT_TASK,
                 "criteria lists belong to task_type 'short_task', 'task' and "

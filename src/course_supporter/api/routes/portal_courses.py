@@ -4,8 +4,9 @@ Routes
 ------
 - ``GET /portal/courses`` — the student's enrolled courses (id + title only).
 - ``GET /portal/courses/{root_id}/materials`` — the course material tree with a
-  per-task submission overlay (status / last / best) and, on the root, the
-  course language the submission form offers (step Д).
+  per-task submission overlay (status / last / best), what each step is before
+  it is opened (``_portal_steps``) and, on the root, the course language the
+  submission form offers (step Д).
 
 Closes the T4a gap: T3 built only ``GET /portal/materials/{id}`` (a URL for a
 KNOWN material id); there was no way for a portal session to enumerate courses
@@ -27,13 +28,15 @@ missing task, and so they answer a test written as a file (decision 11). A
 document is labelled by the name its author gave it, else by its active
 summary's title (:func:`material_label`), and a reading material carries that
 summary's description. A task does not: its summary is made from the task's own
-text and can hint at the answer expected.
+text and can hint at the answer expected. It carries the paragraph its author
+started with «Коротко:», if there is one (:mod:`task_brief`).
 """
 
 from __future__ import annotations
 
 import uuid
 from collections import defaultdict
+from collections.abc import Collection
 from typing import Annotated, Literal, cast
 
 import structlog
@@ -45,6 +48,11 @@ from course_supporter.api.routes._portal_shared import (
     curated_presentation,
     curated_verdict,
     material_label,
+)
+from course_supporter.api.routes._portal_steps import (
+    NO_FACTS,
+    StepFacts,
+    load_step_facts,
 )
 from course_supporter.api.schemas import (
     PortalAttemptResult,
@@ -214,13 +222,13 @@ def _base_block(versions: list[ProjectBase]) -> PortalTaskBase | None:
     )
 
 
-def _document_ids(node: CourseNode) -> set[uuid.UUID]:
-    """Ids of the non-deleted documents in a subtree, for the names query."""
-    ids = {doc.id for doc in node.documents if doc.deleted_at is None}
+def _documents(node: CourseNode) -> list[AuthoredDocument]:
+    """The non-deleted documents of a subtree, for the queries over them."""
+    found = [doc for doc in node.documents if doc.deleted_at is None]
     for child in node.children:
         if child.deleted_at is None:
-            ids |= _document_ids(child)
-    return ids
+            found += _documents(child)
+    return found
 
 
 def _project_task_ids(node: CourseNode) -> set[uuid.UUID]:
@@ -255,7 +263,7 @@ def _written_test_ids(node: CourseNode) -> set[uuid.UUID]:
     return ids
 
 
-def _shown_to_student(doc: AuthoredDocument, published: set[uuid.UUID]) -> bool:
+def _shown_to_student(doc: AuthoredDocument, published: Collection[uuid.UUID]) -> bool:
     """A test only once it is written in the system and published (task 07b).
 
     ``published`` holds the tests with a published version, and only tests
@@ -272,14 +280,16 @@ def _project_document(
     names: SummaryNames,
     overlays: dict[uuid.UUID, list[HomeworkSubmission]],
     bases: dict[uuid.UUID, PortalTaskBase | None],
+    facts: StepFacts = NO_FACTS,
     held_for_author: frozenset[uuid.UUID] = frozenset(),
 ) -> PortalMaterialItem:
     """Project one document to the curated item, attaching a task overlay.
 
     ``names`` is what the document's active summary calls it: the label of a
     document its author has not named, and the description under the label of a
-    reading material. A task shows none: it can hint at the answer expected, and
-    the author cannot correct it.
+    reading material. A task never shows that one: it can hint at the answer
+    expected, and the author cannot correct it. Its description is the author's
+    own paragraph, which comes with ``facts``.
 
     A project task also carries ``task_type`` and its active ``base`` descriptor
     (KD18 P5) so the portal renders the base-download + echo affordance without a
@@ -300,7 +310,7 @@ def _project_document(
             source_type=doc.source_type,
             order=doc.order,
         ),
-        description=None if is_task else names.description,
+        description=facts.brief if is_task else names.description,
         source_type=doc.source_type,
         order=doc.order,
         task_type=doc.task_type,
@@ -311,6 +321,11 @@ def _project_document(
         test_form=(
             doc.task_type == AssignmentType.TEST.value and new_path_serves_tests()
         ),
+        pass_threshold=facts.pass_threshold,
+        has_required_criteria=facts.has_required_criteria,
+        duration_sec=facts.duration_sec,
+        slide_count=facts.slide_count,
+        question_count=facts.question_count,
     )
 
 
@@ -319,7 +334,8 @@ def _project_node(
     names: dict[uuid.UUID, SummaryNames],
     overlays: dict[uuid.UUID, list[HomeworkSubmission]],
     bases: dict[uuid.UUID, PortalTaskBase | None],
-    published: set[uuid.UUID],
+    published: Collection[uuid.UUID],
+    facts: dict[uuid.UUID, StepFacts],
     *,
     course_language: str | None = None,
     held_for_author: frozenset[uuid.UUID] = frozenset(),
@@ -346,7 +362,12 @@ def _project_node(
     """
     documents = [
         _project_document(
-            doc, names.get(doc.id, NO_SUMMARY_NAMES), overlays, bases, held_for_author
+            doc,
+            names.get(doc.id, NO_SUMMARY_NAMES),
+            overlays,
+            bases,
+            facts.get(doc.id, NO_FACTS),
+            held_for_author,
         )
         for doc in sorted(
             (
@@ -361,7 +382,13 @@ def _project_node(
     ]
     children = [
         _project_node(
-            child, names, overlays, bases, published, held_for_author=held_for_author
+            child,
+            names,
+            overlays,
+            bases,
+            published,
+            facts,
+            held_for_author=held_for_author,
         )
         for child in node.children
         if child.deleted_at is None
@@ -395,10 +422,11 @@ async def get_portal_course_materials(
     one generic 404 (rule #12). The tree is curated: soft-deleted nodes /
     documents, documents the visibility rule hides
     (:func:`document_visible_to_student`) and every test but a published one
-    written in the system (task 07b) are filtered out, each document carries only
-    its task-vs-material ``kind`` + (for tasks) a submission overlay, and the
-    internal trace never leaks. The overlay is one query per course (no N+1),
-    grouped by the task anchor in Python.
+    written in the system (task 07b) are filtered out, and the internal trace
+    never leaks. Each document carries its task-vs-material ``kind``, what the
+    step is before it is opened (:func:`load_step_facts`) and, for tasks, a
+    submission overlay. The overlay is one query per course (no N+1), grouped by
+    the task anchor in Python; the facts are one query of each kind.
     """
     node_repo = CourseNodeRepository(session)
     root = await node_repo.get_by_id(root_id)
@@ -443,15 +471,17 @@ async def get_portal_course_materials(
         doc_id: _base_block(versions_by_doc.get(doc_id, [])) for doc_id in project_ids
     }
 
-    # Which of the tree's tests written in the system are published — one
-    # query, the same no-N+1 shape (task 07b, decision 8).
-    published = await TestObjectRepository(session).published_among(
+    # Which of the tree's tests written in the system are published, and what
+    # each asks — one query, the same no-N+1 shape (task 07b, decision 8).
+    published = await TestObjectRepository(session).latest_published(
         _written_test_ids(subtree[0])
     )
 
+    documents = _documents(subtree[0])
     names = await DocumentSummaryRepository(session).active_names(
-        _document_ids(subtree[0])
+        {doc.id for doc in documents}
     )
+    facts = await load_step_facts(session, documents, published)
 
     # get_subtree returns the roots of the loaded set; for a single course root
     # there is exactly one — the requested root. Its language rides along on
@@ -471,6 +501,7 @@ async def get_portal_course_materials(
         overlays,
         bases,
         published,
+        facts,
         course_language=root.default_language,
         held_for_author=held,
     )

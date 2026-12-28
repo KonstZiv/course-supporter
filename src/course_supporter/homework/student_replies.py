@@ -457,10 +457,26 @@ def _as_the_model_wrote(entry: ThreadEntry, understood: Collection[str]) -> Thre
     """The Mentor's answer without the sentence the code opened it with."""
     if entry.author is not CommentAuthor.MENTOR:
         return entry
+    return replace(entry, text=without_understanding(entry.text, understood))
+
+
+def without_understanding(answer: str, understood: Collection[str]) -> str:
+    """``answer`` without the sentence of ``understood`` it opens with, if any.
+
+    With or without a space after the sentence: a language whose sentences end
+    in ``。`` puts none.
+
+    >>> without_understanding("I took it as a question. Line 3.",
+    ...                       ["I took it as a question."])
+    'Line 3.'
+    >>> without_understanding("これを質問と理解しました。3行目。",
+    ...                       ["これを質問と理解しました。"])
+    '3行目。'
+    """
     for sentence in understood:
-        if entry.text.startswith(sentence):
-            return replace(entry, text=entry.text.removeprefix(sentence).lstrip())
-    return entry
+        if answer.startswith(sentence):
+            return answer.removeprefix(sentence).lstrip()
+    return answer
 
 
 def shown_text(text: str, max_chars: int = MAX_SHOWN_TEXT_CHARS) -> str:

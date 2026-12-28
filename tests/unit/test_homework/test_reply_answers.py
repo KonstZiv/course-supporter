@@ -359,13 +359,65 @@ class TestWhatIsKept:
 
         assert self._answered(said, kind=CommentKind.OBJECTION) == said
 
-    @pytest.mark.xfail(strict=True, reason="M-64: two sentences that disagree")
-    def test_a_sentence_of_another_kind_gives_way_to_the_right_one(self) -> None:
-        said = f"{_PHRASES.understood[CommentKind.QUESTION]} Рядок 3."
+    @pytest.mark.parametrize("wrong", [CommentKind.QUESTION, CommentKind.COMMENT])
+    def test_a_sentence_of_another_kind_gives_way_to_the_right_one(
+        self, wrong: CommentKind
+    ) -> None:
+        said = f"{_PHRASES.understood[wrong]} Рядок 3."
 
         kept = self._answered(said, kind=CommentKind.OBJECTION)
 
         assert kept == f"{_PHRASES.understood[CommentKind.OBJECTION]} Рядок 3."
+
+    def test_a_wrong_sentence_alone_becomes_the_right_one(self) -> None:
+        said = _PHRASES.understood[CommentKind.QUESTION]
+
+        kept = self._answered(said, kind=CommentKind.OBJECTION)
+
+        assert kept == _PHRASES.understood[CommentKind.OBJECTION]
+
+    def test_a_wrong_sentence_is_cut_even_when_the_right_one_does_not_fit(
+        self,
+    ) -> None:
+        wrong = _PHRASES.understood[CommentKind.QUESTION]
+        body = "я" * (COMMENT_MAX_CHARS - len(wrong) - 1)
+
+        kept = self._answered(f"{wrong} {body}", kind=CommentKind.OBJECTION)
+
+        assert kept == body
+
+    @pytest.mark.parametrize("code", ["cmn", "jpn", "yue"])
+    @pytest.mark.parametrize(
+        "model_wrote",
+        ["", "{own}", "{own} ", "{other}", "{other} "],
+        ids=["no-sentence", "own", "own-spaced", "other", "other-spaced"],
+    )
+    def test_no_space_after_a_full_stop_of_its_own_width(
+        self, code: str, model_wrote: str
+    ) -> None:
+        words = phrases_for(code)
+        phrases = ReplyPhrases(
+            "-",
+            "-",
+            "-",
+            {
+                kind: words[f"reply.understood.{kind.value}"]
+                for kind in CommentKind
+                if kind is not CommentKind.ANSWER
+            },
+        )
+        own = phrases.understood[CommentKind.OBJECTION]
+        start = model_wrote.format(
+            own=own, other=phrases.understood[CommentKind.QUESTION]
+        )
+
+        kept = phrases.with_understanding(f"{start}3行目。", CommentKind.OBJECTION)
+
+        # The model's own right sentence is left as it wrote it.
+        if model_wrote == "{own} ":
+            assert kept == f"{own} 3行目。"
+        else:
+            assert kept == f"{own}3行目。"
 
     def test_an_answer_the_sentence_does_not_fit_with_is_kept_without_it(self) -> None:
         room = COMMENT_MAX_CHARS - len(_PHRASES.understood[CommentKind.COMMENT]) - 1

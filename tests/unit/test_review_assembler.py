@@ -588,13 +588,82 @@ def read_line(read: list[Reference]) -> str:
 class TestOneMaterialIsNamedOnce:
     """M-64: the places of one material stand under one title."""
 
-    @pytest.mark.xfail(strict=True, reason="M-64: the title is printed per place")
     def test_two_places_of_one_material_name_it_once(self) -> None:
-        line = read_line(
-            reading_of(("Функції", "3"), ("Функції", "7"), ("Цикли", "1"))
+        line = read_line(reading_of(("Функції", "3"), ("Функції", "7")))
+
+        assert line == "Функції (абзац 3; абзац 7)"
+
+    def test_materials_in_the_order_they_first_appear(self) -> None:
+        line = read_line(reading_of(("A", "3"), ("B", "2"), ("A", "1")))
+
+        assert line == "A (абзац 3; абзац 1), B (абзац 2)"
+
+    def test_one_title_at_two_addresses_is_two_materials(self) -> None:
+        first, second = reading_of(("A", "3"), ("A", "7"))
+        read = [
+            first.model_copy(update={"url": "https://example.test/1"}),
+            second.model_copy(update={"url": "https://example.test/2"}),
+        ]
+
+        assert read_line(read) == (
+            "[A](https://example.test/1) (абзац 3), "
+            "[A](https://example.test/2) (абзац 7)"
         )
 
-        assert line.count("Функції") == 1
+    def test_a_link_to_one_address_carries_every_place(self) -> None:
+        read = [
+            reference.model_copy(update={"url": "https://example.test/a"})
+            for reference in reading_of(("A", "3"), ("A", "7"))
+        ]
+
+        assert read_line(read) == "[A](https://example.test/a) (абзац 3; абзац 7)"
+
+    def test_later_in_the_course_is_another_entry_and_stands_last(self) -> None:
+        now, later, again = reading_of(("A", "3"), ("A", "7"), ("A", "9"))
+        read = [
+            now,
+            later.model_copy(update={"later_in_course": True}),
+            again.model_copy(update={"later_in_course": True}),
+        ]
+
+        assert read_line(read) == (
+            "A (абзац 3), A (абзац 7; абзац 9; Докладніше — далі в курсі)"
+        )
+
+    def test_the_same_place_is_printed_once(self) -> None:
+        line = read_line(reading_of(("A", "3"), ("A", "3"), ("A", "7")))
+
+        assert line == "A (абзац 3; абзац 7)"
+
+    def test_a_place_that_holds_a_comma(self) -> None:
+        read = [
+            reference.model_copy(
+                update={"position": Position(kind="video", value=value)}
+            )
+            for reference, value in zip(
+                reading_of(("A", "1"), ("A", "2")), ("03:41", "05:00"), strict=True
+            )
+        ]
+
+        assert read_line(read) == "A (відео, 03:41; відео, 05:00)"
+
+    def test_a_reference_without_a_place_adds_nothing(self) -> None:
+        placed, bare = reading_of(("A", "3"), ("A", "7"))
+        bare = bare.model_copy(update={"position": None})
+
+        assert read_line([bare, placed]) == "A (абзац 3)"
+        assert read_line([bare, bare]) == "A"
+
+    def test_the_structure_keeps_every_reference(self) -> None:
+        review = review_with_a_course_link("ukr")
+        read = reading_of(("A", "3"), ("A", "3"))
+        remark = review.new_remarks[0].model_copy(update={"read": read})
+        review = review.model_copy(update={"new_remarks": [remark]})
+        before = review.model_dump()
+
+        assemble_review(review)
+
+        assert review.model_dump() == before
 
 
 class TestPurity:

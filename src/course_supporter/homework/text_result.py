@@ -75,10 +75,16 @@ The sections of the remarks (task 12a, K2):
     (:func:`~course_supporter.homework.criteria_verdicts.remark_states`):
     "new", or no state — ``new_remarks``; "open" — ``open``; "broken" —
     ``broken``. A criterion "fixed" is in ``fixed``, worded by its own remark
-    in the earlier attempt's explanation — without that remark's reading
-    and place, which were the earlier work's — or, when that explanation has
-    none, by the criterion's own words. Its remark of this submission, if
-    any — one is given only to a criterion unconfirmed now — stays new.
+    when it was last raised — without that remark's reading and place, which
+    were that work's. That is the earlier attempt's explanation, unless the
+    criterion was "open" there: a remark on it is written as a continuation
+    ("still missing"), so the words are those of the attempt where its
+    unbroken run of "not met" began, when they can be read and are in this
+    review's language
+    (:func:`~course_supporter.homework.earlier_review.read_run_start_remarks`).
+    With no remark to take, the criterion's own words. Its remark of this
+    submission, if any — one is given only to a criterion unconfirmed now —
+    stays new.
     Points have states too, but a remark is a criterion's: a criterion's
     own state places it. With nothing to compare with — a first attempt —
     every remark is new, as before the states. Every remark, in each of the
@@ -91,7 +97,8 @@ The sections of the remarks (task 12a, K2):
     and the builder reads them — a row written before the states has none,
     and its remark is new. The earlier attempt
     (:meth:`~course_supporter.storage.submission_verdict_repository.SubmissionVerdictRepository.earlier_attempt`)
-    is read here only for the words of a fixed criterion.
+    and the ones before it are read here only for the words of a fixed
+    criterion.
 
 The replies (task 12a, K4):
     The section ``replies`` holds each reply of the student this review
@@ -143,7 +150,10 @@ from course_supporter.homework.criteria_verdicts import (
     is_optional_unmet,
     pass_decision,
 )
-from course_supporter.homework.earlier_review import read_earlier_review
+from course_supporter.homework.earlier_review import (
+    read_earlier_review,
+    read_run_start_remarks,
+)
 from course_supporter.homework.explanation_read import read_stored_explanation
 from course_supporter.homework.judged_list import (
     judged_author_musts,
@@ -240,11 +250,11 @@ class FixedWords:
     """The words of the criteria fixed since the earlier attempt (task 12a).
 
     Attributes:
-        remarks: The earlier attempt's remarks, by criterion id: a fixed
-            criterion's own, which the student has dealt with.
+        remarks: By criterion id, the remark the student has dealt with: as
+            the earlier attempt worded it, or — for a criterion that stayed
+            "open" there — as the attempt that first raised it did (module).
         criteria: The criteria the rows were judged against, by id: the
-            words of a fixed criterion the earlier explanation has no remark
-            on.
+            words of a fixed criterion ``remarks`` has no entry for.
     """
 
     remarks: Mapping[str, CriterionRemark]
@@ -476,13 +486,12 @@ def _by_weight(
 def _fixed_remark(criterion_id: str, words: FixedWords | None) -> Remark:
     """How the ``fixed`` section shows a criterion fixed since the earlier attempt.
 
-    Its own remark in the earlier attempt's explanation — what the student
-    has dealt with — without its reading and its place, which were the
-    earlier work's. When that explanation has none (its check gives one to
-    every criterion not met, so this is a defect of the data, not a reason to
-    fail the review), the criterion's own words, in the course's language:
-    what it requires, and what in a work shows it — no phrase of the
-    phrasebook says more.
+    Its own remark in ``words`` — what the student has dealt with — without
+    its reading and its place, which were an earlier work's. When there is
+    none (the explanation's check gives one to every criterion not met, so
+    this is a defect of the data, not a reason to fail the review), the
+    criterion's own words, in the course's language: what it requires, and
+    what in a work shows it — no phrase of the phrasebook says more.
     """
     earlier = words.remarks.get(criterion_id) if words is not None else None
     if earlier is not None:
@@ -510,23 +519,43 @@ async def _fixed_words(
     rows: Sequence[SubmissionCriterionVerdict],
     *,
     states: Mapping[str, RemarkState | None],
+    language: str,
 ) -> FixedWords | None:
     """The words of the fixed criteria, read only when a criterion is fixed.
 
     The explanation of the earlier attempt the stage compared with
     (:func:`~course_supporter.homework.earlier_review.read_earlier_review`,
     the same read as the evaluation stage's), when
-    there is one, and the criteria the rows were judged against
-    (:func:`~course_supporter.homework.judged_list.read_judged_list`) for a
-    fixed criterion that explanation has no remark on — or when an attempt
-    reviewed since the stage ran is the earlier one now and has none.
+    there is one; over it, for a criterion that was "open" there, the words
+    of the attempt where its remark was first raised, in this review's
+    ``language``
+    (:func:`~course_supporter.homework.earlier_review.read_run_start_remarks`).
+    The criteria the rows were judged against
+    (:func:`~course_supporter.homework.judged_list.read_judged_list`) word a
+    fixed criterion neither has a remark on — or when an attempt reviewed
+    since the stage ran is the earlier one now and has none.
     """
-    if RemarkState.FIXED not in states.values():
+    fixed = {item for item, state in states.items() if state is RemarkState.FIXED}
+    if not fixed:
         return None
     earlier = await read_earlier_review(session, submission)
+    remarks: dict[str, CriterionRemark] = {}
+    if earlier is not None:
+        remarks.update(earlier.remarks)
+        remarks.update(
+            await read_run_start_remarks(
+                session,
+                submission,
+                earlier,
+                fixed=fixed,
+                criteria_layer=judged_layer(rows),
+                criteria_source_id=rows[0].criteria_source_id,
+                language=language,
+            )
+        )
     criteria = await read_judged_list(session, submission, rows)
     return FixedWords(
-        remarks=dict(earlier.remarks) if earlier is not None else {},
+        remarks=remarks,
         criteria={criterion.id: criterion for criterion in criteria},
     )
 
@@ -638,7 +667,11 @@ class TextResultBuilder:
             },
             states=states,
             fixed_words=await _fixed_words(
-                context.session, submission, rows, states=states
+                context.session,
+                submission,
+                rows,
+                states=states,
+                language=explained.language,
             ),
             replies=await replies_answered(
                 context.session, submission, language=explained.language

@@ -1328,7 +1328,6 @@ class TestFixedIsWordedByTheAttemptThatRaisedTheRemark:
     first attempt's.
     """
 
-    @pytest.mark.xfail(strict=True, reason="M-64: the earlier attempt's words")
     async def test_the_words_of_the_first_attempt(
         self,
         session_factory: async_sessionmaker[AsyncSession],

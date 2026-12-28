@@ -121,6 +121,7 @@ from course_supporter.homework.student_replies import (
     AnswerWay,
     AskedReply,
     RepliesPlan,
+    without_understanding,
 )
 from course_supporter.llm.error_categories import StructuralRetryError
 from course_supporter.remark_kinds import (
@@ -818,18 +819,30 @@ class ReplyPhrases:
     def with_understanding(self, answer: str, kind: CommentKind) -> str:
         """``answer`` opened with how the Mentor understood a reply of ``kind``.
 
-        As it is when it opens with that sentence already, and when the two
-        together are longer than a comment holds (``COMMENT_MAX_CHARS``).
+        One such sentence, the kind's own: the sentence of another kind the
+        model opened its answer with is cut off first, and an answer that
+        opens with the right one is left as it is. A space follows the
+        sentence, except after ``。``. When the two together are longer than a
+        comment holds (``COMMENT_MAX_CHARS``), the answer is kept without any.
 
-        >>> said = {CommentKind.QUESTION: "I took it as a question."}
+        >>> said = {CommentKind.QUESTION: "I took it as a question.",
+        ...         CommentKind.OBJECTION: "I took it as an objection."}
         >>> phrases = ReplyPhrases("-", "-", "-", said)
         >>> phrases.with_understanding("Line 3.", CommentKind.QUESTION)
         'I took it as a question. Line 3.'
+        >>> phrases.with_understanding(
+        ...     "I took it as a question. Line 3.", CommentKind.OBJECTION
+        ... )
+        'I took it as an objection. Line 3.'
         """
         sentence = self.understood[kind]
-        opened = f"{sentence} {answer}"
-        if answer.startswith(sentence) or len(opened) > COMMENT_MAX_CHARS:
+        if answer.startswith(sentence):
             return answer
+        body = without_understanding(answer, self.understood.values())
+        gap = "" if sentence.endswith("。") else " "
+        opened = f"{sentence}{gap}{body}" if body else sentence
+        if len(opened) > COMMENT_MAX_CHARS:
+            return body
         return opened
 
 

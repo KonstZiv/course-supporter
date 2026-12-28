@@ -3,7 +3,9 @@
 Purpose:
     A review of a repeated attempt looks back at the attempt before it: the
     evaluation stage counts the state of each remark from its rows (task 12a),
-    the review's builder words a fixed criterion by its explanation, the
+    the review's builder words a fixed criterion by its explanation (or, for
+    one still "open" there, by the explanation of the attempt that raised the
+    remark), the
     explanation is shown its own remark on a criterion still open (task 13,
     explanation side; the product owner's decision A of 2026-11-23) and, on
     the stage with replies, on a criterion a reply of the student stands under
@@ -122,7 +124,8 @@ The changes of the work's structure (task 13b, step 2):
 
 Replacing:
     The readers depend on :func:`read_earlier_review`,
-    :func:`read_attempt_memory` and their value types alone; another way of
+    :func:`read_run_start_remarks`, :func:`read_attempt_memory` and their
+    value types alone; another way of
     finding the earlier attempt replaces a function's body, not its
     signature. Another place the earlier work is kept in is another
     :class:`EarlierWorkSource`.
@@ -131,7 +134,7 @@ Replacing:
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, Protocol
@@ -144,6 +147,7 @@ from course_supporter.homework.attempts import (
     TextAttemptSnapshotter,
     line_count,
 )
+from course_supporter.homework.criteria_verdicts import is_credited
 from course_supporter.homework.explanation_read import read_stored_explanation
 from course_supporter.homework.result_builders import ResultNotBuiltError
 from course_supporter.homework.verdict_explanation import (
@@ -162,7 +166,10 @@ if TYPE_CHECKING:
 
     from course_supporter.homework.criteria_verdicts import WorkFile
     from course_supporter.homework.doors import DoorReading
-    from course_supporter.storage.orm import SubmissionCriterionVerdict
+    from course_supporter.storage.orm import (
+        SubmissionCriterionVerdict,
+        SubmissionExplanation,
+    )
     from course_supporter.storage.s3 import S3Client
 
 logger = structlog.get_logger(__name__)
@@ -234,19 +241,35 @@ async def read_earlier_review(
     explained = await stored.get_explanation(
         tenant_id=submission.tenant_id, submission_id=attempt.submission_id
     )
-    if explained is None:
-        return EarlierReview(
-            submission_id=attempt.submission_id,
-            rows=attempt.rows,
-            language=None,
-            remarks=MappingProxyType({}),
-        )
+    remarks = (
+        _remarks_of(explained, attempt.submission_id, submission)
+        if explained is not None
+        else None
+    )
+    return EarlierReview(
+        submission_id=attempt.submission_id,
+        rows=attempt.rows,
+        language=explained.language if explained and remarks is not None else None,
+        remarks=MappingProxyType(remarks or {}),
+    )
+
+
+def _remarks_of(
+    explained: SubmissionExplanation,
+    attempt_id: uuid.UUID,
+    submission: HomeworkSubmission,
+) -> dict[str, CriterionRemark] | None:
+    """An earlier explanation's remarks by criterion id; ``None`` — it does not read.
+
+    ``attempt_id`` is the submission the explanation is of; ``submission``,
+    the one being reviewed, is named in the log beside it.
+    """
     # The boundary of every reader of a stored explanation: a field a newer
     # release added is left out, a row that does not read fails without values.
     try:
         remarks = read_stored_explanation(
             explained.body,
-            submission_id=attempt.submission_id,
+            submission_id=attempt_id,
             whose="earlier explanation",
         ).remarks
     except ResultNotBuiltError:
@@ -254,20 +277,82 @@ async def read_earlier_review(
         logger.warning(
             "earlier_explanation_unreadable",
             submission_id=str(submission.id),
-            earlier_submission_id=str(attempt.submission_id),
+            earlier_submission_id=str(attempt_id),
         )
-        return EarlierReview(
-            submission_id=attempt.submission_id,
-            rows=attempt.rows,
-            language=None,
-            remarks=MappingProxyType({}),
-        )
-    return EarlierReview(
-        submission_id=attempt.submission_id,
-        rows=attempt.rows,
-        language=explained.language,
-        remarks=MappingProxyType({remark.id: remark for remark in remarks}),
+        return None
+    return {remark.id: remark for remark in remarks}
+
+
+async def read_run_start_remarks(
+    session: AsyncSession,
+    submission: HomeworkSubmission,
+    earlier: EarlierReview,
+    *,
+    fixed: Collection[str],
+    criteria_layer: CriteriaLayer,
+    criteria_source_id: uuid.UUID,
+    language: str,
+) -> dict[str, CriterionRemark]:
+    """The remark of a fixed criterion as it was worded when first raised.
+
+    Only for the criteria of ``fixed`` that were "open" on the earlier
+    attempt: the remark there is written as a continuation ("still missing")
+    and, under "fixed", would deny the heading. Its words are taken from the
+    attempt where the criterion's unbroken run of "not met" began — walking
+    back from the earlier attempt, the latest one where its state is not
+    "open" (``SubmissionVerdictRepository.run_starts``).
+
+    A criterion has no entry — the caller keeps the earlier attempt's words —
+    when that attempt cannot be named (it was deleted; the row found is a
+    credited one, so the run began somewhere no longer there), or its
+    explanation is absent, does not read, is written in another language than
+    ``language`` or has no remark on the criterion.
+
+    At most two queries, and none when no fixed criterion was open.
+
+    Args:
+        earlier: The attempt :func:`read_earlier_review` read.
+        fixed: The criteria fixed since it.
+        criteria_layer: Whose list this submission was judged against.
+        criteria_source_id: The row of that list.
+        language: The language of this review's explanation.
+    """
+    still_open = [
+        row.item_id
+        for row in earlier.rows
+        if row.item_id in fixed
+        and row.remark_state == RemarkState.OPEN
+        and row.criteria_layer == criteria_layer
+        and row.criteria_source_id == criteria_source_id
+    ]
+    if not still_open:
+        return {}
+    stored = SubmissionVerdictRepository(session)
+    found = await stored.run_starts(
+        tenant_id=submission.tenant_id,
+        submission_id=submission.id,
+        criteria_layer=criteria_layer,
+        criteria_source_id=criteria_source_id,
+        item_ids=still_open,
     )
+    starts = {
+        item_id: row.submission_id
+        for item_id, row in found.items()
+        if not is_credited(row)
+    }
+    explanations = await stored.get_explanations(
+        tenant_id=submission.tenant_id, submission_ids=set(starts.values())
+    )
+    remarks = {
+        attempt_id: _remarks_of(explained, attempt_id, submission) or {}
+        for attempt_id, explained in explanations.items()
+        if explained.language == language
+    }
+    return {
+        item_id: remarks[attempt_id][item_id]
+        for item_id, attempt_id in starts.items()
+        if item_id in remarks.get(attempt_id, {})
+    }
 
 
 def previous_remarks(

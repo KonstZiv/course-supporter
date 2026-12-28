@@ -14,19 +14,20 @@ Interface:
     :class:`VerdictRecord` — one verdict as a stage hands it in.
     :class:`EarlierAttempt` — the attempt a submission's remarks are compared
     with (task 12a), as ``earlier_attempt`` reads it.
-    :class:`SubmissionVerdictRepository` — eleven methods:
+    :class:`SubmissionVerdictRepository` — thirteen methods:
     ``replace_for_submission``, ``list_for_submission``, ``previous_verdicts``,
-    ``origin_verdicts`` (task 13b), ``earlier_attempt``, ``reviews_of_attempt``
-    and ``highest_hint_rungs`` (task 12b), ``store_explanation``,
-    ``get_explanation``, ``store_candidates`` and ``get_candidates``.
+    ``origin_verdicts`` (task 13b), ``earlier_attempt``, ``run_starts``,
+    ``reviews_of_attempt`` and ``highest_hint_rungs`` (task 12b),
+    ``store_explanation``, ``get_explanation``, ``get_explanations``,
+    ``store_candidates`` and ``get_candidates``.
 
     Writes ``flush`` and never commit: the caller owns the transaction, so a
     stage's verdicts are committed together with the checkpoint that marks the
     stage done (``homework/path_runner.py``).
 
 Replacing:
-    The stages depend on these eleven methods and on the value types only;
-    another store implements the same eleven without touching a stage.
+    The stages depend on these thirteen methods and on the value types only;
+    another store implements the same thirteen without touching a stage.
 """
 
 from __future__ import annotations
@@ -410,6 +411,70 @@ class SubmissionVerdictRepository:
         )
         return EarlierAttempt(submission_id=earlier_id, rows=tuple(rows))
 
+    async def run_starts(
+        self,
+        *,
+        tenant_id: uuid.UUID,
+        submission_id: uuid.UUID,
+        criteria_layer: CriteriaLayer,
+        criteria_source_id: uuid.UUID,
+        item_ids: Collection[str],
+    ) -> dict[str, SubmissionCriterionVerdict]:
+        """Each item's row on the latest earlier attempt where it was not "open".
+
+        Walking back over the attempts, that is where the item's latest run of
+        "not met" may have begun: its state there is "new" or "broken", or
+        none on a row written before the states. The row may as well be a
+        credited one — the caller tells which. The attempts are
+        :meth:`earlier_attempt`'s — the same student, task and task version, a
+        live submission that got a review, "earlier" by creation time, then by
+        id — and the rows those judged against THIS list. One query, whatever
+        the number of attempts.
+
+        A soft-deleted submission is looked at and not returned: an item whose
+        row found is on one has no entry, rather than the row of an older run.
+
+        Args:
+            item_ids: The items asked about.
+        """
+        if not item_ids:
+            return {}
+        current = aliased(HomeworkSubmission)
+        earlier = aliased(HomeworkSubmission)
+        stmt = (
+            select(SubmissionCriterionVerdict, earlier.deleted_at)
+            .join(earlier, earlier.id == SubmissionCriterionVerdict.submission_id)
+            .join(current, current.id == submission_id)
+            .where(
+                SubmissionCriterionVerdict.tenant_id == tenant_id,
+                SubmissionCriterionVerdict.criteria_layer == criteria_layer.value,
+                SubmissionCriterionVerdict.criteria_source_id == criteria_source_id,
+                SubmissionCriterionVerdict.item_id.in_(sorted(item_ids)),
+                SubmissionCriterionVerdict.remark_state.is_distinct_from(
+                    RemarkState.OPEN.value
+                ),
+                current.tenant_id == tenant_id,
+                earlier.tenant_id == tenant_id,
+                earlier.student_id == current.student_id,
+                earlier.authored_document_id == current.authored_document_id,
+                # NULL on either side matches nothing: an unknown version.
+                earlier.task_version == current.task_version,
+                earlier.status.in_(ATTEMPT_STATUSES),
+                tuple_(earlier.created_at, earlier.id)
+                < tuple_(current.created_at, current.id),
+            )
+            .order_by(
+                SubmissionCriterionVerdict.item_id,
+                earlier.created_at.desc(),
+                earlier.id.desc(),
+            )
+            .distinct(SubmissionCriterionVerdict.item_id)
+        )
+        result = await self._session.execute(stmt)
+        return {
+            row.item_id: row for row, deleted_at in result.all() if deleted_at is None
+        }
+
     async def reviews_of_attempt(
         self,
         *,
@@ -553,6 +618,22 @@ class SubmissionVerdictRepository:
         )
         result = await self._session.execute(stmt)
         return result.scalar_one_or_none()
+
+    async def get_explanations(
+        self, *, tenant_id: uuid.UUID, submission_ids: Collection[uuid.UUID]
+    ) -> dict[uuid.UUID, SubmissionExplanation]:
+        """The explanations of several submissions, by submission id, at once.
+
+        A submission without one is not in the result.
+        """
+        if not submission_ids:
+            return {}
+        stmt = select(SubmissionExplanation).where(
+            SubmissionExplanation.tenant_id == tenant_id,
+            SubmissionExplanation.submission_id.in_(list(submission_ids)),
+        )
+        result = await self._session.execute(stmt)
+        return {row.submission_id: row for row in result.scalars().all()}
 
     async def store_candidates(
         self,

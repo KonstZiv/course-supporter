@@ -503,7 +503,9 @@ password is checked against every active login with this **confirmed** email:
 The public routes are limited per client address, per course key, per request, per email and per
 student; the counts are shared by all server processes. Over a limit — **429**
 [`rate_limited`](#rate_limited) with `Retry-After` (seconds); the numbers of the limits are not in the
-answer.
+answer. Signup and resend name the limit in `detail.limit`: `course` — requests by this link, `email` —
+letters to this mailbox, `network` — requests from this network address; without the field — one letter a
+minute per request.
 
 #### `course_not_found` {#course_not_found}
 

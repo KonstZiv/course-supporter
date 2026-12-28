@@ -53,7 +53,7 @@ class RateLimit(BaseModel):
     """One rate limit: at most ``limit`` requests per ``window_s`` seconds.
 
     Set from the environment as JSON, e.g.
-    ``RATE_LIMIT_JOIN_SIGNUP_IP='{"limit": 5, "window_s": 3600}'``.
+    ``RATE_LIMIT_JOIN_SIGNUP_IP='{"limit": 100, "window_s": 3600}'``.
     """
 
     limit: int = Field(ge=1)
@@ -115,12 +115,23 @@ class Settings(BaseSettings):
     # Counted in Redis, so every API process shares them (auth.rate_limits);
     # fixed windows. Over a limit: 429 rate_limited with Retry-After. Redis
     # unavailable: the request passes and a WARNING is logged.
-    rate_limit_join_signup_ip: RateLimit = RateLimit(limit=5, window_s=3600)
-    rate_limit_join_signup_key: RateLimit = RateLimit(limit=50, window_s=86400)
+    #
+    # Sized for an evening when 150-300 people enroll. Per address (ip): a
+    # school, a hall or a mobile operator gives many people one address, so
+    # these stop a program, not a class. Per link (key): 500 a day is a ceiling
+    # for a program that submits fake requests, not for the server; 500 letters
+    # every day are under a third of the mail plan's month (50 000 letters).
+    # Letters per mailbox (letters_email): the only limit that protects someone
+    # else's mailbox from our confirm letters, whatever the course, the author
+    # or the sender's address; signup and resend share it. A person who enrolls
+    # in ten courses in a day stays well under it.
+    rate_limit_join_signup_ip: RateLimit = RateLimit(limit=100, window_s=3600)
+    rate_limit_join_signup_key: RateLimit = RateLimit(limit=500, window_s=86400)
+    rate_limit_join_letters_email: RateLimit = RateLimit(limit=20, window_s=86400)
     rate_limit_join_resend_signup: RateLimit = RateLimit(limit=1, window_s=60)
-    rate_limit_join_resend_ip: RateLimit = RateLimit(limit=10, window_s=3600)
+    rate_limit_join_resend_ip: RateLimit = RateLimit(limit=100, window_s=3600)
     rate_limit_login_by_email_email: RateLimit = RateLimit(limit=10, window_s=900)
-    rate_limit_login_by_email_ip: RateLimit = RateLimit(limit=30, window_s=900)
+    rate_limit_login_by_email_ip: RateLimit = RateLimit(limit=60, window_s=900)
     rate_limit_join_course_student: RateLimit = RateLimit(limit=10, window_s=3600)
     rate_limit_password_reset_ip: RateLimit = RateLimit(limit=30, window_s=900)
 

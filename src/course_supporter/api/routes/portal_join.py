@@ -50,6 +50,7 @@ from course_supporter.api.routes._billing_shared import responses as billing_res
 from course_supporter.api.routes._billing_shared import terms_changed
 from course_supporter.api.routes._join_shared import (
     JoinRefusal,
+    LimitKind,
     PrivateValidationRoute,
     client_ip,
     limit,
@@ -81,7 +82,7 @@ from course_supporter.auth.student_passwords import (
 )
 from course_supporter.auth.student_session import issue_session_token
 from course_supporter.billing.errors import BillingConflictError
-from course_supporter.config import get_settings
+from course_supporter.config import Settings, get_settings
 from course_supporter.enqueue import enqueue_email
 from course_supporter.open_courses.links import (
     author_login_url,
@@ -103,6 +104,7 @@ from course_supporter.open_courses.service import (
     email_login_candidates,
     find_open_course,
     join_course,
+    pending_signup_email,
     reissue_token,
 )
 from course_supporter.storage.orm import CourseNode, PortalSignup, Student, Tenant
@@ -187,6 +189,20 @@ async def _mail_confirm(
         )
 
 
+async def _limit_letters(
+    limiter: RedisRateLimiter, email: str, settings: Settings
+) -> None:
+    """Count one confirm letter to the mailbox: one counter for every course,
+    every author, signup and resend."""
+    await limit(
+        limiter,
+        "join_letters_email",
+        email.lower(),
+        settings.rate_limit_join_letters_email,
+        kind=LimitKind.EMAIL,
+    )
+
+
 def _accepted(signup: PortalSignup) -> JoinSignupResponse:
     return JoinSignupResponse(
         signup_id=signup.id,
@@ -203,6 +219,9 @@ def _accepted(signup: PortalSignup) -> JoinSignupResponse:
             JoinRefusal.COURSE_NOT_FOUND,
             JoinRefusal.LOGIN_TAKEN,
             JoinRefusal.RATE_LIMITED,
+            limits="detail.limit says which limit: course (requests by this "
+            "course link, a day), email (confirm letters to this mailbox, a day) "
+            "or network (requests from this network address)",
         ),
         **billing_responses(BillingRefusal.TERMS_CHANGED),
     },
@@ -230,11 +249,26 @@ async def post_signup(
         "join_signup_ip",
         client_ip(request),
         settings.rate_limit_join_signup_ip,
+        kind=LimitKind.NETWORK,
     )
     found = await find_open_course(session, tenant_id=tenant_id, key=key)
     if found is None:
         raise refusal(JoinRefusal.COURSE_NOT_FOUND)
-    await limit(limiter, "join_signup_key", key, settings.rate_limit_join_signup_key)
+    # The mailbox before the link: flooding one mailbox must not use up the
+    # day's requests of the course.
+    await _limit_letters(limiter, body.email, settings)
+    try:
+        await limit(
+            limiter,
+            "join_signup_key",
+            key,
+            settings.rate_limit_join_signup_key,
+            kind=LimitKind.COURSE,
+        )
+    except HTTPException:
+        # People the course loses until tomorrow: someone has to know.
+        logger.warning("portal_signup_course_limit", course_id=str(found.course.id))
+        raise
     current = settings.billing_terms_version
     if body.terms_version != current:
         raise terms_changed(current)
@@ -288,7 +322,13 @@ async def post_signup(
 @router.post(
     "/portal/join/resend",
     status_code=202,
-    responses=responses(JoinRefusal.SIGNUP_NOT_FOUND, JoinRefusal.RATE_LIMITED),
+    responses=responses(
+        JoinRefusal.SIGNUP_NOT_FOUND,
+        JoinRefusal.RATE_LIMITED,
+        limits="detail.limit says which limit: email (confirm letters to this "
+        "mailbox, a day) or network (requests from this network address); without "
+        "the field — one letter a minute per request",
+    ),
 )
 async def post_resend(
     body: JoinResendRequest,
@@ -297,13 +337,17 @@ async def post_resend(
     arq: ArqDep,
     limiter: LimiterDep,
 ) -> JoinSignupResponse:
-    """A new confirm link; the previous one stops working, the expiry stays."""
+    """A new confirm link; the previous one stops working, the expiry stays.
+
+    A refusal changes nothing: the link already mailed keeps working.
+    """
     settings = get_settings()
     await limit(
         limiter,
         "join_resend_ip",
         client_ip(request),
         settings.rate_limit_join_resend_ip,
+        kind=LimitKind.NETWORK,
     )
     await limit(
         limiter,
@@ -311,9 +355,13 @@ async def post_resend(
         str(body.signup_id),
         settings.rate_limit_join_resend_signup,
     )
+    now = datetime.now(UTC)
     try:
+        email = await pending_signup_email(session, signup_id=body.signup_id, now=now)
+        # Before the new token: a refusal here must leave the mailed link valid.
+        await _limit_letters(limiter, email, settings)
         signup, raw_token = await reissue_token(
-            session, signup_id=body.signup_id, now=datetime.now(UTC)
+            session, signup_id=body.signup_id, now=now
         )
     except SignupNotFoundError as exc:
         await session.rollback()

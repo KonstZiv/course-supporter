@@ -291,6 +291,26 @@ async def _pending_signup(
     return signup
 
 
+async def pending_signup_email(
+    session: AsyncSession, *, signup_id: uuid.UUID, now: datetime
+) -> str:
+    """Where a resend of this signup would go; nothing is locked or changed.
+
+    Raises:
+        SignupNotFoundError: no pending, unexpired signup by that id.
+    """
+    email = await session.scalar(
+        select(PortalSignup.email).where(
+            PortalSignup.id == signup_id,
+            PortalSignup.confirmed_at.is_(None),
+            PortalSignup.expires_at > now,
+        )
+    )
+    if email is None:
+        raise SignupNotFoundError
+    return email
+
+
 async def reissue_token(
     session: AsyncSession, *, signup_id: uuid.UUID, now: datetime
 ) -> tuple[PortalSignup, str]:

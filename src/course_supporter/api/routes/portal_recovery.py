@@ -22,8 +22,11 @@ A session alone does not take an account over: whoever holds the recovery
 address can set the password, so changing the address needs the password. A new
 password or address ends every session issued before it and burns the unused
 links of both purposes (``StudentCredentialRepository``); each route here locks
-the credential before it reads the address or touches a token, so a change made
-at the same moment is either seen or waits.
+the credential before it decides by the address or writes a token, so a change
+made at the same moment is either seen or waits.
+
+A 422 on the request names the fields, not the values sent
+(``PrivateValidationRoute``): the bodies carry passwords and tokens.
 """
 
 from __future__ import annotations
@@ -35,13 +38,21 @@ from typing import Annotated, Final
 
 import structlog
 from arq.connections import ArqRedis
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from course_supporter.api.deps import (
     get_arq_redis,
     get_current_student,
+    get_rate_limiter,
     get_session,
+)
+from course_supporter.api.routes._join_shared import (
+    JoinRefusal,
+    PrivateValidationRoute,
+    client_ip,
+    limit,
+    responses,
 )
 from course_supporter.api.routes.portal_auth import limit_password_attempts
 from course_supporter.api.schemas import (
@@ -52,6 +63,7 @@ from course_supporter.api.schemas import (
     ResetPasswordRequest,
 )
 from course_supporter.auth.context import StudentContext
+from course_supporter.auth.rate_limits import RedisRateLimiter
 from course_supporter.auth.recovery_tokens import (
     PURPOSE_EMAIL_CONFIRM,
     PURPOSE_PASSWORD_RESET,
@@ -63,8 +75,9 @@ from course_supporter.auth.recovery_tokens import (
 from course_supporter.auth.scopes import rate_limiter
 from course_supporter.auth.student_passwords import (
     WeakPasswordError,
-    hash_password,
-    verify_password,
+    hash_password_async,
+    validate_password_length,
+    verify_password_async,
 )
 from course_supporter.config import get_settings
 from course_supporter.enqueue import enqueue_email
@@ -79,11 +92,12 @@ from course_supporter.storage.student_repository import StudentRepository
 
 logger = structlog.get_logger()
 
-router = APIRouter(tags=["portal"])
+router = APIRouter(tags=["portal"], route_class=PrivateValidationRoute)
 
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
 StudentDep = Annotated[StudentContext, Depends(get_current_student)]
 ArqDep = Annotated[ArqRedis, Depends(get_arq_redis)]
+LimiterDep = Annotated[RedisRateLimiter, Depends(get_rate_limiter)]
 
 # forgot-password throttle — reuse the login limiter (60s window), keyed per
 # (tenant, login). Lower than login (10): forgot triggers an email, so the spam
@@ -125,16 +139,35 @@ def _password_refusal(code: PasswordRefusal) -> HTTPException:
     )
 
 
-def _check_current_password(
+async def _check_current_password(
     credential: StudentCredential, password: str | None
 ) -> None:
     """Refuse unless ``password`` is the login's: the check of POST
-    /portal/login, under its limit of attempts too."""
+    /portal/login, under its limit of attempts too. The caller's lock on the
+    credential is held through the check on purpose: the address is changed by
+    the same row the password was checked against."""
     if password is None:
         raise _password_refusal(PasswordRefusal.REQUIRED)
     limit_password_attempts(credential.tenant_id, credential.login)
-    if not verify_password(password, credential.password_hash):
+    if not await verify_password_async(password, credential.password_hash):
         raise _password_refusal(PasswordRefusal.WRONG)
+
+
+async def _require_redeemable(
+    session: AsyncSession, *, raw_token: str, purpose: str
+) -> None:
+    """400 for a token :func:`_redeem` would refuse now; consumes and locks
+    nothing, so only :func:`_redeem` decides."""
+    credential_id = await StudentCredentialTokenRepository(session).find_redeemable(
+        token_hash=hash_token(raw_token), purpose=purpose
+    )
+    credential = (
+        await StudentCredentialRepository(session).get_by_id(credential_id)
+        if credential_id is not None
+        else None
+    )
+    if credential is None or not credential.is_active:
+        raise HTTPException(status_code=400, detail=_INVALID_TOKEN)
 
 
 async def _redeem(
@@ -208,7 +241,7 @@ async def set_recovery_email(
     replaced: str | None = None
     changed = body.email != credential.recovery_email
     if changed:
-        _check_current_password(credential, body.current_password)
+        await _check_current_password(credential, body.current_password)
         if credential.recovery_email_confirmed_at is not None:
             replaced = credential.recovery_email
         await cred_repo.set_recovery_email(credential, recovery_email=body.email)
@@ -356,23 +389,42 @@ async def forgot_password(
 @router.post(
     "/portal/password/reset",
     status_code=status.HTTP_204_NO_CONTENT,
+    responses=responses(JoinRefusal.RATE_LIMITED),
 )
 async def reset_password(
     body: ResetPasswordRequest,
+    request: Request,
     session: SessionDep,
+    limiter: LimiterDep,
 ) -> None:
     """Set a new password from the mailed reset token (public).
 
-    The new password is validated + hashed BEFORE the token is redeemed, so a
-    too-short password (422) does not burn the token. Redemption is single-use;
-    the credential is live-checked for ``is_active`` — a reset rotates only the
+    The password is hashed only for a token that would be redeemed, and each
+    address is limited: the route is public, and a hash is expensive. In order:
+    the limit, the password's length, the token (read, not consumed), the hash,
+    the redemption. So a too-short password (422) does not burn the token, and
+    the hash waits with no database connection held; the token is judged again
+    at redemption, which is single-use.
+
+    The credential is live-checked for ``is_active`` — a reset rotates only the
     secret and never revives a revoked credential. Every session issued before
     ends, and the account's other unused links stop working.
     """
+    await limit(
+        limiter,
+        "password_reset_ip",
+        client_ip(request),
+        get_settings().rate_limit_password_reset_ip,
+    )
     try:
-        password_hash = hash_password(body.password)
+        validate_password_length(body.password)
     except WeakPasswordError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    await _require_redeemable(
+        session, raw_token=body.token, purpose=PURPOSE_PASSWORD_RESET
+    )
+    await session.commit()  # frees the connection for the wait below
+    password_hash = await hash_password_async(body.password)
 
     credential = await _redeem(
         session, raw_token=body.token, purpose=PURPOSE_PASSWORD_RESET

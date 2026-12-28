@@ -20,8 +20,9 @@ Locks:
 
 from __future__ import annotations
 
+import asyncio
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator, Iterator
+from collections.abc import AsyncGenerator, AsyncIterator, Collection, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -55,6 +56,9 @@ from course_supporter.ingestion.schemas import (
 from course_supporter.jobs import JOB_SUBJECT_TYPE, JobType
 from course_supporter.models.source import SourceDocument
 from course_supporter.security.schemas import SafetyResult
+from course_supporter.storage.authored_document_repository import (
+    AuthoredDocumentRepository,
+)
 from course_supporter.storage.database import get_session
 from course_supporter.storage.job_repository import JobRepository
 from course_supporter.storage.orm import (
@@ -585,6 +589,59 @@ async def test_a_material_deleted_during_the_upload_leaves_no_copy(
     assert world.arq.cleaned == [world.copy_key(document, ".txt")]
     assert paid.calls == 0
     assert status != "complete"
+
+
+@pytest.mark.parametrize("what", ["document", "section", "file"])
+async def test_a_copy_recorded_while_the_deletion_runs_is_cleaned_with_it(
+    world: World,
+    client: httpx.AsyncClient,
+    paid: PaidSteps,
+    monkeypatch: pytest.MonkeyPatch,
+    what: str,
+) -> None:
+    """The deletion has loaded the material; the copy is recorded before it ends."""
+    document, original = await world.upload("lecture.txt", _TXT.encode("cp1251"))
+    path = {
+        "document": f"/documents/{document}",
+        "section": f"/nodes/{world.section}",
+        "file": f"/storage/files/{original}",
+    }[what]
+    settle = AuthoredDocumentRepository.lock_text_copy_keys
+    recorded = False
+
+    async def after_the_run(
+        self: AuthoredDocumentRepository, entry_ids: Collection[uuid.UUID]
+    ) -> list[str]:
+        nonlocal recorded
+        assert await world.process(document) == "complete"
+        recorded = True
+        return await settle(self, entry_ids)
+
+    monkeypatch.setattr(
+        AuthoredDocumentRepository, "lock_text_copy_keys", after_the_run
+    )
+
+    assert (await client.delete(path)).status_code == 204
+
+    assert recorded
+    assert set(world.arq.cleaned) == {original, world.copy_key(document, ".txt")}
+
+
+async def test_a_deletion_waits_for_the_copy_being_recorded(world: World) -> None:
+    document, _ = await world.upload("lecture.txt", _TXT.encode("cp1251"))
+    async with world.sessions() as run, world.sessions() as deletion:
+        recording = AuthoredDocumentRepository(run)
+        assert await recording.lock_live(document)
+        await recording.set_text_copy_key(document, text_copy_key="copy")
+
+        asked = asyncio.create_task(
+            AuthoredDocumentRepository(deletion).lock_text_copy_keys([document])
+        )
+        done, _ = await asyncio.wait({asked}, timeout=0.5)
+        assert not done
+        await run.commit()
+
+        assert await asked == ["copy"]
 
 
 async def test_the_orphan_scan_keeps_the_copy_of_a_live_material(

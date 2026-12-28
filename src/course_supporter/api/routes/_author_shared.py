@@ -27,6 +27,9 @@ from course_supporter.homework.test_yaml import (
 )
 from course_supporter.models.source import AssignmentType
 from course_supporter.security.exceptions import SecurityRejectedError
+from course_supporter.storage.authored_document_repository import (
+    AuthoredDocumentRepository,
+)
 from course_supporter.storage.project_base_repository import ProjectBaseRepository
 
 if TYPE_CHECKING:
@@ -64,10 +67,14 @@ async def collect_documents_s3_keys(
             file_keys.append(s3_key)
         if doc.slide_keys:
             file_keys.extend(key for key in doc.slide_keys if key)
-        if doc.text_copy_key:
-            file_keys.append(doc.text_copy_key)
         if doc.task_type in _PROJECT_TASK_TYPES:
             project_doc_ids.append(doc.id)
+
+    # Read again, not from ``documents``: a run may have recorded a copy since
+    # they were loaded.
+    file_keys += await AuthoredDocumentRepository(session).lock_text_copy_keys(
+        {doc.id for doc in documents}
+    )
 
     if project_doc_ids:
         bases = await ProjectBaseRepository(session).list_for_documents(

@@ -197,7 +197,6 @@ class TestDeleteFile:
         document.id = document_id
         document.course_node_id = course_node_id
         document.source_url = f"http://localhost:9000/course-materials/{key}"
-        document.text_copy_key = None
 
         cascade_mock = AsyncMock()
         enqueue_mock = AsyncMock()
@@ -215,6 +214,7 @@ class TestDeleteFile:
             ),
         ):
             repo_cls.return_value.get_by_source_url = AsyncMock(return_value=document)
+            repo_cls.return_value.lock_text_copy_keys = AsyncMock(return_value=[])
             resp = await client.delete(f"/api/v1/storage/files/{key}")
 
         assert resp.status_code == 204
@@ -325,6 +325,7 @@ class TestDeleteFile:
             ),
         ):
             repo_cls.return_value.get_by_source_url = AsyncMock(return_value=document)
+            repo_cls.return_value.lock_text_copy_keys = AsyncMock(return_value=[])
             resp = await client.delete(f"/api/v1/storage/files/{key}")
 
             assert resp.status_code == 204

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Collection
 from datetime import UTC, datetime
 from typing import Final
 
@@ -11,7 +12,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from course_supporter.models.source import AssignmentType, MaterialRole
+from course_supporter.models.source import AssignmentType, MaterialRole, SourceType
 from course_supporter.security.exceptions import ErrorCategory
 from course_supporter.storage.content_hash import ContentHashService
 from course_supporter.storage.orm import AuthoredDocument, CourseNode
@@ -603,6 +604,27 @@ class AuthoredDocumentRepository:
             .with_for_update(key_share=True)
         )
         return found is not None
+
+    async def lock_text_copy_keys(self, entry_ids: Collection[uuid.UUID]) -> list[str]:
+        """The UTF-8 copies the texts among these materials refer to; locks them.
+
+        For a deletion, which queues the files of materials it loaded earlier: a
+        run may have recorded a copy since. One that is recording it now is
+        waited for (:meth:`lock_live`), and one that comes later finds the
+        material deleted. The locks last until the caller's commit.
+        """
+        if not entry_ids:
+            return []
+        keys = await self._session.scalars(
+            select(AuthoredDocument.text_copy_key)
+            .where(
+                AuthoredDocument.id.in_(entry_ids),
+                AuthoredDocument.source_type == SourceType.TEXT.value,
+            )
+            .order_by(AuthoredDocument.id)
+            .with_for_update(key_share=True)
+        )
+        return [key for key in keys if key]
 
     async def set_text_copy_key(
         self,

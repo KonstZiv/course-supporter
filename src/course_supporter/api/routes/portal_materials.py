@@ -82,10 +82,11 @@ _TEXT_CHARSET_BY_EXT: Final[dict[str, str]] = {
 def _text_charset_override(name: str) -> str | None:
     """Charset-bearing ``Content-Type`` for a text material by extension, else None.
 
-    ``name`` is ``material.filename or key`` — the key preserves the original
-    filename (``sanitize_s3_key``), so the extension survives even when
-    ``filename`` is NULL. An unknown or missing extension → ``None`` → the
-    presigned URL carries no ``ResponseContentType`` (legacy byte-identical).
+    ``name`` is the key of the material's UTF-8 copy, else its filename, else
+    the original's key. Both keys preserve the original extension, so it
+    survives even when ``filename`` is NULL. An unknown or missing extension →
+    ``None`` → the presigned URL carries no ``ResponseContentType`` (legacy
+    byte-identical).
     """
     ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
     return _TEXT_CHARSET_BY_EXT.get(ext)

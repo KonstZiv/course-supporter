@@ -109,7 +109,7 @@ _PINNED = {
         "ef33cf65682f7c35b91920fd0d6ef4926411a191ffb9c23b5acd3660e2844441"
     ),
     "prompts/criteria_decomposition/v5.md": (
-        "780976086e9d5b2bcdd8ad1848c1cbc640a67abb87d1e3125391281781722f4f"
+        "e406810e54eb35738798783f9f163d804023d86a9fdfc966654af199cdb33746"
     ),
 }
 

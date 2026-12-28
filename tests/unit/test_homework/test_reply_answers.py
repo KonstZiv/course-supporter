@@ -21,6 +21,9 @@ from __future__ import annotations
 
 import doctest
 import json
+import signal
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -39,6 +42,7 @@ from course_supporter.homework.student_replies import (
     RepliesPlan,
     ThreadEntry,
     plan_replies,
+    without_understanding,
 )
 from course_supporter.homework.verdict_explanation import (
     MAX_JOKE_CHARS,
@@ -297,6 +301,49 @@ class TestTheJokesCheck:
         assert joke_faults(fallback, hostile_text=_HOSTILE, work_only=work_only) == ()
 
 
+@contextmanager
+def _time_limit(seconds: float) -> Iterator[None]:
+    """Fail what does not end, instead of hanging the whole run."""
+
+    def expired(*_: object) -> None:
+        raise TimeoutError(f"did not end in {seconds} s")
+
+    previous = signal.signal(signal.SIGALRM, expired)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+@pytest.mark.parametrize("blank", ["", "   "], ids=["empty", "spaces"])
+class TestABlankSentence:
+    """A translation left blank: nothing refuses it at startup, and every
+    answer "starts with" an empty string (M-64, addendum 1)."""
+
+    _SAID = "I took it as a question."
+
+    def test_it_cuts_nothing_and_the_others_still_are(self, blank: str) -> None:
+        with _time_limit(1):
+            alone = without_understanding("    Line 3.", [blank])
+            beside = without_understanding(f"{self._SAID} Line 3.", [blank, self._SAID])
+
+        assert (alone, beside) == ("    Line 3.", "Line 3.")
+
+    def test_as_the_kinds_own_it_adds_nothing(self, blank: str) -> None:
+        understood = {CommentKind.OBJECTION: blank, CommentKind.QUESTION: self._SAID}
+        phrases = ReplyPhrases("-", "-", "-", understood)
+
+        with _time_limit(1):
+            alone = phrases.with_understanding("Line 3.", CommentKind.OBJECTION)
+            beside = phrases.with_understanding(
+                f"{self._SAID} Line 3.", CommentKind.OBJECTION
+            )
+
+        assert (alone, beside) == ("Line 3.", "Line 3.")
+
+
 class TestWhatIsKept:
     def test_each_reply_in_its_way(self) -> None:
         plan = _plan(
@@ -358,6 +405,70 @@ class TestWhatIsKept:
         said = f"{_PHRASES.understood[CommentKind.OBJECTION]} Рядок 3."
 
         assert self._answered(said, kind=CommentKind.OBJECTION) == said
+
+    @pytest.mark.parametrize("wrong", [CommentKind.QUESTION, CommentKind.COMMENT])
+    def test_a_sentence_of_another_kind_gives_way_to_the_right_one(
+        self, wrong: CommentKind
+    ) -> None:
+        said = f"{_PHRASES.understood[wrong]} Рядок 3."
+
+        kept = self._answered(said, kind=CommentKind.OBJECTION)
+
+        assert kept == f"{_PHRASES.understood[CommentKind.OBJECTION]} Рядок 3."
+
+    def test_the_right_sentence_and_a_wrong_one_after_it(self) -> None:
+        right = _PHRASES.understood[CommentKind.OBJECTION]
+        said = f"{right} {_PHRASES.understood[CommentKind.QUESTION]} Рядок 3."
+
+        kept = self._answered(said, kind=CommentKind.OBJECTION)
+
+        assert kept == f"{right} Рядок 3."
+
+    def test_a_wrong_sentence_alone_becomes_the_right_one(self) -> None:
+        said = _PHRASES.understood[CommentKind.QUESTION]
+
+        kept = self._answered(said, kind=CommentKind.OBJECTION)
+
+        assert kept == _PHRASES.understood[CommentKind.OBJECTION]
+
+    def test_a_wrong_sentence_is_cut_even_when_the_right_one_does_not_fit(
+        self,
+    ) -> None:
+        wrong = _PHRASES.understood[CommentKind.QUESTION]
+        body = "я" * (COMMENT_MAX_CHARS - len(wrong) - 1)
+
+        kept = self._answered(f"{wrong} {body}", kind=CommentKind.OBJECTION)
+
+        assert kept == body
+
+    @pytest.mark.parametrize("code", ["cmn", "jpn", "yue"])
+    @pytest.mark.parametrize(
+        "model_wrote",
+        ["", "{own}", "{own} ", "{other}", "{other} ", "{own} {other}"],
+        ids=["no-sentence", "own", "own-spaced", "other", "other-spaced", "both"],
+    )
+    def test_no_space_after_a_full_stop_of_its_own_width(
+        self, code: str, model_wrote: str
+    ) -> None:
+        words = phrases_for(code)
+        phrases = ReplyPhrases(
+            "-",
+            "-",
+            "-",
+            {
+                kind: words[f"reply.understood.{kind.value}"]
+                for kind in CommentKind
+                if kind is not CommentKind.ANSWER
+            },
+        )
+        own = phrases.understood[CommentKind.OBJECTION]
+        start = model_wrote.format(
+            own=own, other=phrases.understood[CommentKind.QUESTION]
+        )
+
+        kept = phrases.with_understanding(f"{start}3行目。", CommentKind.OBJECTION)
+
+        assert kept == f"{own}3行目。"
 
     def test_an_answer_the_sentence_does_not_fit_with_is_kept_without_it(self) -> None:
         room = COMMENT_MAX_CHARS - len(_PHRASES.understood[CommentKind.COMMENT]) - 1

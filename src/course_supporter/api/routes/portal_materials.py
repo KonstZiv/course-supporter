@@ -5,8 +5,9 @@ Route
 - ``GET /portal/materials/{authored_document_id}`` — issue how to render a
   material to the student: an external link, a presigned-GET URL for uploaded
   media, or the ordered presigned-GET URLs of a presentation's persisted WebP
-  slides. Materials are shown originals-only; the backend never proxies media
-  bytes (presigned-GET drops straight into the player/<img>).
+  slides. Materials are shown as the author uploaded them; a text in an old
+  encoding is shown from its UTF-8 copy. The backend never proxies media bytes
+  (presigned-GET drops straight into the player/<img>).
 
 Lives on the native session path (bearer token, ``get_current_student``): no
 API key, no scope. Course-scoped access is gated by enrollment — the same
@@ -81,10 +82,11 @@ _TEXT_CHARSET_BY_EXT: Final[dict[str, str]] = {
 def _text_charset_override(name: str) -> str | None:
     """Charset-bearing ``Content-Type`` for a text material by extension, else None.
 
-    ``name`` is ``material.filename or key`` — the key preserves the original
-    filename (``sanitize_s3_key``), so the extension survives even when
-    ``filename`` is NULL. An unknown or missing extension → ``None`` → the
-    presigned URL carries no ``ResponseContentType`` (legacy byte-identical).
+    ``name`` is the key of the material's UTF-8 copy, else its filename, else
+    the original's key. Both keys preserve the original extension, so it
+    survives even when ``filename`` is NULL. An unknown or missing extension →
+    ``None`` → the presigned URL carries no ``ResponseContentType`` (legacy
+    byte-identical).
     """
     ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
     return _TEXT_CHARSET_BY_EXT.get(ext)
@@ -150,7 +152,7 @@ async def get_portal_material(
         Path(description="The material (AuthoredDocument) to render."),
     ],
 ) -> PortalMediaResponse:
-    """Issue how to render a material to the student (originals-only, KD17).
+    """Issue how to render a material to the student (KD17).
 
     Gated by enrollment (Q7); any access failure → generic 404. The descriptor
     discriminates on ``source_type``:
@@ -158,7 +160,8 @@ async def get_portal_material(
     - ``presentation`` → ``slides`` with fresh presigned-GET URLs for the
       persisted WebP renders (empty list for a pre-T3 presentation, never 500).
     - uploaded media (an S3 ``source_url``) → ``file`` with a fresh
-      presigned-GET URL.
+      presigned-GET URL: of the original, or of the UTF-8 copy of a text saved
+      in an old encoding (``text_copy_key``).
     - YouTube/web (a non-S3 ``source_url``) → ``external`` with the link.
 
     presigned-GET URLs are issued fresh on every call (KD17); session lifetime
@@ -191,11 +194,14 @@ async def get_portal_material(
         # Text materials (source_type == "text") get a charset-bearing
         # Content-Type so the browser reads UTF-8 instead of guessing a
         # single-byte codepage (mojibake); every other kind stays byte-identical.
-        override = (
-            _text_charset_override(material.filename or key)
-            if material.source_type == "text"
-            else None
-        )
+        # A text the author saved in an old encoding is shown from its UTF-8
+        # copy: that header would be untrue of the original's bytes.
+        override = None
+        if material.source_type == "text":
+            override = _text_charset_override(
+                material.text_copy_key or material.filename or key
+            )
+            key = material.text_copy_key or key
         url = await s3.generate_presigned_get_url(key, response_content_type=override)
         return PortalMediaResponse(kind="file", url=url)
 

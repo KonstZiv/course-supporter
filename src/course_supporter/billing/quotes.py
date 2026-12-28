@@ -14,8 +14,8 @@ Purpose:
       will, nothing is stored) or without one (basis ``typical``: the median
       size of this task's earlier submissions; without them, the configured
       typical size, ``typical_submission.chars`` of
-      ``config/cost_estimate.yaml``). 0 for a test while the balance is above
-      0 and for the same work again (the fingerprint of the file matches an
+      ``config/cost_estimate.yaml``). 0 for a test, always enough, and 0 for
+      the same work again (the fingerprint of the file matches an
       earlier attempt that was reviewed). An author paying under a rule: no
       numbers at all, ``enough`` always — the submission is taken; whether
       its review starts is decided by its run (operator 2026-11-15, 5a, item 1).
@@ -492,9 +492,7 @@ async def review_quote(
         return Quote(None, None, True, None, enabled, basis, "author")
     available = await charging.available_units(session, payer.account_id)
     if task_type is AssignmentType.TEST:
-        price = 0
-        enough = await charging.test_allowed(session, payer)
-        missing = 0 if enough else 1
+        price, enough, missing = 0, True, 0
     else:
         found = await review_price(
             session,

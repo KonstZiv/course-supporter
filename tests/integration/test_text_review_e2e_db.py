@@ -1324,6 +1324,72 @@ class TestASecondAttemptSaysWhatWasFixedAndWhatBroke:
         assert payload.structure == after
 
 
+class TestFixedIsWordedByTheAttemptThatRaisedTheRemark:
+    """M-64 through the body: not met, still not met, then fixed.
+
+    The second review's remark is written as a continuation ("still
+    missing"); under "fixed" it would deny the heading, so the words are the
+    first attempt's.
+    """
+
+    async def test_the_words_of_the_first_attempt(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        world: dict[str, Any],
+        tmp_path: Path,
+    ) -> None:
+        criteria = (_criterion("c1", "must"), _criterion("c3", "should"))
+        task = await _versioned_task(session_factory, world, criteria)
+        router = _RouterDouble(session_factory)
+        source = _ListSource(task["in_force"])
+
+        async def attempt(
+            work: str, c3: dict[str, Any], what: str | None
+        ) -> ReviewStructureV1:
+            router.content[CRITERIA_EVALUATION] = _evaluation(
+                _verdict("c1", "met", quote="def solve(n):"), c3
+            )
+            remarks = [{**_remark("c3"), "what": what}] if what else []
+            router.content[REVIEW_EXPLANATION] = json.dumps(
+                {
+                    "passed": what is None,
+                    "why": _WHY,
+                    "remarks": remarks,
+                    "mentor_voice": None,
+                },
+                ensure_ascii=False,
+            )
+            submission_id, job_id = await _submit(session_factory, task)
+            await _run(
+                session_factory,
+                router,
+                source,
+                _webhook(),
+                tmp_path,
+                submission_id=submission_id,
+                job_id=job_id,
+                work=work,
+            )
+            submission = await _submission(session_factory, submission_id)
+            assert submission.status == "delivered"
+            return ReviewStructureV1.model_validate(submission.review_result)
+
+        missing = _verdict("c3", "not_met", missing="Немає докстрінга.")
+        await attempt(_WORK, missing, "Немає докстрінга.")
+        await attempt(
+            "def solve(n):\n    return n + n\n",
+            missing,
+            "Докстрінга все ще немає.",
+        )
+        third = await attempt(
+            _CHANGED_WORK,
+            _verdict("c3", "met", quote='"""Doubles n."""'),
+            None,
+        )
+
+        assert [remark.what for remark in third.fixed] == ["Немає докстрінга."]
+
+
 class TestASubmissionWithoutAListWaitsForOne:
     """Lock 6 through the body: held without a paid evaluation, then one review."""
 

@@ -6,6 +6,9 @@ Purpose:
     written by a model: the model supplies the remarks and the answers, every
     heading, label and service phrase comes from the phrasebook.
 
+    What a remark gives to read is grouped by material: the text names each
+    once, with all its places, while the structure keeps every reference.
+
     Before this, a review's text came out of a synthesis call — the second most
     expensive call of a submission. Assembling it here costs nothing and gives
     the same words in sixty languages.
@@ -146,31 +149,42 @@ def _position_line(
     return f"*{_position_text(position, phrases, language)}*"
 
 
-def _reference(reference: Reference, phrases: Mapping[str, str], language: str) -> str:
-    """One thing to read: its title, and where in it when it is a course link.
+def _references(
+    references: Sequence[Reference], phrases: Mapping[str, str], language: str
+) -> list[str]:
+    """What to read, one entry per material: its title, then where in it.
+
+    References of one title, address and "later in the course" note are one
+    entry, so a material is named once however many of its places are given.
+    Entries come in the order each material first appears, places in the order
+    of the references; a place worded the same as one already there is not
+    repeated, and a reference without a place adds none.
 
     The title is a link when the reference has an address and plain text when
     it does not — a course link's address is the portal's to build (task 10).
-    The place in the material and the note that it comes later in the course
-    follow in parentheses, separated by a semicolon: the phrase of a position
-    may itself hold a comma ("відео, 03:41"), and the references are joined by
-    commas. The excerpt is not printed; the portal shows it.
-
-    A reference with neither of the two notes prints exactly as before task 10.
+    The places and the note that the material comes later in the course, last,
+    follow in one pair of parentheses, separated by semicolons: the phrase of
+    a position may itself hold a comma ("відео, 03:41"), and the entries are
+    joined by commas. The excerpt is not printed; the portal shows it.
     """
-    text = (
-        reference.title
-        if reference.url is None
-        else f"[{reference.title}]({reference.url})"
-    )
-    notes: list[str] = []
-    if reference.position is not None:
-        notes.append(_position_text(reference.position, phrases, language))
-    if reference.later_in_course:
-        notes.append(_phrase(phrases, "link.later_in_course", language))
-    if notes:
-        text += f" ({'; '.join(notes)})"
-    return text
+    # A dict as an ordered set: the places of one material, each once.
+    materials: dict[tuple[str, str | None, bool], dict[str, None]] = {}
+    for reference in references:
+        key = (reference.title, reference.url, reference.later_in_course)
+        places = materials.setdefault(key, {})
+        if reference.position is not None:
+            places[_position_text(reference.position, phrases, language)] = None
+
+    entries: list[str] = []
+    for (title, url, later_in_course), places in materials.items():
+        text = title if url is None else f"[{title}]({url})"
+        notes = list(places)
+        if later_in_course:
+            notes.append(_phrase(phrases, "link.later_in_course", language))
+        if notes:
+            text += f" ({'; '.join(notes)})"
+        entries.append(text)
+    return entries
 
 
 def _remark_block(
@@ -178,10 +192,11 @@ def _remark_block(
 ) -> list[str]:
     """One remark in the contrasting form: what, why, what to do, what to read.
 
-    The labels come from the phrasebook; the colon after each is punctuation
-    the assembler adds, the same in every language. A language that needs
-    different punctuation there would need it as part of the phrase, which is a
-    change to the dictionary, not to this file.
+    What to read names each material once, with all its places
+    (:func:`_references`). The labels come from the phrasebook; the colon after
+    each is punctuation the assembler adds, the same in every language. A
+    language that needs different punctuation there would need it as part of
+    the phrase, which is a change to the dictionary, not to this file.
 
     The parts are list items, not consecutive lines. Markdown joins consecutive
     lines into one paragraph, which would run all four parts of the remark
@@ -200,7 +215,7 @@ def _remark_block(
     ):
         lines.append(f"- **{_phrase(phrases, key, language)}:** {value}")
     if remark.read:
-        links = ", ".join(_reference(ref, phrases, language) for ref in remark.read)
+        links = ", ".join(_references(remark.read, phrases, language))
         lines.append(f"- **{_phrase(phrases, 'remark.read', language)}:** {links}")
     return lines
 

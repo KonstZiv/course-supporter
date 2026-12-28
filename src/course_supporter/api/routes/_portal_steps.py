@@ -32,6 +32,7 @@ import structlog
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from course_supporter.homework.criteria_edit_service import CRITERIA_TASK_TYPES
 from course_supporter.homework.criteria_form import author_musts
 from course_supporter.homework.criteria_list_service import author_edit_in_force
 from course_supporter.homework.criteria_verdicts import (
@@ -40,7 +41,7 @@ from course_supporter.homework.criteria_verdicts import (
 )
 from course_supporter.homework.task_brief import brief_of
 from course_supporter.homework.task_context import load_task_openings
-from course_supporter.models.source import AssignmentType, SourceType
+from course_supporter.models.source import SourceType
 from course_supporter.models.stored_read import problems_without_values
 from course_supporter.storage.job_repository import JobRepository
 from course_supporter.storage.orm import AuthoredDocument, TaskCriteriaOverride
@@ -50,15 +51,6 @@ from course_supporter.storage.task_criteria_override_repository import (
 from course_supporter.storage.test_object_repository import PublishedTest
 
 logger = structlog.get_logger()
-
-# The tasks judged by a criteria list; a test is counted by its own pass mark.
-_JUDGED_BY_CRITERIA: Final = frozenset(
-    {
-        AssignmentType.SHORT_TASK.value,
-        AssignmentType.TASK.value,
-        AssignmentType.PROJECT.value,
-    }
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,7 +77,8 @@ async def load_step_facts(
 
     ``published`` — the latest version of each published test among them.
     """
-    judged = {d.id for d in documents if d.task_type in _JUDGED_BY_CRITERIA}
+    # A test is not judged by criteria: it is counted by its own pass mark.
+    judged = {d.id for d in documents if d.task_type in CRITERIA_TASK_TYPES}
     texts = {d.id for d in documents if d.source_type == SourceType.TEXT.value}
     videos = {d.id for d in documents if d.source_type == SourceType.VIDEO.value}
 

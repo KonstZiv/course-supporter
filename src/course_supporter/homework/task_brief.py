@@ -50,11 +50,18 @@ _LITERAL: Final = re.compile(
 _LINK: Final = re.compile(
     r"!?\[(?P<text>[^\[\]]{0,600})\](?:\([^()]{0,2000}\)|\[[^\[\]]{0,600}\])"
 )
+# The emphasized text holds no mark of its kind but one inside a word (``2*3``,
+# ``task_id``): a mark that is never closed is looked for only up to the next
+# one, and emphasis within emphasis comes off from the inside.
 _EMPHASIS: Final = (
-    re.compile(r"(?P<mark>\*{1,3})(?=\S)(?P<text>.{1,600}?)(?<=\S)(?P=mark)"),
-    # An underscore inside a word (``task_id``) is part of the word.
     re.compile(
-        r"(?<!\w)(?P<mark>_{1,3})(?=\S)(?P<text>.{1,600}?)(?<=\S)(?P=mark)(?!\w)"
+        r"(?P<mark>\*{1,3})(?=\S)(?P<text>(?:[^*]|(?<=\w)\*(?=\w)){1,600}?)"
+        r"(?<=\S)(?P=mark)"
+    ),
+    # An underscore inside a word is never a mark.
+    re.compile(
+        r"(?<!\w)(?P<mark>_{1,3})(?=\S)(?P<text>(?:[^_]|(?<=\w)_(?=\w)){1,600}?)"
+        r"(?<=\S)(?P=mark)(?!\w)"
     ),
 )
 _EMPHASIS_DEPTH: Final = 3

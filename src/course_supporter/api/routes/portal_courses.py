@@ -422,10 +422,11 @@ async def get_portal_course_materials(
     one generic 404 (rule #12). The tree is curated: soft-deleted nodes /
     documents, documents the visibility rule hides
     (:func:`document_visible_to_student`) and every test but a published one
-    written in the system (task 07b) are filtered out, each document carries only
-    its task-vs-material ``kind`` + (for tasks) a submission overlay, and the
-    internal trace never leaks. The overlay is one query per course (no N+1),
-    grouped by the task anchor in Python.
+    written in the system (task 07b) are filtered out, and the internal trace
+    never leaks. Each document carries its task-vs-material ``kind``, what the
+    step is before it is opened (:func:`load_step_facts`) and, for tasks, a
+    submission overlay. The overlay is one query per course (no N+1), grouped by
+    the task anchor in Python; the facts are one query of each kind.
     """
     node_repo = CourseNodeRepository(session)
     root = await node_repo.get_by_id(root_id)

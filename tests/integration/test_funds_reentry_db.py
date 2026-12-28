@@ -2308,7 +2308,7 @@ class TestP8WhatThisDoesNotChange:
         assert await _moved(session_factory, journal["submission_id"]) == {}
         await _consistent(session_factory, journal["tenant_id"])
 
-    async def test_a_test_without_a_model_is_free_while_the_balance_is_above_zero(
+    async def test_a_test_without_a_model_is_free_with_or_without_units(
         self,
         session_factory: async_sessionmaker[AsyncSession],
         journal: dict[str, Any],
@@ -2323,10 +2323,8 @@ class TestP8WhatThisDoesNotChange:
         await port.release_remainder(context, SubmissionOutcome.COMPLETED)
 
         assert [a.decision for a in (empty, first, again)] == [
-            FundsDecision.REFUSED,
-            FundsDecision.ALLOWED,
-            FundsDecision.ALLOWED,
-        ]
+            FundsDecision.ALLOWED
+        ] * 3
         assert await _moved(session_factory, journal["submission_id"]) == {}
         async with session_factory() as session:
             left = await ledger.balance(session, journal["student_account"])

@@ -245,8 +245,8 @@ class TestCheckedInPaths:
         reasoning = _price(registry, "qwen3.7-max", 0, _QWEN_REASONING_TOKENS)
         dearest = qwen + deepseek + reasoning
 
-        assert tokens_in == 88_958
-        assert dearest == pytest.approx(0.255108, abs=1e-6)
+        assert tokens_in == 89_049
+        assert dearest == pytest.approx(0.255272, abs=1e-6)
         assert dearest <= stage.ceilings.money_usd < dearest + 0.01
         # Both rungs stay reachable: the second fits in what the first leaves.
         assert stage.ceilings.money_usd - qwen >= deepseek
@@ -260,7 +260,7 @@ class TestCheckedInPaths:
         stage = config.stages["review_explanation_with_replies"]
         assert isinstance(stage, ModelStage)
         tokens_in = (
-            88_958
+            89_049
             + _over(
                 "prompts/review_explanation/v6_with_replies.md",
                 "prompts/review_explanation/v6.md",
@@ -277,15 +277,15 @@ class TestCheckedInPaths:
         reasoning = _price(registry, "qwen3.7-max", 0, _QWEN_REASONING_TOKENS)
         dearest = qwen + deepseek + reasoning
 
-        # M-66's regions are the base stage's, counted in its 88 958.
+        # M-66's regions are the base stage's, counted in its 89 049.
         assert _over(
             "prompts/review_explanation/v8_with_replies.md",
             "prompts/review_explanation/v7_with_replies.md",
         ) == _over(
             "prompts/review_explanation/v7.md", "prompts/review_explanation/v6.md"
         )
-        assert tokens_in == 99_197
-        assert dearest == pytest.approx(0.273538, abs=1e-6)
+        assert tokens_in == 99_288
+        assert dearest == pytest.approx(0.273702, abs=1e-6)
         assert dearest <= stage.ceilings.money_usd < dearest + 0.01
         assert stage.ceilings.money_usd - qwen >= deepseek
 
@@ -546,8 +546,8 @@ class TestTheProjectsOwnStages:
         reasoning = _price(registry, "qwen3.7-max", 0, _QWEN_REASONING_TOKENS)
         dearest = qwen + deepseek + reasoning
 
-        assert tokens_in == 87_204
-        assert dearest == pytest.approx(0.251951, abs=1e-6)
+        assert tokens_in == 87_295
+        assert dearest == pytest.approx(0.252115, abs=1e-6)
         assert dearest <= stage.ceilings.money_usd < dearest + 0.01
         # Both rungs stay reachable: the second fits in what the first leaves.
         assert stage.ceilings.money_usd - qwen >= deepseek

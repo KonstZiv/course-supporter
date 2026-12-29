@@ -92,7 +92,7 @@ _EVALUATION_STAGE = "prompts/criteria_evaluation/v2_with_replies.md"
 # test_calibrated_prompts_unchanged.py.
 _NEW = {
     _EVALUATION: "5b90a8c0161c3c5806f75923489a768f818db368c51977a32070d5e2d3fe4865",
-    _EXPLANATION: "374303a05fa983d62122138755c884feef71fa7c03b70728d2b5a326c3974e32",
+    _EXPLANATION: "07f384ee8612cfe65798d4a4b2355ad1ecabf282a168ff40a940cde1d36dea5b",
 }
 # sha256 of every prompt the other paths read, as on main before 12a K4; the
 # project's prompts as in project chain K8 (2026-11-22); the text types'
@@ -114,13 +114,13 @@ _CALIBRATED = {
         "0abf6466df31c8d2ac3c6ef356d74bfbb845af72c12010f3935103e9c45e8242"
     ),
     "prompts/review_explanation/v7.md": (
-        "fa78f2a4d1457b61debef74a24d67a1d106ac0ca184e8d268eb35c63ff319ad1"
+        "dd662c1f9277a1386eaeeabef4a14446c7c1ef3372a1baf509a879ca1e6d3b7d"
     ),
     "prompts/criteria_evaluation_project/v1.md": (
         "bcb9cdc0ebb8527d343ce4bd6b4e80427f1f2409f73c1e1ac5748d5032b6b9b7"
     ),
     "prompts/review_explanation_project/v2.md": (
-        "9fc9f90e0c6b694dd391f8a3d3f4d13858adb223c02aaba01bca537efd2099fa"
+        "28f8fbc4da23d5e0374b90c617210ab69286efc4c87f4cbca7ff5b452c6d1ba1"
     ),
 }
 _WITH_REPLIES = {

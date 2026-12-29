@@ -353,7 +353,7 @@ class TestShippedFile:
         ``ev1:76573d932ca066aa``; its prompts did not move.
         Moved on purpose by M-66 (2026-12-28): the project's explanation reads
         prompt ``review_explanation_project/v2.md``, which shows the author's
-        guide, so ``ev1:76573d932ca066aa`` -> ``ev1:cadcc8576508b815``.
+        guide, so ``ev1:76573d932ca066aa`` -> ``ev1:e6d4317b9f5a1e75``.
         The prompt alone: the verdict rules stay 16.
         """
         shipped = load_path_config(_REPO_ROOT / "config" / "submission_paths.yaml")
@@ -363,7 +363,7 @@ class TestShippedFile:
             return evaluator_version(task_type, config, prompt_base_path=_REPO_ROOT)
 
         assert version(AssignmentType.PROJECT, before) is None
-        assert version(AssignmentType.PROJECT, shipped) == "ev1:cadcc8576508b815"
+        assert version(AssignmentType.PROJECT, shipped) == "ev1:e6d4317b9f5a1e75"
         for text_type in (AssignmentType.TASK, AssignmentType.SHORT_TASK):
             assert version(text_type, shipped) == version(text_type, before)
         assert criteria_verdicts.VERDICT_RULES_VERSION == 16
@@ -475,13 +475,13 @@ class TestShippedFile:
 
         Moved on purpose by M-66 (2026-12-28): the explanation stages read
         prompts v7 and v8_with_replies, which show the author's guide, so
-        ``ev1:c0f0abf1f6a48a2d`` -> ``ev1:24ba553b8569ec90``. The prompts alone:
+        ``ev1:c0f0abf1f6a48a2d`` -> ``ev1:d2bd41373ae2598d``. The prompts alone:
         the verdict rules stay 16.
         """
         shipped = load_path_config(_REPO_ROOT / "config" / "submission_paths.yaml")
 
         assert (
             evaluator_version(AssignmentType.TASK, shipped, prompt_base_path=_REPO_ROOT)
-            == "ev1:24ba553b8569ec90"
+            == "ev1:d2bd41373ae2598d"
         )
         assert criteria_verdicts.VERDICT_RULES_VERSION == 16

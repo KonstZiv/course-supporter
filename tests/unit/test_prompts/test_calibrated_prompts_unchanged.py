@@ -97,16 +97,16 @@ _PINNED = {
         "7354da175424f3589830c795d74501868caccbd4a39a55933a886977dc9ef30a"
     ),
     "prompts/review_explanation/v7.md": (
-        "fa78f2a4d1457b61debef74a24d67a1d106ac0ca184e8d268eb35c63ff319ad1"
+        "dd662c1f9277a1386eaeeabef4a14446c7c1ef3372a1baf509a879ca1e6d3b7d"
     ),
     "prompts/review_explanation/v8_with_replies.md": (
-        "374303a05fa983d62122138755c884feef71fa7c03b70728d2b5a326c3974e32"
+        "07f384ee8612cfe65798d4a4b2355ad1ecabf282a168ff40a940cde1d36dea5b"
     ),
     "prompts/review_explanation_project/v1.md": (
         "c7d933baa239583991e3404be08a1f306bd7cf84b47c5e799a5fc5ab8ea82c3c"
     ),
     "prompts/review_explanation_project/v2.md": (
-        "9fc9f90e0c6b694dd391f8a3d3f4d13858adb223c02aaba01bca537efd2099fa"
+        "28f8fbc4da23d5e0374b90c617210ab69286efc4c87f4cbca7ff5b452c6d1ba1"
     ),
     "prompts/criteria_decomposition/v5.md": (
         "ab6146a6efe4447d9d1bb784aec53e424e47f4aafbe356ff2febdd157ca7588d"

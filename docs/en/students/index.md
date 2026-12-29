@@ -51,9 +51,10 @@ set by the author, without any person involved.
 - **At the end**, if the test is not passed, — an offer to take it again.
 
 If you read the review in a language other than the course language and there are no explanations in
-your language yet, the review shows them in the course language and says so. After the first such
-review, the system orders explanations in your language, so in your next attempts they will usually be
-there already.
+your language yet, the review shows them in the course language and says so. If you read the review in Ukrainian or English,
+after the first such review the system orders explanations in that language, so in your next attempts
+they will usually be there already. There are no explanations in other languages yet: the review shows
+them in the course language.
 
 About the review of an assignment and a project — [The Mentor's review](review.md).
 
@@ -68,7 +69,7 @@ If an attempt could not be checked, the portal tells you — send your answers a
 
 A package of units pays for the review of homework. You can buy it in the student portal, in the "Units" section: choose a package, confirm the terms before your first purchase and pay on the checkout page. A unit is not money and not a means of payment, but an amount of the platform's service. The "Units" page shows how many units are available, when some of them will expire soon and what has happened to them.
 
-Before you submit work, the portal shows the estimated cost of the review and how many units you have available. No more than the cost shown will be deducted from your package. Tests do not use up units as long as something remains in your package; when there are no units at all, a test cannot be submitted — buy a package first. If you submit the same work again and ask for the review in the same language, and neither the assignment nor the Mentor has changed in the meantime, there is no new review: you get a copy of the previous review, and no units are used up. If you ask for the review in another language, or the Mentor has been updated in the meantime, the same work is reviewed again, as a new one, and units are used up. Reviewing a project uses up units too. A project is usually bigger than ordinary work, so its review costs more.
+Before you submit work, the portal shows the estimated cost of the review and how many units you have available. No more than the cost shown will be deducted from your package. Tests are free: they do not use up units, and you do not need a package for them. If you submit the same work again and ask for the review in the same language, and neither the assignment nor the Mentor has changed in the meantime, there is no new review: you get a copy of the previous review, and no units are used up. If you ask for the review in another language, or the Mentor has been updated in the meantime, the same work is reviewed again, as a new one, and units are used up. Reviewing a project uses up units too. A project is usually bigger than ordinary work, so its review costs more.
 
 If you do not have enough units, instead of the submit button the portal shows "Not enough units (Не вистачає юнітів)" and the link "Buy units (Купити юніти)". The chosen file stays on the page: after buying, go back to this tab — the portal notices by itself that you have enough units. If the work has already been accepted but its review has not started because of a shortage of units, it is marked "Paused (Призупинено)": after you buy a package the review continues by itself, and you do not have to submit the work again.
 

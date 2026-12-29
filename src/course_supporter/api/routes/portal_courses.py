@@ -65,7 +65,7 @@ from course_supporter.api.schemas import (
 from course_supporter.auth.context import StudentContext
 from course_supporter.homework.test_doors import new_path_serves_tests
 from course_supporter.material_visibility import document_visible_to_student
-from course_supporter.models.source import AssignmentType, SourceType
+from course_supporter.models.source import AssignmentType, MaterialPurpose, SourceType
 from course_supporter.storage.course_node_repository import CourseNodeRepository
 from course_supporter.storage.document_summary_repository import (
     NO_SUMMARY_NAMES,
@@ -314,6 +314,8 @@ def _project_document(
         source_type=doc.source_type,
         order=doc.order,
         task_type=doc.task_type,
+        # The column's CHECK holds it to the codes.
+        purpose=cast(MaterialPurpose | None, doc.purpose),
         base=bases.get(doc.id),
         overlay=overlay,
         # DD-SP-BD: the portal shows the test form only on this flag, so a

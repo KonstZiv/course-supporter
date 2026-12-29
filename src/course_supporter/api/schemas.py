@@ -51,7 +51,12 @@ from course_supporter.language import (
     normalize_and_validate,
 )
 from course_supporter.models.review_structure import ReplyKind, ReviewStructureV1
-from course_supporter.models.source import AssignmentType, MaterialRole, SourceType
+from course_supporter.models.source import (
+    AssignmentType,
+    MaterialPurpose,
+    MaterialRole,
+    SourceType,
+)
 from course_supporter.normalizer import Manifest
 from course_supporter.open_courses.source_tag import (
     SOURCE_TAG_PATTERN,
@@ -477,6 +482,11 @@ class AuthoredDocumentSummaryResponse(BaseModel):
             "``null`` for regular (non-task) materials."
         ),
     )
+    purpose: MaterialPurpose | None = Field(
+        default=None,
+        description="What the material is for in its section, as its author set it; "
+        "``null`` when they did not say.",
+    )
     source_url: str = Field(description="URL or S3 path to the raw material.")
     filename: str | None = Field(description="Original filename, if available.")
     title: str | None = Field(
@@ -622,7 +632,8 @@ class AuthoredDocumentUpdateRequest(BaseModel):
     All fields are optional — only fields present in the request body
     are updated. Field presence is detected via ``model_fields_set``.
     Passing ``task_type: null`` explicitly clears the task flag, passing
-    ``title: null`` drops the author's name.
+    ``title: null`` drops the author's name, passing ``purpose: null`` takes
+    the purpose off.
     """
 
     material_role: MaterialRole | None = Field(
@@ -656,6 +667,14 @@ class AuthoredDocumentUpdateRequest(BaseModel):
             "once the edges are trimmed and the text is in NFC, a visible one "
             "among them. Pass ``null`` to go back to the automatic name "
             "(``summary_title``). Omit the field to keep the current value."
+        ),
+    )
+    purpose: MaterialPurpose | None = Field(
+        default=None,
+        description=(
+            "What the material is for in its section: a code the portal puts "
+            "into words. Any material takes any code. Pass ``null`` to take it "
+            "off. Omit the field to keep the current value."
         ),
     )
 
@@ -717,6 +736,11 @@ class AuthoredDocumentResponse(BaseModel):
         description=(
             "Assignment type if this material is a concrete task, else ``null``."
         ),
+    )
+    purpose: MaterialPurpose | None = Field(
+        default=None,
+        description="What the material is for in its section, as its author set it; "
+        "``null`` when they did not say.",
     )
     source_url: str = Field(description="URL or S3 path to the raw material.")
     filename: str | None = Field(description="Original filename, if available.")
@@ -878,6 +902,11 @@ class AuthoredDocumentCreateResponse(BaseModel):
         description=(
             "Assignment type if this material is a concrete task, else ``null``."
         ),
+    )
+    purpose: MaterialPurpose | None = Field(
+        default=None,
+        description="What the material is for in its section, as its author set it; "
+        "``null`` when they did not say.",
     )
     source_url: str = Field(description="URL or S3 path to the raw material.")
     filename: str | None = Field(description="Original filename, if available.")
@@ -3666,6 +3695,11 @@ class PortalMaterialItem(BaseModel):
         default=None,
         description="Assignment type when ``kind=task`` (e.g. ``project``); null "
         "for a material.",
+    )
+    purpose: MaterialPurpose | None = Field(
+        default=None,
+        description="What the step is for, in its author's word: a code to put into "
+        "words. Null when the author did not say: name the step by its kind.",
     )
     base: PortalTaskBase | None = Field(
         default=None,

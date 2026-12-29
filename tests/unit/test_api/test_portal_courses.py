@@ -161,8 +161,9 @@ def _doc(
     doc.id = doc_id or uuid.uuid4()
     doc.task_type = task_type
     doc.filename = filename
-    # A real column since task 07b; a bare MagicMock would hand out a mock.
+    # Real columns; a bare MagicMock would hand out a mock.
     doc.title = title
+    doc.purpose = None
     doc.source_type = source_type
     doc.order = order
     doc.state = state

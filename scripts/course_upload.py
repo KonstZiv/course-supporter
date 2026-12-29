@@ -219,9 +219,12 @@ class Material(_Entry):
         source, other = ("file", "url")
         if self.purpose == "lecture_video":
             source, other = other, source
-        if source not in self.model_fields_set or other in self.model_fields_set:
+        absent = source not in self.model_fields_set
+        if source == "file":  # only a video may wait for its url
+            absent = self.file is None
+        if absent or other in self.model_fields_set:
             raise ValueError(f"для {self.purpose} потрібне поле {source}, без {other}")
-        if self.url and not self.url.startswith(("http://", "https://")):
+        if self.url is not None and not self.url.startswith(("http://", "https://")):
             raise ValueError("url має починатися з http:// або https://")
         if not self.title and self.purpose != "guide":
             raise ValueError("потрібна назва (title)")

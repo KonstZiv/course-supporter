@@ -136,6 +136,26 @@ async def test_a_file_the_screens_refuse_is_named_with_the_rest(tmp_path: Path) 
 
 
 @pytest.mark.parametrize(
+    ("purpose", "source"),
+    [
+        ("notes", {"file": None}),
+        ("homework", {"file": None}),
+        ("task_data", {"file": None}),
+        ("lecture_video", {"url": ""}),
+    ],
+)
+async def test_an_empty_source_is_a_fault_not_a_video_in_waiting(
+    tmp_path: Path, purpose: str, source: dict[str, str | None]
+) -> None:
+    material = {"key": "empty", "purpose": purpose, "title": "x", **source}
+
+    code, out = await check(tmp_path, course(material))
+
+    assert code == 2, out
+    assert "«empty»" in out, out
+
+
+@pytest.mark.parametrize(
     "data",
     [
         [],

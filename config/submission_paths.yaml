@@ -312,23 +312,23 @@ stages:
       #   <work_changes>: the list of the work's changed blocks at
       #   its bound, MAX_CHANGE_CHARS (homework/work_blocks.py):
       #   2 000 characters of its JSON                                 572
-      #   prompt v7 over v6: 17 036 - 15 693 = 1 343 characters        384
+      #   prompt v7 over v6: 17 626 - 15 693 = 1 933 characters        553
       #   <author_guide> at its bound, MAX_GUIDE_CHARS
       #   (homework/author_guide.py): 30 000 characters              8 572
-      #   in all                                                    88 789
+      #   in all                                                    88 958
       # The remarks made before (task 13) are not counted: one per criterion
       # still open, the size of the earlier review's remarks; the live
       # measurement of v4 reads them. Nor are the rungs (task 12b): a
       # `"hint_rung": n` of 14 characters per criterion not met.
       # at the registry rates (config/external_services.yaml, read 2026-11-13):
-      #   qwen3.7-max, 8 192 out:    88 789 x 0.00165/1k + 8 192 x 0.004951/1k = 0.187060
-      #   deepseek-flash, 8 192 out: 88 789 x 0.00015/1k + 8 192 x 0.0006/1k   = 0.018234
+      #   qwen3.7-max, 8 192 out:    88 958 x 0.00165/1k + 8 192 x 0.004951/1k = 0.187339
+      #   deepseek-flash, 8 192 out: 88 958 x 0.00015/1k + 8 192 x 0.0006/1k   = 0.018259
       #   qwen's reasoning, 10 000 tokens:                10 000 x 0.004951/1k = 0.049510
-      #   total 0.254804, rounded up. It was 0.238683 — 0.24 — for v2 to v6;
+      #   total 0.255108, rounded up. It was 0.238683 — 0.24 — for v2 to v6;
       #   the guide alone is 8 572 x (0.00165 + 0.00015)/1k = 0.015430 of the
       #   difference, on both rungs together.
       # Both rungs stay reachable (the router skips a rung by its estimate
-      # alone): after the first, 0.072940 is left for the second's 0.018234,
+      # alone): after the first, 0.072661 is left for the second's 0.018259,
       # and the whole reserve for qwen's reasoning stays in (DD-SP-CM). The
       # previous number, 0.18, was counted for 43 449 tokens without the task
       # and the list; the list's links scale with the list, so the 37-criteria
@@ -438,16 +438,16 @@ stages:
       #   this prompt over v2: 10 633 - 7 846 = 2 787 characters        797
       #   `"quote_from_base": true` on all 37 not met: 37 x 25
       #   = 925 characters of the verdicts' JSON                       265
-      #   prompt v2 over v1: 11 976 - 10 633 = 1 343 characters        384
+      #   prompt v2 over v1: 12 566 - 10 633 = 1 933 characters        553
       #   <author_guide> at its bound (M-66), 30 000 characters      8 572
-      #   in all                                                    87 035
+      #   in all                                                    87 204
       # at the registry rates (config/external_services.yaml, read 2026-11-13):
-      #   qwen3.7-max, 8 192 out:    87 035 x 0.00165/1k + 8 192 x 0.004951/1k = 0.184166
-      #   deepseek-flash, 8 192 out: 87 035 x 0.00015/1k + 8 192 x 0.0006/1k   = 0.017970
+      #   qwen3.7-max, 8 192 out:    87 204 x 0.00165/1k + 8 192 x 0.004951/1k = 0.184445
+      #   deepseek-flash, 8 192 out: 87 204 x 0.00015/1k + 8 192 x 0.0006/1k   = 0.017996
       #   qwen's reasoning, 10 000 tokens:                10 000 x 0.004951/1k = 0.049510
-      #   total 0.251647, rounded up. It was 0.235526 — 0.24 — for v1.
-      # Both rungs stay reachable: after the first, 0.075834 is left for the
-      # second's 0.017970. The measurement of this stage calibrates the
+      #   total 0.251951, rounded up. It was 0.235526 — 0.24 — for v1.
+      # Both rungs stay reachable: after the first, 0.075555 is left for the
+      # second's 0.017996. The measurement of this stage calibrates the
       # number; DeepSeek is priced off-peak (DD-SP-BG).
       money_usd: 0.26
     ladder:
@@ -562,7 +562,7 @@ stages:
       # The arithmetic at the largest realistic input, at the router's 3.5
       # characters a token:
       #   the base stage's input (see `review_explanation`, v7, its
-      #   <work_changes> and <author_guide> at their bounds included) 88 789
+      #   <work_changes> and <author_guide> at their bounds included) 88 958
       #   this prompt over v6 (the rule of DD-SP-DS and the rungs of 12b;
       #   13b's blocks are in both): 21 390 - 15 693 = 5 697 characters 1 628
       #   the threads at their budget, THREADS_BUDGET_CHARS
@@ -573,16 +573,16 @@ stages:
       #   block "The remark the student answered" and the line of a cut
       #   list of changes (M-53, 2026-12-19):
       #   24 528 - 21 390 = 3 138 characters                            897
-      #   in all (M-66's regions are v7's, counted there)            99 028
+      #   in all (M-66's regions are v7's, counted there)            99 197
       # at the registry rates (config/external_services.yaml, read 2026-11-17):
-      #   qwen3.7-max, 8 192 out:    99 028 x 0.00165/1k + 8 192 x 0.004951/1k = 0.203955
-      #   deepseek-flash, 8 192 out: 99 028 x 0.00015/1k + 8 192 x 0.0006/1k   = 0.019769
+      #   qwen3.7-max, 8 192 out:    99 197 x 0.00165/1k + 8 192 x 0.004951/1k = 0.204234
+      #   deepseek-flash, 8 192 out: 99 197 x 0.00015/1k + 8 192 x 0.0006/1k   = 0.019795
       #   qwen's reasoning, 10 000 tokens:                10 000 x 0.004951/1k = 0.049510
-      #   total 0.273234, rounded up. Before M-66: 90 072 tokens, total
+      #   total 0.273538, rounded up. Before M-66: 90 072 tokens, total
       # 0.257113 — 0.017 above the copied 0.24, taken from the reserve for
       # qwen's reasoning; with the guide the copied number would not hold it.
-      # Both rungs stay reachable: after the first, 0.076045 is left for the
-      # second's 0.019769.
+      # Both rungs stay reachable: after the first, 0.075766 is left for the
+      # second's 0.019795.
       money_usd: 0.28
     ladder:
       - provider: dashscope

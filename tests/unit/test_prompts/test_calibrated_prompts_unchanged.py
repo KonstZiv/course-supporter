@@ -97,19 +97,19 @@ _PINNED = {
         "7354da175424f3589830c795d74501868caccbd4a39a55933a886977dc9ef30a"
     ),
     "prompts/review_explanation/v7.md": (
-        "9c13d17b8f62d7a99040492f42a80361470696a17da830ddaaeaafd21c0deba6"
+        "fa78f2a4d1457b61debef74a24d67a1d106ac0ca184e8d268eb35c63ff319ad1"
     ),
     "prompts/review_explanation/v8_with_replies.md": (
-        "03b8f11459bab0c527a9a727b1aacaa25944b0a3e42926728a14fe2977243156"
+        "374303a05fa983d62122138755c884feef71fa7c03b70728d2b5a326c3974e32"
     ),
     "prompts/review_explanation_project/v1.md": (
         "c7d933baa239583991e3404be08a1f306bd7cf84b47c5e799a5fc5ab8ea82c3c"
     ),
     "prompts/review_explanation_project/v2.md": (
-        "ef33cf65682f7c35b91920fd0d6ef4926411a191ffb9c23b5acd3660e2844441"
+        "9fc9f90e0c6b694dd391f8a3d3f4d13858adb223c02aaba01bca537efd2099fa"
     ),
     "prompts/criteria_decomposition/v5.md": (
-        "e406810e54eb35738798783f9f163d804023d86a9fdfc966654af199cdb33746"
+        "ab6146a6efe4447d9d1bb784aec53e424e47f4aafbe356ff2febdd157ca7588d"
     ),
 }
 

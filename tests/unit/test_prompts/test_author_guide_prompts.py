@@ -94,6 +94,8 @@ student, which mistakes are typical.
 - Where they contradict the assignment, the assignment wins; name it in
   `contradictions`.
 - Never copy a solution, an answer or sample code from them into a criterion.
+- They may speak of several assignments of the section. Use only what concerns
+  this one: a requirement of another assignment is not a criterion here.
 """
 
 _TASK: dict[str, Any] = {
@@ -216,6 +218,15 @@ mistake.
 - Never pass on a solution, an answer or sample code from it, even when the
   remark may be concrete.
 - Where it contradicts the assignment or the verdicts, they win.
+- The guide may speak of several assignments of the section: use only what
+  concerns this one.
+- The other rules of this prompt are stronger than the guide: how concrete a
+  remark may be, what an example may show, one remark for each criterion that
+  is `not_met`, how a reply is answered. Where the guide asks for a ready
+  solution, for fewer remarks or for points, follow these rules.
+- What the author asks to point out that is not a remark — something used
+  that has not been taught yet, a good find — may stand in one sentence of
+  `why` or `mentor_voice`, never as a requirement.
 """
 
 _DIR = "prompts/review_explanation"

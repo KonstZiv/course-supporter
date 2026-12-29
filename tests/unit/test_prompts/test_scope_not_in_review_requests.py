@@ -276,9 +276,9 @@ def test_the_premise_the_marks_are_there() -> None:
 # stages, which show the author's guide (the rules stay 16) — before:
 # ev1:c0f0abf1f6a48a2d for both text types, ev1:76573d932ca066aa for the project.
 _EVALUATOR_VERSIONS_ON_MAIN = {
-    AssignmentType.SHORT_TASK: "ev1:77e6c647b8c968d1",
-    AssignmentType.TASK: "ev1:77e6c647b8c968d1",
-    AssignmentType.PROJECT: "ev1:9fcb0813adce1d13",
+    AssignmentType.SHORT_TASK: "ev1:24ba553b8569ec90",
+    AssignmentType.TASK: "ev1:24ba553b8569ec90",
+    AssignmentType.PROJECT: "ev1:cadcc8576508b815",
 }
 _VERDICT_RULES_VERSION_ON_MAIN = 16
 

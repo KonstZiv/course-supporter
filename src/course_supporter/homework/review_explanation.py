@@ -36,6 +36,9 @@ Steps:
        link. No row kept — a path that did not search — shows none.
     4. One request; the answer is checked against the facts on every rung, and
        one that disagrees is retried with the reason (``PRE-FLIGHT.md`` 9.7).
+       Its texts are looked at too, and asked for again once: code of the
+       author's guide, letters of another script (M-66,
+       :mod:`~course_supporter.homework.explanation_text`).
     5. An identifier the answer names that was not shown for that criterion
        is cut, and each cut leaves a row in the call register without a
        model call (``action = course_link_fabricated``; identifiers only). It

@@ -74,6 +74,13 @@ repeats the pass wrongly or leaves an unmet criterion without its remark is a
 structural retry — the router asks the same rung again with the reason, then
 the next one (``PRE-FLIGHT.md`` 9.7, on a failed check).
 
+The texts are looked at beside the facts since M-66
+(:mod:`course_supporter.homework.explanation_text`): the first answer of a run
+that hands over code of the author's guide, or holds letters of another script,
+is asked for again on the same rung. Only once, and a review never fails for it:
+a later answer is kept as it is, and when none comes the first one is — both
+with a WARNING ``review_text_kept_with_faults``.
+
 Replacing:
     The stage depends on :meth:`ReviewExplainerAgent.explain` and on
     :class:`ExplanationInput` and :class:`Explained` alone; another way of
@@ -83,12 +90,20 @@ Replacing:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import partial
 from typing import TYPE_CHECKING, Any, Final
 
 import structlog
 
 from course_supporter.agents.wire_schema import wire_schema
 from course_supporter.criteria_kinds import VerdictValue
+from course_supporter.homework.explanation_text import (
+    ShownTexts,
+    TextFault,
+    fault_counts,
+    fault_feedback,
+    faults_of,
+)
 from course_supporter.homework.student_replies import HOSTILE_WAYS
 from course_supporter.homework.verdict_explanation import (
     CriterionFacts,
@@ -101,10 +116,11 @@ from course_supporter.homework.verdict_explanation import (
 )
 from course_supporter.homework.work_blocks import is_cut
 from course_supporter.llm.error_categories import StructuralRetryError
+from course_supporter.llm.prompt_json import prompt_json
 from course_supporter.remark_kinds import CommentTopic
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
 
     from course_supporter.homework.student_replies import (
         RepliesView,
@@ -235,34 +251,17 @@ class ReviewExplainerAgent:
     async def explain(
         self, shown: ExplanationInput, *, execution: StageExecution
     ) -> Explained:
-        """The explanation, agreeing with the facts.
+        """The explanation, agreeing with the facts, its texts asked for twice at most.
 
         Raises:
             LadderExhaustedError: No rung gave an answer that agrees with the
                 facts (propagated; the path decides what that means).
         """
-        parsed: dict[str, ExplanationAnswer] = {}
-
-        def _validator(content: str) -> None:
-            try:
-                parsed["answer"] = read_explanation(content, shown.facts)
-            except StructuralRetryError as refusal:
-                logger.warning(
-                    "review_explanation_answer_refused", feedback=refusal.feedback
-                )
-                raise
-
-        result = await execution.run(
-            self._stage_router,
-            response_validator=_validator,
-            expects_json=True,
-            response_schema=RESPONSE_SCHEMA,
-            **render_context(shown),
+        check = _Check(
+            ExplanationAnswer, partial(read_explanation, facts=shown.facts), shown
         )
         return Explained(
-            answer=parsed["answer"],
-            provider=result.provider_used,
-            model=result.model_used,
+            *await self._ask(shown, check, RESPONSE_SCHEMA, execution=execution)
         )
 
     async def explain_with_replies(
@@ -282,31 +281,132 @@ class ReviewExplainerAgent:
             msg = "the stage with replies needs the replies it answers"
             raise ValueError(msg)
         to_answer = tuple(ask.id for ask in shown.replies.to_answer)
-        parsed: dict[str, ExplanationWithReplies] = {}
-
-        def _validator(content: str) -> None:
-            try:
-                parsed["answer"] = read_explanation_with_replies(
-                    content, shown.facts, to_answer
-                )
-            except StructuralRetryError as refusal:
-                logger.warning(
-                    "review_explanation_answer_refused", feedback=refusal.feedback
-                )
-                raise
-
-        result = await execution.run(
-            self._stage_router,
-            response_validator=_validator,
-            expects_json=True,
-            response_schema=RESPONSE_SCHEMA_WITH_REPLIES,
-            **render_context(shown),
+        check = _Check(
+            ExplanationWithReplies,
+            partial(
+                read_explanation_with_replies, facts=shown.facts, to_answer=to_answer
+            ),
+            shown,
         )
         return ExplainedWithReplies(
-            answer=parsed["answer"],
-            provider=result.provider_used,
-            model=result.model_used,
+            *await self._ask(
+                shown, check, RESPONSE_SCHEMA_WITH_REPLIES, execution=execution
+            )
         )
+
+    async def _ask[Answer: ExplanationAnswer](
+        self,
+        shown: ExplanationInput,
+        check: _Check[Answer],
+        schema: dict[str, Any],
+        *,
+        execution: StageExecution,
+    ) -> tuple[Answer, str, str]:
+        """The answer that stands, and the provider and the model that gave it.
+
+        An answer refused for its texts alone is not lost: when nothing after it
+        came to an answer, whatever the reason, it is the one that stands.
+        """
+        ended_by: str | None = None
+        try:
+            result = await execution.run(
+                self._stage_router,
+                response_validator=check,
+                expects_json=True,
+                response_schema=schema,
+                **render_context(shown),
+            )
+            answered_by = (result.provider_used, result.model_used)
+        except Exception as exc:
+            if check.asked is None or not check.fit:
+                raise
+            answered_by = check.asked.answered_by
+            ended_by = type(exc).__name__
+        answer, faults = check.fit[-1]
+        if faults:
+            logger.warning(
+                "review_text_kept_with_faults",
+                text_faults=fault_counts(faults),
+                ended_by=ended_by,
+            )
+        return answer, *answered_by
+
+
+class _Check[Answer: ExplanationAnswer]:
+    """The router's validator for one run of the stage.
+
+    The facts are held on every answer. The texts
+    (:mod:`course_supporter.homework.explanation_text`) are held once: the first
+    answer with a fault in them is refused, every later one that agrees with the
+    facts is accepted whatever its texts.
+
+    Attributes:
+        fit: The answers that agree with the facts, with the faults of their
+            texts: the one refused for them, when there was one, then the one
+            accepted, at which the router stops.
+        asked: The refusal for the texts; ``None`` until there is one.
+    """
+
+    def __init__(
+        self, form: type[Answer], read: Callable[[str], Answer], shown: ExplanationInput
+    ) -> None:
+        self._form = form
+        self._read = read
+        self._texts = shown_texts(shown)
+        self.fit: list[tuple[Answer, tuple[TextFault, ...]]] = []
+        self.asked: StructuralRetryError | None = None
+
+    def __call__(self, content: str) -> None:
+        faults = faults_of(content, self._form, self._texts)
+        ask_again = bool(faults) and self.asked is None
+        try:
+            self.fit.append((self._read(content), faults))
+        except StructuralRetryError as refusal:
+            if ask_again:
+                raise self._refusal(faults, feedback=refusal.feedback) from refusal
+            logger.warning(
+                "review_explanation_answer_refused", feedback=refusal.feedback
+            )
+            raise
+        if ask_again:
+            raise self._refusal(faults)
+
+    def _refusal(
+        self, faults: tuple[TextFault, ...], **facts: str
+    ) -> StructuralRetryError:
+        """Ask again for the texts, and for the facts when they are wrong too.
+
+        ``facts`` is the ``feedback`` of their check then, else empty. The
+        fragments go to the model alone: the log and the register get the
+        kinds of the faults and their numbers.
+        """
+        counts = fault_counts(faults)
+        logger.warning("review_explanation_answer_refused", text_faults=counts, **facts)
+        self.asked = StructuralRetryError(
+            " ".join([*facts.values(), fault_feedback(faults, self._texts.language)]),
+            recorded=" ".join([*facts.values(), f"text faults: {counts}"]),
+        )
+        return self.asked
+
+
+def shown_texts(shown: ExplanationInput) -> ShownTexts:
+    """What of ``shown`` the texts of its answer are compared with (M-66)."""
+    criteria = [facts.criterion for facts in shown.facts.criteria]
+    links = [link for places in shown.course_links.values() for link in places]
+    return ShownTexts(
+        guide=shown.author_guide,
+        open_texts=(
+            shown.task_title,
+            shown.task_description,
+            shown.task_text,
+            shown.submission_text,
+            *(text for c in criteria for text in (c.text, c.evidence)),
+            *(point.text for c in criteria for point in c.mandatory_points),
+            *(text for link in links for text in (link.material, link.excerpt or "")),
+        ),
+        everything=prompt_json(render_context(shown)),
+        language=shown.language,
+    )
 
 
 def render_context(shown: ExplanationInput) -> dict[str, Any]:

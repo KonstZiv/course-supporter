@@ -28,9 +28,12 @@ Usage (from the repository root)::
 receives an answer per prompt (``v6.answer.json``, ``v7.answer.json``) and
 ``summary.json``: tokens, price from the registry
 (``config/external_services.yaml``), the check of each answer as its stage
-checks it, and the recorder's provenance. Take a folder of its own for each
-stage: a summary replaces the one before. The record and the answers hold a
-student's work and the author's guide: keep them out of the repository.
+checks it, the faults of its texts by kind and number (code of the author's
+guide, foreign letters: ``course_supporter.homework.explanation_text``), and
+the recorder's provenance; the screen names each fault with its fragment. Take
+a folder of its own for each stage: a summary replaces the one before. The
+record and the answers hold a student's work and the author's guide: keep them
+out of the repository.
 
 Exit code: 0 when every prompt got an answer its stage accepts, 1 otherwise
 (the summary says which and why). A dry run exits 0 once every request is
@@ -55,6 +58,7 @@ from pathlib import Path
 from typing import Any
 
 from course_supporter.agents.criteria_decomposer import read_composition
+from course_supporter.agents.review_explainer import shown_texts
 from course_supporter.config import Settings, get_settings
 from course_supporter.homework import composition_measure
 from course_supporter.homework.explanation_measure import (
@@ -67,8 +71,12 @@ from course_supporter.homework.explanation_measure import (
     send_once,
     write_measurement,
 )
+from course_supporter.homework.explanation_text import TextFault, faults_of
 from course_supporter.homework.path_config import ModelStage, load_path_config
-from course_supporter.homework.verdict_explanation import read_explanation
+from course_supporter.homework.verdict_explanation import (
+    ExplanationAnswer,
+    read_explanation,
+)
 from course_supporter.llm.factory import create_providers
 from course_supporter.llm.ladder_config import load_ladder_config
 from course_supporter.llm.registry import ModelRegistryConfig, load_registry
@@ -86,6 +94,7 @@ class _Measurement:
     provider: str
     send: Callable[..., Awaitable[Sent]]
     read: Callable[[str], object]
+    text_faults: Callable[[str], tuple[TextFault, ...]] = lambda _content: ()
 
 
 def _explanation(
@@ -99,6 +108,9 @@ def _explanation(
         provider=stage.ladder[0].provider,
         send=partial(send_once, shown, stage=stage, registry=registry),
         read=partial(read_explanation, facts=shown.facts),
+        text_faults=partial(
+            faults_of, form=ExplanationAnswer, shown=shown_texts(shown)
+        ),
     )
 
 
@@ -172,13 +184,18 @@ async def _main(args: argparse.Namespace) -> int:
         print(f"user messages identical: {same_user}")
         return 0
 
-    results = [measured(item, stand.read, registry=registry) for item in sent]
+    results = [
+        measured(item, stand.read, registry=registry, text_faults=stand.text_faults)
+        for item in sent
+    ]
     summary = write_measurement(args.out, results, record=record, same_user=same_user)
     for result in results:
         print(
             f"{result.label}: {result.check}; tokens in {result.tokens_in}, "
             f"out {result.tokens_out}; ${result.cost_usd} ({result.cost_kind})"
         )
+        for fault in result.text_faults:
+            print(f"  {fault.kind} in {fault.place}: {fault.fragment}")
     print(f"summary: {summary}")
     return 0 if all(r.check == "agrees" for r in results) else 1
 

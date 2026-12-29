@@ -512,6 +512,52 @@ class TestTheScriptsDryRun:
             assert f"{ref}: dashscope/qwen3.7-max" in out
 
 
+class TestTheScriptShowsTheFaultsOfTheTexts:
+    """M-66: what the stage would ask the texts again for, answer by answer."""
+
+    async def test_on_the_screen_with_the_fragment_in_the_summary_by_number(
+        self,
+        capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        record: dict[str, Any],
+    ) -> None:
+        line = 'if ref in ("S", "W")'
+        path = tmp_path / "record.json"
+        shown = replace(measure.input_of(record), author_guide=f"Готове: `{line}`")
+        recorded = measure.record_of(
+            shown, submission_id=record["submission_id"], provenance={}
+        )
+        path.write_text(json.dumps(recorded), encoding="utf-8")
+        clean = _answer(passed=False, remarks=("c2", "c3", "c4"))
+        faulty = clean.replace(
+            "Без цього розв'язок не перевірено.", json.dumps(f"直到 {line}")[1:-1]
+        )
+        providers = {"dashscope": _Provider(_response(clean), _response(faulty))}
+        monkeypatch.setattr(
+            measure_explanation_prompt, "create_providers", lambda _settings: providers
+        )
+        monkeypatch.chdir(_REPO_ROOT)
+        args = measure_explanation_prompt._arguments(
+            [str(path), "--out", str(tmp_path)]
+        )
+
+        assert await measure_explanation_prompt._main(args) == 0
+
+        out = capsys.readouterr().out
+        assert out.count(f"  guide_code in remarks[c2].why: {line}\n") == 1
+        assert out.count("  foreign_letters in remarks[c4].why: 直到\n") == 1
+        written = (tmp_path / "summary.json").read_text(encoding="utf-8")
+        assert [
+            (c["label"], c["check"], c["text_faults"])
+            for c in json.loads(written)["calls"]
+        ] == [
+            ("v6", "agrees", {}),
+            ("v7", "agrees", {"guide_code": 3, "foreign_letters": 3}),
+        ]
+        assert "ref in" not in written
+
+
 _COMPOSITION = CompositionInput(
     task_title="Числа Фібоначчі",
     task_description="Рекурсія",

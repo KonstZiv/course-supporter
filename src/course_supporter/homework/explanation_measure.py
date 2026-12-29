@@ -92,6 +92,7 @@ from course_supporter.agents.review_explainer import (
 from course_supporter.criteria_kinds import VerdictValue
 from course_supporter.homework.criteria_form import Criterion
 from course_supporter.homework.criteria_verdicts import QuotePlace
+from course_supporter.homework.explanation_text import TextFault, fault_counts
 from course_supporter.homework.verdict_explanation import (
     CriterionFacts,
     ExplanationFacts,
@@ -599,6 +600,9 @@ class Measured:
         check: ``"agrees"`` when the answer agrees with the facts as the stage
             checks it, ``"refused: <reason>"`` when the stage would retry it,
             ``"no answer"`` without one.
+        text_faults: What the stage would ask the answer's texts again for
+            (:mod:`course_supporter.homework.explanation_text`); the summary
+            keeps their kinds and numbers alone.
     """
 
     label: str
@@ -618,6 +622,7 @@ class Measured:
     cost_kind: str | None
     tariff_window: str | None
     check: str
+    text_faults: tuple[TextFault, ...] = ()
 
     def as_json(self) -> dict[str, Any]:
         """The summary's entry: everything but the answer's text."""
@@ -638,6 +643,7 @@ class Measured:
             "cost_kind": self.cost_kind,
             "tariff_window": self.tariff_window,
             "check": self.check,
+            "text_faults": fault_counts(self.text_faults),
         }
 
 
@@ -675,13 +681,19 @@ def price_of(
 
 
 def measured(
-    sent: Sent, read: Callable[[str], object], *, registry: ModelRegistryConfig
+    sent: Sent,
+    read: Callable[[str], object],
+    *,
+    registry: ModelRegistryConfig,
+    text_faults: Callable[[str], tuple[TextFault, ...]] = lambda _content: (),
 ) -> Measured:
     """Price ``sent`` by the registry and check its answer with ``read``.
 
     ``read`` is the stage's own reading of an answer — for the explanation
     ``read_explanation`` against the facts; it raises
     :class:`StructuralRetryError` on an answer the stage would ask again for.
+    ``text_faults`` looks at the texts of an answer; a stage whose texts nobody
+    checks has none.
     """
     request, response = sent.request, sent.response
     model = request.model if request is not None else ""
@@ -705,6 +717,7 @@ def measured(
         cost_kind=cost_kind,
         tariff_window=window,
         check=_check(content, read),
+        text_faults=text_faults(content or ""),
     )
 
 

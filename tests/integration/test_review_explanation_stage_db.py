@@ -601,11 +601,16 @@ def _response(content: str) -> LLMResponse:
     return LLMResponse(content=content, provider="p", model_id="m")
 
 
-def _real_router(qwen: Any, deepseek: Any) -> StageRouter:
+def _real_router(
+    qwen: Any,
+    deepseek: Any,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
+) -> StageRouter:
     return StageRouter(
         LadderConfig(),
         {"dashscope": qwen, "deepseek": deepseek},
         registry=load_registry(_REPO_ROOT / "config" / "external_services.yaml"),
+        session_factory=session_factory,
         prompt_base_path=_REPO_ROOT,
     )
 
@@ -653,6 +658,55 @@ class TestAnExplanationAgainstTheFacts:
             await _explain(db_session, _real_router(qwen, deepseek), submission)
 
         assert await _kept(db_session, submission) is None
+
+
+# ── The texts of the answer: asked for again once, never lost (M-66) ──
+
+
+class TestCodeOfTheGuideInTheAnswer:
+    async def test_the_first_answer_is_kept_when_none_comes_after_it(
+        self,
+        db_session: AsyncSession,
+        session_factory: async_sessionmaker[AsyncSession],
+        register_job: uuid.UUID,
+        submission: HomeworkSubmission,
+        doc: AuthoredDocument,
+        root: CourseNode,
+    ) -> None:
+        """Its model is the row's, and the register names the fault, not the code."""
+        line = 'if ref in ("S", "W")'
+        await add_material(
+            db_session, node_id=root.id, root_id=root.id, text=f"Готове: `{line}`"
+        )
+        source_id = await _authors_list(db_session, doc)
+        await _verdicts(
+            db_session, submission, layer=CriteriaLayer.AUTHOR, source_id=source_id
+        )
+        answer = json.loads(_answer())
+        answer["remarks"][0]["todo"] = f"Напиши `{line}`."
+        qwen = _provider(
+            _response(json.dumps(answer, ensure_ascii=False)),
+            _response(_answer(passed=True)),
+        )
+        deepseek = _provider(*[_response(_answer(passed=True))] * 2)
+        router = _real_router(qwen, deepseek, session_factory)
+
+        with capture_logs() as logs, job_scope(register_job):
+            outcome = await _explain(
+                db_session, router, submission, session_factory=session_factory
+            )
+
+        assert outcome == StageOutcome.ok()
+        kept = await _kept(db_session, submission)
+        assert kept is not None
+        assert kept[1]["remarks"][0]["todo"] == f"Напиши `{line}`."
+        (written,) = [e for e in logs if e["event"] == "review_explanation_written"]
+        assert (written["provider"], written["model"]) == ("dashscope", "qwen3.7-max")
+        rows = await _traces(session_factory, register_job)
+        assert rows[0].error_message == "text faults: {'guide_code': 1}"
+        assert sum(row.success is not None for row in rows) == 4
+        for place in (*(row.error_message for row in rows), *map(str, logs)):
+            assert "ref in" not in (place or "")
 
 
 # ── Course links: shown, chosen, and only the shown ones kept (task 10, K5) ──

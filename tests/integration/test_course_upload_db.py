@@ -827,9 +827,33 @@ SENT = [
 ]
 
 
+def _unaware(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _unaware(v) for k, v in value.items() if k != "purpose"}
+    if isinstance(value, list):
+        return [_unaware(v) for v in value]
+    return value
+
+
+async def old_server(
+    request: httpx.Request, inner: httpx.AsyncBaseTransport
+) -> httpx.Response | None:
+    """A server that never heard of ``purpose``, whatever the app under test knows."""
+    if request.method == "PATCH":
+        headers = {k: v for k, v in request.headers.items() if k != "content-length"}
+        body = _unaware(json.loads(request.content))
+        request = httpx.Request("PATCH", request.url, headers=headers, json=body)
+    real = await inner.handle_async_request(request)
+    content = await real.aread()
+    if not content:
+        return httpx.Response(real.status_code)
+    return httpx.Response(real.status_code, json=_unaware(json.loads(content)))
+
+
 async def test_a_server_without_purposes_is_named_once_then_taught(
     bench: Bench,
 ) -> None:
+    bench.wire.fault = old_server
     done = await bench.create()
     assert done.text.count("призначень сервер ще не знає") == 1
     assert purposes(bench.wire) == SENT

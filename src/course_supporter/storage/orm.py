@@ -2391,6 +2391,41 @@ class StudentEnrollment(Base):
         )
 
 
+class MaterialOpening(Base):
+    """A material a student has opened in the portal, and when first.
+
+    A fact with no count and no duration: those are not collected. The student
+    alone is told of it — the course tree marks the steps already opened — and
+    it goes with their account (:mod:`course_supporter.student_deletion`).
+    """
+
+    __tablename__ = "material_openings"
+    __table_args__ = (
+        {
+            "comment": "Which materials a student has opened in the portal: one "
+            "row for a student and a material"
+        },
+    )
+
+    student_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("students.id", ondelete="CASCADE"),
+        primary_key=True,
+        comment="FK → Student.",
+    )
+    authored_document_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("authored_documents.id", ondelete="CASCADE"),
+        primary_key=True,
+        index=True,
+        comment="FK → the AuthoredDocument opened.",
+    )
+    first_opened_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        comment="When the student first opened the material, by the database's "
+        "clock. Opening it again changes nothing.",
+    )
+
+
 class PortalSignup(Base):
     """A self-enrollment request waiting for its email to be confirmed (O-1).
 

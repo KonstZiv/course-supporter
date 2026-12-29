@@ -3739,6 +3739,13 @@ class PortalMaterialItem(BaseModel):
         default=None,
         description="How many questions the latest published version of a test has.",
     )
+    opened: bool = Field(
+        default=False,
+        description="True once this student has opened the document by GET "
+        "/portal/materials/{id}. Always false for a test written in the system: "
+        "that route does not give it, and ``overlay`` says where the student "
+        "stands with it.",
+    )
 
 
 class PortalMaterialTreeNode(BaseModel):

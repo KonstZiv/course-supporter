@@ -72,6 +72,7 @@ from course_supporter.storage.orm import (
     ExternalServiceCall,
     HomeworkSubmission,
     Job,
+    MaterialOpening,
     PortalSignup,
     RemarkComment,
     Student,
@@ -874,6 +875,54 @@ async def test_c_the_student_row_is_a_marker_and_enrollments_are_gone(
     assert enrollments == 0
     assert report.rows("student_enrollments") == 1
     assert report.failed_steps == []
+
+
+async def test_c_the_openings_go_and_another_students_stay(
+    session_factory: async_sessionmaker[AsyncSession],
+    s3_client: S3Client,
+    arq_redis: ArqRedis,
+    seeded: Seeded,
+) -> None:
+    """Which materials the student opened: counted by the dry run, then gone."""
+    course = seeded.world.course
+    async with session_factory() as session:
+        materials = [
+            AuthoredDocument(
+                course_node_id=course,
+                course_root_id=course,
+                source_type="text",
+                source_url=f"https://example.test/{name}",
+            )
+            for name in ("one", "two")
+        ]
+        classmate = Student(tenant_id=seeded.world.tenant_a, external_id="classmate")
+        session.add_all([*materials, classmate])
+        await session.flush()
+        opened = [material.id for material in materials]
+        session.add_all(
+            MaterialOpening(student_id=student, authored_document_id=document)
+            for student in (seeded.student_id, classmate.id)
+            for document in opened
+        )
+        await session.commit()
+
+    async def left() -> dict[uuid.UUID, int]:
+        async with session_factory() as session:
+            rows = await session.execute(
+                select(MaterialOpening.student_id, func.count())
+                .where(MaterialOpening.authored_document_id.in_(opened))
+                .group_by(MaterialOpening.student_id)
+            )
+            return {student: count for student, count in rows.tuples()}
+
+    dry = await _run(session_factory, s3_client, arq_redis, seeded, dry_run=True)
+    assert dry.rows("material_openings") == 2
+    assert "material_openings" in student_admin.render(dry)
+    assert await left() == {seeded.student_id: 2, classmate.id: 2}
+
+    report = await _run(session_factory, s3_client, arq_redis, seeded)
+    assert report.rows("material_openings") == 2
+    assert await left() == {classmate.id: 2}
 
 
 # ── (г) the work stays ────────────────────────────────────────────────────

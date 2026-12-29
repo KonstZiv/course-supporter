@@ -4,9 +4,9 @@ Routes
 ------
 - ``GET /portal/courses`` — the student's enrolled courses (id + title only).
 - ``GET /portal/courses/{root_id}/materials`` — the course material tree with a
-  per-task submission overlay (status / last / best), what each step is before
-  it is opened (``_portal_steps``) and, on the root, the course language the
-  submission form offers (step Д).
+  per-task submission overlay (presentation / last / best), what each step is
+  before it is opened (``_portal_steps``), whether the student has opened it
+  and, on the root, the course language the submission form offers (step Д).
 
 Closes the T4a gap: T3 built only ``GET /portal/materials/{id}`` (a URL for a
 KNOWN material id); there was no way for a portal session to enumerate courses
@@ -73,6 +73,9 @@ from course_supporter.storage.document_summary_repository import (
     SummaryNames,
 )
 from course_supporter.storage.homework_repository import HomeworkRepository
+from course_supporter.storage.material_opening_repository import (
+    MaterialOpeningRepository,
+)
 from course_supporter.storage.orm import (
     AuthoredDocument,
     CourseNode,
@@ -282,6 +285,8 @@ def _project_document(
     bases: dict[uuid.UUID, PortalTaskBase | None],
     facts: StepFacts = NO_FACTS,
     held_for_author: frozenset[uuid.UUID] = frozenset(),
+    *,
+    opened: bool = False,
 ) -> PortalMaterialItem:
     """Project one document to the curated item, attaching a task overlay.
 
@@ -328,6 +333,7 @@ def _project_document(
         duration_sec=facts.duration_sec,
         slide_count=facts.slide_count,
         question_count=facts.question_count,
+        opened=opened,
     )
 
 
@@ -338,6 +344,7 @@ def _project_node(
     bases: dict[uuid.UUID, PortalTaskBase | None],
     published: Collection[uuid.UUID],
     facts: dict[uuid.UUID, StepFacts],
+    opened: Collection[uuid.UUID],
     *,
     course_language: str | None = None,
     held_for_author: frozenset[uuid.UUID] = frozenset(),
@@ -370,6 +377,7 @@ def _project_node(
             bases,
             facts.get(doc.id, NO_FACTS),
             held_for_author,
+            opened=doc.id in opened,
         )
         for doc in sorted(
             (
@@ -390,6 +398,7 @@ def _project_node(
             bases,
             published,
             facts,
+            opened,
             held_for_author=held_for_author,
         )
         for child in node.children
@@ -428,7 +437,8 @@ async def get_portal_course_materials(
     never leaks. Each document carries its task-vs-material ``kind``, what the
     step is before it is opened (:func:`load_step_facts`) and, for tasks, a
     submission overlay. The overlay is one query per course (no N+1), grouped by
-    the task anchor in Python; the facts are one query of each kind.
+    the task anchor in Python; the facts are one query of each kind, and so is
+    which of the documents this student has opened.
     """
     node_repo = CourseNodeRepository(session)
     root = await node_repo.get_by_id(root_id)
@@ -484,6 +494,9 @@ async def get_portal_course_materials(
         {doc.id for doc in documents}
     )
     facts = await load_step_facts(session, documents, published)
+    opened = await MaterialOpeningRepository(session).opened(
+        student.student_id, {doc.id for doc in documents}
+    )
 
     # get_subtree returns the roots of the loaded set; for a single course root
     # there is exactly one — the requested root. Its language rides along on
@@ -504,6 +517,7 @@ async def get_portal_course_materials(
         bases,
         published,
         facts,
+        opened,
         course_language=root.default_language,
         held_for_author=held,
     )

@@ -541,6 +541,125 @@ async def test_a_material_the_state_does_not_know_stops_before_any_change(
     assert len(bench.wire.writes) == before
 
 
+# ── Keys that changed or moved in the list ─────────────────────────
+
+
+def write_sections(folder: Path, *sections: dict[str, Any]) -> None:
+    data = {"title": "Python Starter", "language": "uk", "sections": list(sections)}
+    (folder / "course.yaml").write_text(
+        yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8"
+    )
+
+
+def block(key: str, title: str, materials: list[dict[str, Any]]) -> dict[str, Any]:
+    return {"key": key, "title": title, "materials": materials}
+
+
+async def test_a_renamed_material_key_stops_instead_of_doubling(bench: Bench) -> None:
+    await bench.create()
+    old = bench.state["materials"]["01.notes"]["id"]
+    materials = section_materials()
+    materials[5]["key"] = "01.conspect"
+    write_manifest(bench.folder, materials)
+    made = creations(bench.wire)
+
+    stopped = await bench.upload("--execute")
+
+    assert creations(bench.wire) == made, stopped.text
+    assert stopped.code == 1, stopped.text
+    assert f"--adopt КЛЮЧ={old}" in stopped.text
+
+    done = await bench.upload("--execute", "--adopt", f"01.conspect={old}")
+
+    assert done.code == 0, done.text
+    assert creations(bench.wire) == made
+    assert "01.notes" not in bench.state["materials"]
+    assert await bench.titles() == UPLOADED
+
+
+async def test_a_material_dropped_from_the_list_does_not_block(bench: Bench) -> None:
+    await bench.create()
+    materials = section_materials()
+    del materials[5]
+    write_manifest(bench.folder, materials)
+
+    done = await bench.upload("--execute")
+
+    assert done.code == 0, done.text
+    assert await bench.titles() == [*UPLOADED[:4], *UPLOADED[5:], "Конспект"]
+
+
+@pytest.mark.parametrize("title", ["Тема 1", "Тема 1, нова назва"])
+async def test_a_renamed_section_key_stops_instead_of_doubling(
+    bench: Bench, title: str
+) -> None:
+    await bench.create()
+    node = bench.state["sections"]["01"]
+    materials = [
+        m | {"key": "1" + m["key"].removeprefix("01")} for m in section_materials()
+    ]
+    write_sections(bench.folder, block("1", title, materials))
+    before = len(bench.wire.writes)
+
+    stopped = await bench.run("upload", "--section", "1", "--execute")
+
+    assert len(bench.wire.writes) == before, stopped.text
+    assert stopped.code == 1, stopped.text
+    assert f"--adopt 1={node}" in stopped.text
+
+    adopts = [f"1={node}"] + [
+        f"1{key.removeprefix('01')}={entry['id']}"
+        for key, entry in bench.state["materials"].items()
+    ]
+    made = creations(bench.wire)
+    done = await bench.run(
+        "upload",
+        "--section",
+        "1",
+        "--execute",
+        *[arg for pair in adopts for arg in ("--adopt", pair)],
+    )
+
+    assert done.code == 0, done.text
+    assert creations(bench.wire) == made
+    assert bench.state["sections"] == {"1": node}
+
+
+@pytest.mark.parametrize("again", [[], ["--again", "01.notes"]])
+async def test_a_material_moved_to_another_section_is_not_uploaded_twice(
+    bench: Bench, again: list[str]
+) -> None:
+    await bench.create()
+    materials = section_materials()
+    moved = materials.pop(5)
+    write_sections(
+        bench.folder,
+        block("01", "Тема 1", materials),
+        block("02", "Тема 2", [moved]),
+    )
+    made = creations(bench.wire)
+
+    done = await bench.run("upload", "--section", "02", "--execute", *again)
+
+    assert done.code == 0, done.text
+    assert creations(bench.wire) == made
+    assert "у розділі «Тема 1»" in done.text
+
+
+async def test_a_key_cut_in_a_long_answer_is_still_blotted_out(bench: Bench) -> None:
+    async def echo(
+        request: httpx.Request, inner: httpx.AsyncBaseTransport
+    ) -> httpx.Response | None:
+        return httpx.Response(502, text="x" * 290 + request.headers["x-api-key"])
+
+    bench.wire.fault = echo
+
+    refused = await bench.upload("--create-course", "--execute")
+
+    assert refused.code == 1
+    assert KEY[:8] not in refused.text
+
+
 # ── 5. Without --execute nothing is written ────────────────────────
 
 

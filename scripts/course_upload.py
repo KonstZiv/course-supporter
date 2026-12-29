@@ -411,7 +411,8 @@ def _refusal(response: httpx.Response) -> tuple[str | None, str]:
     try:
         detail = response.json()["detail"]
     except (ValueError, KeyError, TypeError):
-        return None, response.text[:300]
+        sent = response.request.headers["x-api-key"]
+        return None, response.text.replace(sent, "***")[:300]  # before the cut
     if isinstance(detail, dict):
         rest = {k: v for k, v in detail.items() if k != "code"}
         return detail.get("code"), str(detail.get("details") or rest or "")
@@ -536,12 +537,15 @@ class Work:
 
     def find_section(self, children: dict[str, Node], section: Section) -> Node | None:
         """The section on the server; stops rather than make a second one."""
-        key = section.key
-        taken = {v for k, v in self.state.sections.items() if k != key}
+        key, sections = section.key, self.state.sections
+        listed = {s.key for s in self.course.sections}
+        taken = {v for k, v in sections.items() if k != key and k in listed}
         if adopted := self.adopt.get(key):
             if adopted not in children or adopted in taken:
                 raise StopError(f"--adopt {key}: такого вільного розділу немає")
-            self.state.sections[key] = adopted
+            for old in [k for k, v in sections.items() if v == adopted]:
+                del sections[old]
+            sections[key] = adopted
         if known := self.state.sections.get(key):
             if known not in children:
                 raise StopError(
@@ -549,6 +553,14 @@ class Work:
                     "перенесений); щоб створити знову, приберіть його зі стану"
                 )
             return children[known]
+        for old, ident in sections.items():
+            if old not in listed and ident in children:
+                title = children[ident]["title"]
+                raise StopError(
+                    f"розділ «{title}» є на сервері під ключем «{old}», якого в "
+                    f"переліку вже немає; якщо ключ перейменовано: --adopt "
+                    f"{key}={ident}, інакше приберіть той розділ у панелі"
+                )
         for child in children.values():
             if child["title"].strip() == section.title and child["id"] not in taken:
                 raise StopError(
@@ -561,16 +573,26 @@ class Work:
         """Apply ``--adopt``, then stop at any material the state does not know."""
         present = {d["id"] for d in documents}
         entries = self.state.materials
+        keys = {m.key for m in section.materials}
         for material in section.materials:
             if doc_id := self.adopt.get(material.key):
-                others = {e["id"] for k, e in entries.items() if k != material.key}
+                others = {
+                    entries[k]["id"] for k in keys - {material.key} & set(entries)
+                }
                 if doc_id not in present or doc_id in others:
                     raise StopError(
                         f"--adopt {material.key}: такого вільного матеріалу "
                         "в розділі немає"
                     )
+                for old in [k for k, e in entries.items() if e["id"] == doc_id]:
+                    del entries[old]
                 entries[material.key] = {"id": doc_id, **_source(material)}
-        known = {entry["id"] for entry in entries.values()}
+        # With something left to upload, a material under a key that the section
+        # no longer lists may be that very one, renamed: it counts as unknown.
+        missing = any(
+            m.key not in entries and (m.file or m.url) for m in section.materials
+        )
+        known = {e["id"] for k, e in entries.items() if k in keys or not missing}
         if unknown := [d for d in documents if d["id"] not in known]:
             lines = [
                 f"  «{d['title'] or d['filename'] or d['source_url']}»: "
@@ -578,18 +600,29 @@ class Work:
                 for d in unknown
             ]
             raise StopError(
-                "у розділі є матеріали, яких стан не знає (обірваний запуск або "
-                "додані в панелі); нічого не змінено:\n" + "\n".join(lines)
+                "у розділі є матеріали, яких стан не знає (обірваний запуск, "
+                "перейменований ключ або додані в панелі); прив'яжіть їх чи "
+                "приберіть у панелі; нічого не змінено:\n" + "\n".join(lines)
             )
 
-    def to_create(self, section: Section, documents: list[Node]) -> list[Material]:
+    def to_create(
+        self, section: Section, documents: list[Node], children: dict[str, Node]
+    ) -> list[Material]:
         """The materials to upload; the other differences are only named."""
         present = {d["id"] for d in documents}
+        held = {
+            d["id"]: child["title"]
+            for child in children.values()
+            for d in child["authored_documents"]
+        }
         new: list[Material] = []
         for material in section.materials:
             key, entry = material.key, self.state.materials.get(material.key)
             ready = bool(material.file or material.url)
-            if entry is None or (entry["id"] not in present and key in self.again):
+            if entry and entry["id"] not in present and entry["id"] in held:
+                where = held[entry["id"]]
+                self.say(f"! {key}: лежить у розділі «{where}», не завантажую")
+            elif entry is None or (entry["id"] not in present and key in self.again):
                 if ready:
                     new.append(material)
                 else:
@@ -619,7 +652,7 @@ class Work:
         self.bind_adopted(section, documents)
         self._save()
         self.say(f"Розділ {section.key} «{section.title}»")
-        new = self.to_create(section, documents)
+        new = self.to_create(section, documents, children)
         renamed = node is not None and node["title"] != section.title
         if renamed:
             self.say(f"~ назва розділу: «{section.title}»")

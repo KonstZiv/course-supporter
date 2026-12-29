@@ -767,9 +767,11 @@ class Work:
             units, usd = units + found.units, usd + found.usd
             seconds += found.video_sec
             note = " (публікація тесту окремо)" if material.is_test else ""
-            self.say(f"{head}: {found.units} юнітів ≈ ${found.usd:.3f}{note}")
+            self.say(
+                f"{head}: {found.units} юнітів, собівартість до ${found.usd:.3f}{note}"
+            )
         self.say(
-            f"Разом нових: {len(new)}; {units} юнітів ≈ ${usd:.2f}; "
+            f"Разом нових: {len(new)}; {units} юнітів, собівартість до ${usd:.2f}; "
             f"не ввійшло в суму матеріалів: {unpriced}"
         )
         if seconds:

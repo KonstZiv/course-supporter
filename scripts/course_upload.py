@@ -511,7 +511,9 @@ class Work:
             self.state.course = asked or known
             return self.state.course
         if not getattr(self.args, "create_course", False):
-            raise ListError("курс невідомий: дайте --course ID або --create-course")
+            raise ListError(
+                "курс невідомий: дайте --course ID (upload: чи --create-course)"
+            )
         roots: list[Node] = []
         while True:
             params = {"limit": 100, "offset": len(roots)}
@@ -562,7 +564,8 @@ class Work:
                 raise StopError(
                     f"розділ «{title}» є на сервері під ключем «{old}», якого в "
                     f"переліку вже немає; якщо ключ перейменовано: --adopt "
-                    f"{key}={ident}, інакше приберіть той розділ у панелі"
+                    f"{key}={ident}; якщо розділ прибрано з переліку навмисно, "
+                    f"вилучіть ключ «{old}» зі стану"
                 )
         for child in children.values():
             if child["title"].strip() == section.title and child["id"] not in taken:

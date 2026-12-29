@@ -173,6 +173,8 @@ async def test_a_list_of_the_wrong_shape_is_refused(tmp_path: Path, data: Any) -
 @pytest.mark.parametrize(
     ("url", "accepted"),
     [
+        ("http://[::1]:8000", True),
+        ("http://localhost.example.test", False),
         ("https://api.example.test", True),
         ("http://localhost:8000", True),
         ("http://127.0.0.1:8000", True),

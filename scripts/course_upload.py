@@ -281,7 +281,7 @@ def _check_files(material: Material, language: str) -> None:
         draft = load_test_yaml(content, language=language, filename=path.name).body
     except UnicodeDecodeError:
         raise ValueError(f"{path.name} не читається в UTF-8") from None
-    except DraftRefusedError as exc:
+    except (DraftRefusedError, SecurityRejectedError) as exc:
         raise ValueError(f"{path.name}: {exc}") from None
     if places := incomplete_places(draft):
         where = ", ".join(f"{p.code.value} (питання {p.question})" for p in places)

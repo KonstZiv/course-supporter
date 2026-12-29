@@ -114,6 +114,27 @@ async def test_every_fault_of_the_list_is_named_at_once(tmp_path: Path) -> None:
         assert f"«{fault['key']}»" in out, fault["key"]
 
 
+async def test_a_file_the_screens_refuse_is_named_with_the_rest(tmp_path: Path) -> None:
+    hidden = GOOD_TEST.replace("так", "\u202eтак")  # a bidirectional override
+    (tmp_path / "hidden.yaml").write_text(hidden, encoding="utf-8")
+
+    code, out = await check(
+        tmp_path,
+        course(
+            {
+                "key": "bidi",
+                "purpose": "short_test",
+                "file": "hidden.yaml",
+                "title": "x",
+            },
+            {"key": "gone", "purpose": "notes", "file": "no.md", "title": "x"},
+        ),
+    )
+
+    assert code == 2, out
+    assert "«bidi»" in out and "«gone»" in out, out
+
+
 @pytest.mark.parametrize(
     "data",
     [

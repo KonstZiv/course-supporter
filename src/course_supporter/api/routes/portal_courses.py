@@ -102,11 +102,6 @@ _COURSE_NOT_FOUND = "Course not found."
 
 # Lifecycle statuses that mean a review has been written.
 _REVIEWED_STATUSES = frozenset({"completed", "delivered"})
-# Terminal-error statuses (KD15 §1298): safety-violation (rejected) /
-# sanity-mismatch (mismatch) / processing-failure (failed). Surfaced as one
-# coarse "error" bucket in the overlay; the precise terminal lives in the
-# read-path detail.
-_ERROR_STATUSES = frozenset({"rejected", "mismatch", "failed"})
 
 
 @router.get("/portal/courses", response_model=list[PortalCourseListItem])
@@ -130,37 +125,21 @@ async def list_portal_courses(
     ]
 
 
-def _overlay_status(status: str) -> Literal["pending", "reviewed", "error"]:
-    """Map a lifecycle status to the coarse overlay status.
-
-    Three buckets: ``reviewed`` = a review is written (``completed`` /
-    ``delivered``); ``error`` = a terminal error (``rejected`` / ``mismatch`` /
-    ``failed``); ``pending`` = everything else, i.e. in-flight (``received`` /
-    ``safety_ok`` / ``sanity_ok`` / ``reviewing``). The overlay deliberately
-    carries only this coarse ``error`` bucket — the precise terminal (and any
-    human-readable reason) is the read-path detail's concern.
-    """
-    if status in _REVIEWED_STATUSES:
-        return "reviewed"
-    if status in _ERROR_STATUSES:
-        return "error"
-    return "pending"
-
-
 def _build_overlay(
     attempts: list[HomeworkSubmission],
     held_for_author: frozenset[uuid.UUID] = frozenset(),
 ) -> PortalSubmissionOverlay:
     """Overlay for ONE task from its attempts (newest-first).
 
-    ``submission_status`` is by the latest attempt; ``last`` is that attempt's
-    curated result; ``best`` is the highest-scored REVIEWED attempt with a
-    non-null score (pending / null-score attempts never compete) — absent when
-    there is no usable score yet. ``held_for_author`` — the attempts that wait
-    for their author's units (:func:`course_supporter.billing.held.waiting_for_author`).
+    ``presentation`` and ``last`` are about the latest attempt: what to say of
+    it and its curated result; ``best`` is the highest-scored REVIEWED attempt
+    with a non-null score (pending / null-score attempts never compete) — absent
+    when there is no usable score yet. ``held_for_author`` — the attempts that
+    wait for their author's units
+    (:func:`course_supporter.billing.held.waiting_for_author`).
     """
     if not attempts:
-        return PortalSubmissionOverlay(submission_status="none")
+        return PortalSubmissionOverlay()
     latest = attempts[0]
     last = PortalAttemptResult(
         score=latest.score,
@@ -169,9 +148,7 @@ def _build_overlay(
         ),
     )
     scored = [
-        s
-        for s in attempts
-        if _overlay_status(s.status) == "reviewed" and s.score is not None
+        s for s in attempts if s.status in _REVIEWED_STATUSES and s.score is not None
     ]
     best: PortalAttemptResult | None = None
     if scored:
@@ -183,7 +160,6 @@ def _build_overlay(
             ),
         )
     return PortalSubmissionOverlay(
-        submission_status=_overlay_status(latest.status),
         # The same answer the attempts list gives for this very attempt: one
         # source, so the tree and the list cannot phrase it differently.
         presentation=curated_presentation(

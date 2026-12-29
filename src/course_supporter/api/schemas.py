@@ -2778,8 +2778,8 @@ class PortalPresentation(BaseModel):
     """What to SAY about an attempt: one of five states, and why (task 03).
 
     The server's single answer, so the tree, the attempts list and the detail
-    view cannot disagree about the same attempt — and so the interface stops
-    keeping a second copy of the rule (``DD-SP-AS`` records the old copies).
+    view cannot disagree about the same attempt — and so the interface keeps no
+    second copy of the rule.
 
     Five states, because that is how many different things a student can be
     told: it was not opened, it did not look like an attempt, it is waiting for
@@ -2824,7 +2824,7 @@ class PortalSubmissionListItem(BaseModel):
     presentation: PortalPresentation = Field(
         description="What to say about this attempt (mentor-rebuild task 03). "
         "Beside ``status``, never instead of it — the milestone stays on the "
-        "wire for whoever already reads it (``DD-SP-AS``)."
+        "wire for whoever already reads it."
     )
     score: int | None = Field(default=None, description="Final 0-100 grade, if any.")
     verdict: PortalVerdict | None = Field(default=None)
@@ -3607,19 +3607,10 @@ class PortalSubmissionOverlay(BaseModel):
     task — one query per course, grouped in Python (no N+1).
     """
 
-    submission_status: Literal["none", "pending", "reviewed", "error"] = Field(
-        description="By the LATEST attempt: ``none`` (no attempts) / ``pending`` "
-        "(in flight: received / safety_ok / sanity_ok / reviewing) / ``reviewed`` "
-        "(a review is written: completed / delivered) / ``error`` (a terminal "
-        "error: rejected / mismatch / failed). The tree carries only this coarse "
-        "``error`` bucket — the precise terminal is the read-path detail's "
-        "concern.",
-    )
     presentation: PortalPresentation | None = Field(
         default=None,
         description="What to say about the LATEST attempt (mentor-rebuild task "
-        "03) — the same answer the attempts list carries for it. Beside "
-        "``submission_status``, never instead of it (``DD-SP-AS``). Null when "
+        "03) — the same answer the attempts list carries for it. Null when "
         "there are no attempts.",
     )
     last: PortalAttemptResult | None = Field(

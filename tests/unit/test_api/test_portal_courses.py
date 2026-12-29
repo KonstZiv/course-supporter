@@ -350,7 +350,7 @@ class TestPortalMaterialsTree:
         assert docs[0]["overlay"] is None
         task_item = docs[1]
         assert task_item["label"] == "hw1.py"
-        assert task_item["overlay"]["submission_status"] == "reviewed"
+        assert task_item["overlay"]["presentation"]["state"] == "reviewed"
         assert task_item["overlay"]["last"] == {
             "score": 80,
             "verdict": {
@@ -361,8 +361,8 @@ class TestPortalMaterialsTree:
         }
         assert task_item["overlay"]["best"]["score"] == 80
 
-    async def test_task_no_attempts_status_none(self, client: AsyncClient) -> None:
-        """A task with no submissions → status none, last/best absent."""
+    async def test_task_no_attempts_empty_overlay(self, client: AsyncClient) -> None:
+        """A task with no submissions → an overlay with nothing in it."""
         task = _doc(task_type="project", filename="proj.zip")
         root = _node(documents=[task])
         get_by_id, enrolled, subtree, subs, bases = _gate_ok(root, [root], [])
@@ -371,16 +371,13 @@ class TestPortalMaterialsTree:
         assert resp.status_code == 200
         overlay = resp.json()["documents"][0]["overlay"]
         assert overlay == {
-            "submission_status": "none",
-            # No attempts, so there is nothing to say about one either
-            # (mentor-rebuild task 03).
             "presentation": None,
             "last": None,
             "best": None,
         }
 
     async def test_best_is_max_reviewed_score(self, client: AsyncClient) -> None:
-        """best = max(score) among reviewed; latest pending drives status."""
+        """best = max(score) among reviewed; presentation is of the latest."""
         task = _doc(task_type="task")
         root = _node(documents=[task])
         # Newest-first (as the repo returns): latest is an in-flight retry.
@@ -393,7 +390,7 @@ class TestPortalMaterialsTree:
         with get_by_id, enrolled, subtree, subs, bases:
             resp = await client.get(_materials_url(root.id))
         overlay = resp.json()["documents"][0]["overlay"]
-        assert overlay["submission_status"] == "pending"  # latest is reviewing
+        assert overlay["presentation"]["state"] == "in_progress"
         assert overlay["last"] == {"score": None, "verdict": None}
         assert overlay["best"]["score"] == 90  # max reviewed score
 
@@ -406,22 +403,19 @@ class TestPortalMaterialsTree:
         with get_by_id, enrolled, subtree, subs, bases:
             resp = await client.get(_materials_url(root.id))
         overlay = resp.json()["documents"][0]["overlay"]
-        # Error terminal surfaces as "error" (DD-6-D de-collapse); a failed
-        # attempt has no usable score, so best is absent.
-        assert overlay["submission_status"] == "error"
+        # A failed attempt has no usable score, so best is absent.
+        assert overlay["presentation"]["state"] == "not_opened"
         assert overlay["last"] == {"score": None, "verdict": None}
         assert overlay["best"] is None
 
     @pytest.mark.parametrize("terminal", ["rejected", "mismatch", "failed"])
-    async def test_error_terminals_surface_as_error(
+    async def test_error_terminals_keep_the_trace_inside(
         self, client: AsyncClient, terminal: str
     ) -> None:
-        """Each error terminal → submission_status 'error' (DD-6-D de-collapse).
+        """The internal trace of an error terminal never reaches the overlay.
 
-        The coarse overlay carries one 'error' bucket; the precise terminal
-        (rejected / mismatch / failed) lives in the read-path detail. The
-        internal trace never reaches the overlay — last is the curated shell
-        (score / verdict only), best absent (no usable score).
+        ``last`` is the curated shell (score / verdict only), ``best`` absent (no
+        usable score); what to say of the attempt is ``presentation``'s.
         """
         task = _doc(task_type="task")
         root = _node(documents=[task])
@@ -430,7 +424,7 @@ class TestPortalMaterialsTree:
         with get_by_id, enrolled, subtree, subs, bases:
             resp = await client.get(_materials_url(root.id))
         overlay = resp.json()["documents"][0]["overlay"]
-        assert overlay["submission_status"] == "error"
+        assert set(overlay) == {"presentation", "last", "best"}
         assert overlay["last"] == {"score": None, "verdict": None}
         assert overlay["best"] is None
 
@@ -456,11 +450,9 @@ class TestPortalMaterialsTree:
     ) -> None:
         """One source, three responses (mentor-rebuild task 03).
 
-        The tree used to know only the coarse bucket, which is why "not an
-        attempt" reached the student as "error". It now carries the same answer
-        the attempts list carries for that very attempt — beside the old bucket,
-        which is untouched (``DD-SP-AS``). A held attempt the author pays for
-        waits for the author's units (BIL-E2): billing says which.
+        The tree carries the same answer the attempts list carries for that very
+        attempt, and no second one of its own beside it. A held attempt the
+        author pays for waits for the author's units (BIL-E2): billing says which.
         """
         task = _doc(task_type="task")
         root = _node(documents=[task])
@@ -479,8 +471,7 @@ class TestPortalMaterialsTree:
             "state": state,
             "reason_code": reason_code,
         }
-        # The old bucket is still there and still says what it always said.
-        assert "submission_status" in overlay
+        assert "submission_status" not in overlay
 
 
 class TestPortalMaterialsRoleFilter:
@@ -533,7 +524,7 @@ class TestPortalMaterialsRoleFilter:
     async def test_error_terminal_does_not_win_best(self, client: AsyncClient) -> None:
         """An error terminal never competes for best; a prior reviewed score does.
 
-        Latest is an error terminal (status 'error', no score); an earlier
+        Latest is an error terminal (no score); an earlier
         reviewed attempt holds the best score. The error attempt must not
         suppress or win best — best stays the reviewed max.
         """
@@ -553,7 +544,7 @@ class TestPortalMaterialsRoleFilter:
         with get_by_id, enrolled, subtree, subs, bases:
             resp = await client.get(_materials_url(root.id))
         overlay = resp.json()["documents"][0]["overlay"]
-        assert overlay["submission_status"] == "error"  # latest drives status
+        assert overlay["presentation"]["state"] == "not_opened"  # of the latest
         assert overlay["last"] == {"score": None, "verdict": None}
         assert overlay["best"]["score"] == 70  # reviewed attempt still wins best
 

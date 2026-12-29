@@ -1017,6 +1017,31 @@ async def test_a_data_file_the_server_refuses_is_named_and_passed_by(
 # ── publish and status ─────────────────────────────────────────────
 
 
+async def test_status_waits_for_a_guide_only_when_the_list_has_one(
+    bench: Bench,
+) -> None:
+    materials = {m["key"]: m for m in section_materials()}
+    guide, notes = materials["01.guide"], materials["01.notes"]
+    write_sections(bench.folder, block("01", "Тема 1", [notes]))
+    await bench.create()
+    await bench.processed()
+
+    bare = await bench.run("status", "--section", "01")
+
+    assert "методички в переліку немає" in bare.text, bare.text
+    assert "Розділ 01 готовий до здач" in bare.text, bare.text
+
+    write_sections(bench.folder, block("01", "Тема 1", [guide, notes]))
+    added = await bench.upload("--execute")
+    assert added.code == 0, added.text
+
+    waiting = await bench.run("status", "--section", "01")
+
+    assert "Розділ 01 не готовий" in waiting.text, waiting.text
+    assert "методичку не оброблено" in waiting.text, waiting.text
+    assert "методички в переліку немає" not in waiting.text, waiting.text
+
+
 async def test_publish_and_status_say_when_the_section_takes_work(
     bench: Bench,
 ) -> None:

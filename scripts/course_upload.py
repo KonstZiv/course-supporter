@@ -806,11 +806,11 @@ class Work:
             units, usd = units + found.units, usd + found.usd
             seconds += found.video_sec
             note = " (публікація тесту окремо)" if material.is_test else ""
-            self.say(
-                f"{head}: {found.units} юнітів, собівартість до ${found.usd:.3f}{note}"
-            )
+            cost = f"орієнтовна собівартість ${found.usd:.3f}"
+            self.say(f"{head}: {found.units} юнітів, {cost}{note}")
         self.say(
-            f"Разом нових: {len(new)}; {units} юнітів, собівартість до ${usd:.2f}; "
+            f"Разом нових: {len(new)}; {units} юнітів, "
+            f"орієнтовна собівартість ${usd:.2f}; "
             f"не ввійшло в суму матеріалів: {unpriced}"
         )
         if seconds:
@@ -898,7 +898,9 @@ class Work:
                 self.say(f"! зайвий матеріал {doc_id} «{name}»: {words}")
                 if not done:
                     waiting.append(doc_id)
-        if not guide_ready:
+        if not any(m.purpose == "guide" for m in section.materials):
+            self.say("  методички в переліку немає")
+        elif not guide_ready:
             waiting.append("методичку не оброблено")
         verdict = f"не готовий: {', '.join(waiting)}" if waiting else "готовий до здач"
         self.say(f"Розділ {section.key} {verdict}")

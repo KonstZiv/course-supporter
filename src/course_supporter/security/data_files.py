@@ -1,4 +1,4 @@
-"""What a data file of a task may be: a text, not a program.
+"""What a data file of a task may be: a text by its beginning, not a program.
 
 An author adds a file the student's program reads: ``cities.csv``, ``map.geojson``,
 ``server.log``. It goes to no model and is never opened in a browser, only
@@ -42,10 +42,12 @@ def check_data_file_size(size: int) -> None:
 
 
 def check_data_file_content(content: bytes) -> None:
-    """Refuse a file that is empty, too large or not a text.
+    """Refuse a file that is empty, too large or that libmagic takes for binary.
 
-    ``EMPTY_DOCUMENT``, ``SIZE_LIMIT``, ``MAGIC_MISMATCH``. CPU-bound: a route
-    runs it in a thread.
+    ``EMPTY_DOCUMENT``, ``SIZE_LIMIT``, ``MAGIC_MISMATCH``. libmagic judges by the
+    beginning of the file, so what follows a long text is not seen, and UTF-16
+    without its byte order mark is binary to it. CPU-bound: a route runs it in a
+    thread.
     """
     check_data_file_size(len(content))
     if not content:

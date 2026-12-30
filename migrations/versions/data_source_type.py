@@ -14,7 +14,18 @@ Enum-only, like ``test_object_source_type``. Rows and tables are not touched.
 The code below this revision works on the database above it until the first row
 of this kind exists. It does not know the value: after that the author's and
 the student's tree of that course fail there, whether the row is deleted or not,
-and other courses work. To go back to it, give those rows another kind first.
+and other courses work. To go back to it, give those rows another kind first,
+the deleted ones too, which the trigger otherwise protects from any change::
+
+    BEGIN;
+    ALTER TABLE authored_documents
+        DISABLE TRIGGER trg_authored_documents_block_update_when_deleted;
+    UPDATE authored_documents SET source_type = 'text' WHERE source_type = 'data';
+    ALTER TABLE authored_documents
+        ENABLE TRIGGER trg_authored_documents_block_update_when_deleted;
+    COMMIT;
+
+They stay for the student as texts, each a step of its own.
 
 Downgrade changes nothing: PostgreSQL cannot drop a value from an enum without
 recreating the type across every column that uses it, and a value no row has

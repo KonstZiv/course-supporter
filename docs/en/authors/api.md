@@ -399,8 +399,9 @@ Uploading by a temporary link (`upload-url`, then `confirm-upload`) with `"sourc
 the same way. Response **201**: the material is ready straight away (`state: ready`, `job_id: null`,
 `purpose: task_data`), costs nothing and is called by its file until you give it a title.
 
-**Which file.** `.csv`, `.json`, `.geojson`, `.log` or `.txt`, up to 10 MB, not empty, a text. Any
-encoding: a file saved by an old Excel is fine too. Another file is refused with **400**
+**Which file.** `.csv`, `.json`, `.geojson`, `.log` or `.txt`, up to 10 MB, not empty, a text. An
+old encoding is fine too, such as that of a file from an old Excel; UTF-16 only with a byte order mark
+at the start of the file. Another file is refused with **400**
 `SECURITY_REJECTED`; the `category` field names the reason:
 
 | `category` | what is wrong |
@@ -408,7 +409,7 @@ encoding: a file saved by an old Excel is fine too. Another file is refused with
 | `forbidden_type` | another extension |
 | `size_limit` | over 10 MB |
 | `empty_document` | the file is empty |
-| `magic_mismatch` | it is not a text: a program, an archive or an image |
+| `magic_mismatch` | it does not look like a text: a program, an archive, an image or UTF-16 without a byte order mark |
 
 **Where the student sees it.** Under the assignment the file stands after in the section — the nearest
 short assignment, assignment or project before it; a test is passed over. Move or delete the

@@ -288,7 +288,8 @@ class SubmissionPolicyEntry(BaseModel):
     )
     max_member_bytes: int = Field(
         description="Cap in bytes of one file inside an archive, unpacked: an "
-        "archive with a larger one is refused whole."
+        "archive with a larger one is refused whole. Files the server passes "
+        "over (in ``node_modules``, ``.venv`` and the like) are not measured."
     )
 
 

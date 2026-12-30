@@ -28,9 +28,10 @@ priced (BIL-E3) answers ``price_units`` and ``missing_units`` null, ``enough``
 true, and why: ``unpriced_reason`` ``missing_features`` — the body lacks a
 feature the kind of material needs (``missing_features`` names the fields) —
 or ``estimate_failed``. The action is not refused in advance: its start checks
-the threshold on its real features. One action has a price of 0 for a reason:
-a regeneration of node summaries that would call no model answers
-``price_units`` 0 and ``unpriced_reason`` ``nothing_to_do``. The refusal of a
+the threshold on its real features. Two actions have a price of 0 for a reason,
+``price_units`` 0 and ``unpriced_reason`` ``nothing_to_do``: a regeneration of
+node summaries that would call no model, and adding a data file, which is never
+processed. The refusal of a
 submission for want of units is 402 ``{"detail": {"code":
 "insufficient_units", "details": {price_units, available_units,
 missing_units}}}``
@@ -131,8 +132,8 @@ class AuthorEstimateResponse(BaseModel):
         "feature this kind of material needs (listed in missing_features); "
         "estimate_failed — the estimate itself failed. Or why the price is 0: "
         "nothing_to_do — the action would call no model (every node summary "
-        "of the scope is fresh), nothing is reserved or charged. Null when "
-        "priced.",
+        "of the scope is fresh, or the material is a data file), nothing is "
+        "reserved or charged. Null when priced.",
     )
     missing_features: list[str] | None = Field(
         default=None,

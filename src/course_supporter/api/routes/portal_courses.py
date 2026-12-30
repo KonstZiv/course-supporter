@@ -30,6 +30,9 @@ summary's title (:func:`material_label`), and a reading material carries that
 summary's description. A task does not: its summary is made from the task's own
 text and can hint at the answer expected. It carries the paragraph its author
 started with «Коротко:», if there is one (:mod:`task_brief`).
+
+A data file is no step: it stands in ``files`` of the nearest task before it, and
+is a step only without one (:func:`_portal_steps.steps_with_files`).
 """
 
 from __future__ import annotations

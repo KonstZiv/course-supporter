@@ -72,6 +72,10 @@ from course_supporter.billing.quotes import author_quote, require_enough
 from course_supporter.concept_dedup import normalization_key
 from course_supporter.criteria_kinds import WeightCategory
 from course_supporter.criteria_list_state import CriteriaListState
+from course_supporter.homework.composition_input import (
+    load_composition_input,
+    load_finals,
+)
 from course_supporter.homework.criteria_form import (
     CheckMethod,
     Criterion,
@@ -90,18 +94,13 @@ from course_supporter.homework.criteria_list_service import (
     choose_in_force,
     claim_is_abandoned,
     has_ready_summary,
-    node_description_of,
     recorded_stop,
 )
-from course_supporter.homework.task_context import load_task_context
 from course_supporter.jobs.job_type import JOB_SUBJECT_TYPE, JobType
 from course_supporter.llm.error_categories import LadderStop
 from course_supporter.models.source import AssignmentType
 from course_supporter.storage.homework_repository import HomeworkRepository
 from course_supporter.storage.job_repository import JobRepository
-from course_supporter.storage.node_summary_final_repository import (
-    NodeSummaryFinalRepository,
-)
 from course_supporter.storage.orm import (
     AuthoredDocument,
     CourseNode,
@@ -525,11 +524,9 @@ class CriteriaEditService:
         node = await self._session.get(CourseNode, document.course_node_id)
         if node is None:  # pragma: no cover — a document always has its node
             return
-        title, description, text = await load_task_context(
-            self._session, authored_document_id
-        )
-        final = await NodeSummaryFinalRepository(self._session).get_by_course_node_id(
-            document.course_node_id
+        node_final, root_final = await load_finals(self._session, document)
+        given = await load_composition_input(
+            self._session, document, node_final=node_final, root_final=root_final
         )
         quote = await author_quote(
             self._session,
@@ -538,9 +535,7 @@ class CriteriaEditService:
             course_node_id=document.course_root_id,
             e_usd=preparation_e_usd(
                 kind="criteria_decomposition",
-                task_chars=criteria_decomposition_task_chars(
-                    title, description, text, node_description_of(final)
-                ),
+                task_chars=criteria_decomposition_task_chars(given),
             ),
         )
         require_enough(quote, "the criteria list cannot be composed")
@@ -671,13 +666,7 @@ class CriteriaEditService:
         The two summaries a composition takes its concepts from
         (``criteria_list_service``); a task attached to the root has one.
         """
-        finals = NodeSummaryFinalRepository(self._session)
-        node = await finals.get_by_course_node_id(document.course_node_id)
-        root = (
-            None
-            if document.course_root_id == document.course_node_id
-            else await finals.get_by_course_node_id(document.course_root_id)
-        )
+        node, root = await load_finals(self._session, document)
         return [*_main_concepts(node), *_main_concepts(root)]
 
 

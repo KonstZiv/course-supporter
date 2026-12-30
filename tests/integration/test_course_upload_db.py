@@ -13,6 +13,7 @@ Requires ``docker compose up -d`` (PostgreSQL); run with ``--run-db``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import zipfile
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -176,6 +177,13 @@ class Bench:
             c for c in resp.json()["children"] if c["id"] == state["sections"][key]
         ]
         found: dict[str, Any] = node
+        return found
+
+    async def tree(self) -> dict[str, Any]:
+        """The course as the server shows it to the author."""
+        resp = await self.client.get(f"/api/v1/nodes/{self.state['course']}/detail")
+        assert resp.status_code == 200, resp.text
+        found: dict[str, Any] = resp.json()
         return found
 
     async def titles(self) -> list[str | None]:
@@ -544,15 +552,22 @@ async def test_a_material_the_state_does_not_know_stops_before_any_change(
 # ── Keys that changed or moved in the list ─────────────────────────
 
 
-def write_sections(folder: Path, *sections: dict[str, Any]) -> None:
-    data = {"title": "Python Starter", "language": "uk", "sections": list(sections)}
+def write_sections(folder: Path, *sections: dict[str, Any], **course: Any) -> None:
+    data = {"title": "Python Starter", "language": "uk", **course}
+    data["sections"] = list(sections)
     (folder / "course.yaml").write_text(
         yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8"
     )
 
 
-def block(key: str, title: str, materials: list[dict[str, Any]]) -> dict[str, Any]:
-    return {"key": key, "title": title, "materials": materials}
+def block(
+    key: str, title: str, materials: list[dict[str, Any]], **fields: Any
+) -> dict[str, Any]:
+    return {"key": key, "title": title, "materials": materials, **fields}
+
+
+def note(key: str) -> dict[str, Any]:
+    return material(key, "notes", file="01/notes.md", title=f"Конспект {key}")
 
 
 async def test_a_renamed_material_key_stops_instead_of_doubling(bench: Bench) -> None:
@@ -1082,3 +1097,424 @@ async def test_publish_and_status_say_when_the_section_takes_work(
     assert ready.code == 0, ready.text
     assert "Розділ 01 готовий до здач" in ready.text
     assert "01.1b" in ready.text
+
+
+# ── 10. Descriptions ───────────────────────────────────────────────
+
+
+def node_patches(wire: Wire, since: int = 0) -> list[dict[str, Any]]:
+    return [
+        json.loads(content)
+        for method, path, content in wire.sent[since:]
+        if method == "PATCH" and "/nodes/" in path
+    ]
+
+
+def described(folder: Path, *, course: str | None, section: str | None) -> None:
+    extra = {} if section is None else {"description": section}
+    write_sections(
+        folder,
+        block("01", "Тема 1", [note("01.n")], **extra),
+        **({} if course is None else {"description": course}),
+    )
+
+
+async def test_descriptions_go_with_the_creation_and_only_once(bench: Bench) -> None:
+    described(bench.folder, course="  Перший курс.  ", section="Що це.\nЯк пустити.\n")
+
+    await bench.create()
+
+    tree = await bench.tree()
+    assert tree["description"] == "Перший курс."
+    assert tree["children"][0]["description"] == "Що це.\nЯк пустити."
+    assert node_patches(bench.wire) == []
+    before = len(bench.wire.writes)
+    again = await bench.upload("--execute")
+    assert again.code == 0, again.text
+    assert bench.wire.writes[before:] == []
+    assert "опис" not in again.text
+
+
+async def test_a_changed_description_is_one_patch_an_absent_one_is_left(
+    bench: Bench,
+) -> None:
+    described(bench.folder, course=None, section=None)
+    await bench.create()
+    write_sections(
+        bench.folder,
+        block("01", "Тема 1. Нова", [note("01.n")], description="Про розділ."),
+        description="Про курс.",
+    )
+    before, sent = len(bench.wire.writes), len(bench.wire.sent)
+
+    dry = await bench.upload()
+
+    assert dry.code == 0, dry.text
+    assert "~ опис курсу" in dry.text and "~ опис розділу" in dry.text
+    assert bench.wire.writes[before:] == []
+
+    done = await bench.upload("--execute")
+
+    assert done.code == 0, done.text
+    assert node_patches(bench.wire, sent) == [
+        {"description": "Про курс."},
+        {"title": "Тема 1. Нова", "description": "Про розділ."},
+    ]
+
+    write_sections(bench.folder, block("01", "Тема 1. Нова", [note("01.n")]))
+    before = len(bench.wire.writes)
+
+    kept = await bench.upload("--execute")
+
+    assert kept.code == 0, kept.text
+    assert bench.wire.writes[before:] == []
+    tree = await bench.tree()
+    assert tree["description"] == "Про курс."
+    assert tree["children"][0]["description"] == "Про розділ."
+
+
+# ── 11. A section inside a section ─────────────────────────────────
+
+
+def finals(folder: Path, *inner: dict[str, Any], **course: Any) -> None:
+    """A plain section and one that holds sections of its own."""
+    write_sections(
+        folder,
+        block("01", "Тема 1", [note("01.n")]),
+        block("18", "Фінальні проєкти", [note("18.0")], sections=list(inner)),
+        **course,
+    )
+
+
+FIRST = block("18.1", "Проєкт 1", [note("18.1.a"), note("18.1.b")])
+SECOND = block("18.2", "Проєкт 2", [note("18.2.a")])
+
+
+async def upload_each(bench: Bench, *keys: str) -> None:
+    for key in keys:
+        done = await bench.run("upload", "--section", key, "--execute")
+        assert done.code == 0, f"{key}: {done.text}"
+
+
+def shape(node: dict[str, Any]) -> list[Any]:
+    """Titles and places of a node's materials and of its sections."""
+    return [
+        [d["title"] for d in node["authored_documents"]],
+        [(c["order"], c["title"], shape(c)) for c in node["children"]],
+    ]
+
+
+async def test_a_section_inside_a_section_takes_its_place(bench: Bench) -> None:
+    finals(bench.folder, FIRST, SECOND)
+    await bench.create()
+
+    await upload_each(bench, "18")
+
+    assert (await bench.tree())["children"][1]["children"] == []
+
+    await upload_each(bench, "18.1", "18.2")
+
+    assert shape(await bench.tree()) == [
+        [],
+        [
+            (0, "Тема 1", [["Конспект 01.n"], []]),
+            (
+                1,
+                "Фінальні проєкти",
+                [
+                    ["Конспект 18.0"],
+                    [
+                        (0, "Проєкт 1", [["Конспект 18.1.a", "Конспект 18.1.b"], []]),
+                        (1, "Проєкт 2", [["Конспект 18.2.a"], []]),
+                    ],
+                ],
+            ),
+        ],
+    ]
+    assert set(bench.state["sections"]) == {"01", "18", "18.1", "18.2"}
+    before = len(bench.wire.writes)
+    await upload_each(bench, "18", "18.1", "18.2")
+    assert bench.wire.writes[before:] == []
+
+
+@pytest.mark.parametrize("course_exists", [False, True])
+async def test_a_nested_section_waits_for_its_parent(
+    bench: Bench, course_exists: bool
+) -> None:
+    finals(bench.folder, FIRST)
+    if course_exists:
+        await bench.create()
+    before = len(bench.wire.writes)
+    create = [] if course_exists else ["--create-course"]
+
+    stopped = await bench.run("upload", "--section", "18.1", "--execute", *create)
+
+    assert stopped.code == 1, stopped.text
+    assert "спершу --section 18" in stopped.text
+    assert bench.wire.writes[before:] == []
+
+
+async def test_a_nested_section_stops_when_its_parent_is_gone(bench: Bench) -> None:
+    finals(bench.folder, FIRST)
+    await bench.create()
+    await upload_each(bench, "18")
+    parent = bench.state["sections"]["18"]
+    deleted = await bench.client.delete(f"/api/v1/nodes/{parent}")
+    assert deleted.status_code == 204, deleted.text
+    before = len(bench.wire.writes)
+
+    stopped = await bench.run("upload", "--section", "18.1", "--execute")
+
+    assert stopped.code == 1, stopped.text
+    assert "«18»" in stopped.text
+    assert bench.wire.writes[before:] == []
+
+
+async def test_a_title_is_taken_only_under_its_own_parent(bench: Bench) -> None:
+    other = block(
+        "19",
+        "Інше",
+        [note("19.0")],
+        sections=[block("19.1", "Тема 1", [note("19.1.a")])],
+    )
+    finals_block = block(
+        "18",
+        "Фінальні проєкти",
+        [note("18.0")],
+        sections=[block("18.1", "Тема 1", [note("18.1.a")])],
+    )
+    top = block("01", "Тема 1", [note("01.n")])
+    write_sections(bench.folder, top, finals_block, other)
+    await bench.create()
+
+    # «Тема 1» at the top, under 18 and under 19: three parents, no clash.
+    await upload_each(bench, "18", "18.1", "19", "19.1")
+
+    parent = bench.state["sections"]["18"]
+    made = await bench.client.post(
+        f"/api/v1/nodes/{parent}/children", json={"title": "Проєкт 2"}
+    )
+    assert made.status_code == 201, made.text
+    finals_block["sections"].append(block("18.2", "Проєкт 2", [note("18.2.a")]))
+    write_sections(bench.folder, top, finals_block, other)
+    before = len(bench.wire.writes)
+
+    stopped = await bench.run("upload", "--section", "18.2", "--execute")
+
+    assert stopped.code == 1, stopped.text
+    assert f"--adopt 18.2={made.json()['id']}" in stopped.text
+    assert bench.wire.writes[before:] == []
+
+    await bench.run(
+        "upload",
+        "--section",
+        "18.2",
+        "--execute",
+        "--adopt",
+        f"18.2={made.json()['id']}",
+    )
+
+    assert bench.state["sections"]["18.2"] == made.json()["id"]
+
+
+@pytest.mark.parametrize(("before_key", "after_key"), [("19", "18.1"), ("18.1", "19")])
+async def test_a_section_renamed_and_moved_between_levels_is_not_made_again(
+    bench: Bench, before_key: str, after_key: str
+) -> None:
+    def lay_out(key: str, materials: list[dict[str, Any]]) -> None:
+        moved = block(key, "Проєкт 1", materials)
+        outer = block("18", "Фінальні проєкти", [note("18.0")])
+        if "." in key:
+            write_sections(bench.folder, outer | {"sections": [moved]})
+        else:
+            write_sections(bench.folder, outer, moved)
+
+    lay_out(before_key, [note("old.a")])
+    done = await bench.run("upload", "--section", "18", "--create-course", "--execute")
+    assert done.code == 0, done.text
+    await upload_each(bench, before_key)
+    node = bench.state["sections"][before_key]
+    lay_out(after_key, [note("new.a")])
+    before = len(bench.wire.writes)
+
+    stopped = await bench.run("upload", "--section", after_key, "--execute")
+
+    assert stopped.code == 1, stopped.text
+    assert bench.wire.writes[before:] == []
+    assert f"--adopt {after_key}={node}" in stopped.text
+    assert "перенесіть його в панелі" in stopped.text
+
+
+async def test_status_walks_every_level(bench: Bench) -> None:
+    write_sections(
+        bench.folder,
+        block("01", "Тема 1", [note("01.n")]),
+        {"key": "18", "title": "Фінальні проєкти", "sections": [SECOND]},
+    )
+    await bench.create()
+
+    early = await bench.run("status")
+
+    assert early.code == 0, early.text
+    assert "Розділ 18.2 не готовий" in early.text
+    assert "Розділ 18 не готовий: розділ не створено" in early.text
+
+    await upload_each(bench, "18", "18.2")
+    await bench.processed()
+    ready = await bench.run("status")
+
+    assert ready.code == 0, ready.text
+    assert "Розділ 18 без власних матеріалів; вкладені: 18.2" in ready.text
+    assert "Розділ 18.2 готовий до здач" in ready.text
+
+
+# ── 12. A material moved within the list ───────────────────────────
+
+
+@pytest.mark.parametrize("target", ["02", "01.1"])
+async def test_a_moved_material_does_not_bar_its_old_section(
+    bench: Bench, target: str
+) -> None:
+    await bench.create()
+    materials = section_materials()
+    moved = materials.pop(5)
+    materials.append(note("01.new"))
+    receiver = block(target, "Куди переїхав", [moved])
+    if target == "02":
+        write_sections(bench.folder, block("01", "Тема 1", materials), receiver)
+    else:
+        inside = block("01", "Тема 1", materials, sections=[receiver])
+        write_sections(bench.folder, inside)
+    made = creations(bench.wire)
+
+    done = await bench.upload("--execute")
+
+    assert done.code == 0, done.text
+    assert creations(bench.wire) == made + 1
+    assert await bench.titles() == [
+        *UPLOADED[:4],
+        *UPLOADED[5:],
+        "Конспект 01.new",
+        "Конспект",
+    ]
+
+    there = await bench.run("upload", "--section", target, "--execute")
+
+    assert there.code == 0, there.text
+    assert "01.notes: лежить у розділі «Тема 1», не завантажую" in there.text
+    assert creations(bench.wire) == made + 1
+
+
+async def test_a_key_the_list_still_has_is_not_adopted_away(bench: Bench) -> None:
+    await bench.create()
+    moved_id = bench.state["materials"]["01.notes"]["id"]
+    materials = section_materials()
+    moved = materials.pop(5)
+    materials.append(note("01.new"))
+    write_sections(
+        bench.folder,
+        block("01", "Тема 1", materials),
+        block("02", "Тема 2", [moved]),
+    )
+    before = len(bench.wire.writes)
+
+    stopped = await bench.upload("--execute", "--adopt", f"01.new={moved_id}")
+
+    assert stopped.code == 1, stopped.text
+    assert "під ключем «01.notes»" in stopped.text
+    assert bench.wire.writes[before:] == []
+    assert bench.state["materials"]["01.notes"]["id"] == moved_id
+
+
+# ── 13. A state written by the earlier script ──────────────────────
+
+
+async def test_a_state_of_the_earlier_form_is_read(bench: Bench) -> None:
+    made = await bench.client.post(
+        "/api/v1/nodes", json={"title": "Python Starter", "default_language": "uk"}
+    )
+    course = made.json()["id"]
+    made = await bench.client.post(
+        f"/api/v1/nodes/{course}/children", json={"title": "Тема 1"}
+    )
+    section = made.json()["id"]
+    content = (bench.folder / "01" / "notes.md").read_bytes()
+    made = await bench.client.post(
+        f"/api/v1/nodes/{section}/documents",
+        data={"source_type": "text"},
+        files={"file": ("notes.md", content, "text/markdown")},
+    )
+    assert made.status_code == 201, made.text
+    document = made.json()["id"]
+    state = {
+        "course": course,
+        "sections": {"01": section},
+        "materials": {
+            "01.n": {"id": document, "sha256": hashlib.sha256(content).hexdigest()}
+        },
+    }
+    path = bench.folder / "course.state.json"
+    path.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    write_sections(
+        bench.folder,
+        block("01", "Тема 1", [note("01.n"), note("01.m")], sections=[SECOND]),
+    )
+
+    await upload_each(bench, "01", "18.2")
+
+    assert creations(bench.wire) == 2
+    assert bench.state["materials"]["01.n"]["id"] == document
+    assert shape(await bench.tree())[1] == [
+        (
+            0,
+            "Тема 1",
+            [
+                ["Конспект 01.n", "Конспект 01.m"],
+                [(0, "Проєкт 2", [["Конспект 18.2.a"], []])],
+            ],
+        )
+    ]
+
+
+# ── 14. The balance and a long wait ────────────────────────────────
+
+
+async def test_an_unknown_balance_is_said_so(bench: Bench) -> None:
+    await bench.create()
+
+    async def no_balance(
+        request: httpx.Request, inner: httpx.AsyncBaseTransport
+    ) -> httpx.Response | None:
+        if request.url.path.endswith("/estimate"):
+            return httpx.Response(200, json={"available_units": None})
+        return None
+
+    bench.wire.fault = no_balance
+
+    dry = await bench.upload()
+
+    assert dry.code == 0, dry.text
+    assert "Залишок: невідомий" in dry.text and "None" not in dry.text
+
+
+async def test_a_long_wait_is_cut_to_a_minute_and_said(bench: Bench) -> None:
+    refused = 2
+
+    async def later(
+        request: httpx.Request, inner: httpx.AsyncBaseTransport
+    ) -> httpx.Response | None:
+        nonlocal refused
+        upload = request.method == "POST" and request.url.path.endswith("/documents")
+        if upload and refused:
+            refused -= 1
+            return httpx.Response(
+                429, headers={"Retry-After": "3600"}, json={"detail": "slow"}
+            )
+        return None
+
+    bench.wire.fault = later
+
+    done = await bench.create()
+
+    assert bench.slept == [60.0, 60.0]
+    assert done.text.count("чекаю 60 с") == 2

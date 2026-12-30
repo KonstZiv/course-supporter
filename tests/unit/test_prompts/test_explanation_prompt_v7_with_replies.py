@@ -19,7 +19,7 @@ v7_with_replies is v6_with_replies with two marked regions, and nothing else:
 ``<work_changes>``, the line of a cut list (M-53, 2026-12-19: the list of the
 changes is cut at 20 lines, and a place missing from a cut list proves nothing
 — the input says so in a line of its own, outside the slot, only when the list
-is cut). The plain stage reads v6 still: it has no replies.
+is cut). The plain stage has no replies and did not move.
 
 The locks:
 
@@ -32,7 +32,9 @@ The locks:
   internal term is asked of the student's text;
 * the line of a cut list is rendered after the slot, outside it, when the
   input says the list is cut — and a whole list renders what it did;
-* the stage with replies reads v7_with_replies, the plain stage v6.
+* the stage with replies read v7_with_replies until M-66 (2026-12-28), which
+  moved it to v8_with_replies — this prompt with the author's guide
+  (``test_author_guide_prompts.py``); v7_with_replies stays beside it.
 """
 
 from __future__ import annotations
@@ -43,7 +45,6 @@ from pathlib import Path
 import pytest
 
 from course_supporter.agents import review_explainer
-from course_supporter.homework.path_config import load_path_config
 from course_supporter.llm.prompt_loader_md import load_prompt
 from tests.unit.test_prompts.test_reply_prompts import (
     _EXPLANATION,
@@ -231,26 +232,12 @@ class TestTheRenderedRequest:
 
 
 class TestTheStagesReadIt:
-    def test_the_stage_with_replies_reads_v7(self) -> None:
+    def test_the_stage_with_replies_read_v7_until_v8(self) -> None:
         assert (
             _the_stages_prompt("review_explanation_with_replies")
-            == "review_explanation/v7_with_replies.md"
+            == "review_explanation/v8_with_replies.md"
         )
 
-    def test_the_plain_stage_reads_v6_still(self) -> None:
-        assert _the_stages_prompt() == "review_explanation/v6.md"
-
     def test_the_earlier_prompts_stay_as_history(self) -> None:
-        for name in ("v5_with_replies.md", "v6_with_replies.md", "v6.md"):
+        for name in ("v5_with_replies.md", "v6_with_replies.md", "v7_with_replies.md"):
             assert (_DIR / name).is_file(), name
-
-    def test_the_path_config_names_it(self) -> None:
-        config = load_path_config(_REPO_ROOT / "config" / "submission_paths.yaml")
-
-        refs = {
-            stage.prompt_ref
-            for stage in config.stages.values()
-            if getattr(stage, "prompt_ref", None)
-        }
-        assert "prompts/review_explanation/v7_with_replies.md" in refs
-        assert "prompts/review_explanation/v6_with_replies.md" not in refs

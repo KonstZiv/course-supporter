@@ -1317,6 +1317,34 @@ async def test_a_title_is_taken_only_under_its_own_parent(bench: Bench) -> None:
     assert bench.state["sections"]["18.2"] == made.json()["id"]
 
 
+@pytest.mark.parametrize(("before_key", "after_key"), [("19", "18.1"), ("18.1", "19")])
+async def test_a_section_renamed_and_moved_between_levels_is_not_made_again(
+    bench: Bench, before_key: str, after_key: str
+) -> None:
+    def lay_out(key: str, materials: list[dict[str, Any]]) -> None:
+        moved = block(key, "Проєкт 1", materials)
+        outer = block("18", "Фінальні проєкти", [note("18.0")])
+        if "." in key:
+            write_sections(bench.folder, outer | {"sections": [moved]})
+        else:
+            write_sections(bench.folder, outer, moved)
+
+    lay_out(before_key, [note("old.a")])
+    done = await bench.run("upload", "--section", "18", "--create-course", "--execute")
+    assert done.code == 0, done.text
+    await upload_each(bench, before_key)
+    node = bench.state["sections"][before_key]
+    lay_out(after_key, [note("new.a")])
+    before = len(bench.wire.writes)
+
+    stopped = await bench.run("upload", "--section", after_key, "--execute")
+
+    assert stopped.code == 1, stopped.text
+    assert bench.wire.writes[before:] == []
+    assert f"--adopt {after_key}={node}" in stopped.text
+    assert "перенесіть його в панелі" in stopped.text
+
+
 async def test_status_walks_every_level(bench: Bench) -> None:
     write_sections(
         bench.folder,
@@ -1336,7 +1364,7 @@ async def test_status_walks_every_level(bench: Bench) -> None:
     ready = await bench.run("status")
 
     assert ready.code == 0, ready.text
-    assert "Розділ 18 готовий до здач" in ready.text
+    assert "Розділ 18 без власних матеріалів; вкладені: 18.2" in ready.text
     assert "Розділ 18.2 готовий до здач" in ready.text
 
 
@@ -1393,6 +1421,7 @@ async def test_a_key_the_list_still_has_is_not_adopted_away(bench: Bench) -> Non
     stopped = await bench.upload("--execute", "--adopt", f"01.new={moved_id}")
 
     assert stopped.code == 1, stopped.text
+    assert "під ключем «01.notes»" in stopped.text
     assert bench.wire.writes[before:] == []
     assert bench.state["materials"]["01.notes"]["id"] == moved_id
 

@@ -603,10 +603,13 @@ class Work:
         found: Node = await self.api.call("GET", f"/nodes/{course_id}/detail")
         return found
 
-    def find_section(self, children: dict[str, Node], section: Section) -> Node | None:
+    def find_section(
+        self, children: dict[str, Node], nodes: dict[str, Node], section: Section
+    ) -> Node | None:
         """The section among its parent's ``children``, or ``None``.
 
-        Stops rather than make a second one.
+        Stops rather than make a second one. ``nodes`` is the whole course: a
+        section renamed in the list may also have changed its level there.
         """
         key, sections = section.key, self.state.sections
         listed = {s.key for s in self.course.every_section()}
@@ -625,13 +628,20 @@ class Work:
                 )
             return children[known]
         for old, ident in sections.items():
-            if old not in listed and ident in children:
-                title = children[ident]["title"]
+            if old not in listed and ident in nodes:
+                title = nodes[ident]["title"]
+                renamed = f"--adopt {key}={ident}"
+                if ident in children:
+                    hint = f"якщо ключ перейменовано: {renamed}"
+                else:
+                    hint = (
+                        "він лежить в іншому місці курсу: якщо це той самий розділ, "
+                        f"перенесіть його в панелі й запустіть із {renamed}"
+                    )
                 raise StopError(
                     f"розділ «{title}» є на сервері під ключем «{old}», якого в "
-                    f"переліку вже немає; якщо ключ перейменовано: --adopt "
-                    f"{key}={ident}; якщо розділ прибрано з переліку навмисно, "
-                    f"вилучіть ключ «{old}» зі стану"
+                    f"переліку вже немає; {hint}; якщо розділ прибрано з переліку "
+                    f"навмисно, вилучіть ключ «{old}» зі стану"
                 )
         for child in children.values():
             if child["title"].strip() == section.title and child["id"] not in taken:
@@ -648,13 +658,17 @@ class Work:
         listed = {m.key for s in self.course.every_section() for m in s.materials}
         for material in section.materials:
             if doc_id := self.adopt.get(material.key):
-                others = {
-                    entries[k]["id"] for k in listed - {material.key} & set(entries)
+                holders = {
+                    entries[k]["id"]: k for k in listed - {material.key} & set(entries)
                 }
-                if doc_id not in present or doc_id in others:
+                if holder := holders.get(doc_id):
                     raise StopError(
-                        f"--adopt {material.key}: такого вільного матеріалу "
-                        "в розділі немає"
+                        f"--adopt {material.key}: цей матеріал записано під ключем "
+                        f"«{holder}», який є в переліку"
+                    )
+                if doc_id not in present:
+                    raise StopError(
+                        f"--adopt {material.key}: такого матеріалу в розділі немає"
                     )
                 for old in [k for k, e in entries.items() if e["id"] == doc_id]:
                     del entries[old]
@@ -721,6 +735,7 @@ class Work:
             raise StopError(absent)
         course_id = await self.course_id()
         root = await self.tree(course_id) if course_id else None
+        nodes = {n["id"]: n for n in _nodes(root)} if root else {}
         children = {c["id"]: c for c in root["children"]} if root else {}
         parent_id = course_id
         if outer:
@@ -728,7 +743,7 @@ class Work:
             if parent_id not in children:
                 raise StopError(absent)
             children = {c["id"]: c for c in children[parent_id]["children"]}
-        node = self.find_section(children, section)
+        node = self.find_section(children, nodes, section)
         documents = node["authored_documents"] if node else []
         self.bind_adopted(section, documents)
         self._save()
@@ -736,7 +751,7 @@ class Work:
         if redescribed := bool(root and text and root["description"] != text):
             self.say("~ опис курсу")
         self.say(f"Розділ {section.key} «{section.title}»")
-        new = self.to_create(section, documents, list(_nodes(root)) if root else [])
+        new = self.to_create(section, documents, list(nodes.values()))
         changed: dict[str, str] = {}
         if node is not None and node["title"] != section.title:
             changed["title"] = section.title
@@ -993,7 +1008,13 @@ class Work:
             self.say("  методички в переліку немає")
         elif not guide_ready:
             waiting.append("методичку не оброблено")
-        verdict = f"не готовий: {', '.join(waiting)}" if waiting else "готовий до здач"
+        if waiting:
+            verdict = f"не готовий: {', '.join(waiting)}"
+        elif section.materials:
+            verdict = "готовий до здач"
+        else:
+            inner = ", ".join(s.key for s in section.sections)
+            verdict = f"без власних матеріалів; вкладені: {inner}"
         self.say(f"Розділ {section.key} {verdict}")
 
 

@@ -390,6 +390,23 @@ class TestTheDoors:
         kept = (await _stored(session_factory, taken)).price_cap_units
         assert kept == await _shown(world, WORK + b"# another work\n") > 0
 
+    async def test_an_empty_field_is_no_field(
+        self,
+        session_factory: Sessions,
+        world: World,  # noqa: F811
+    ) -> None:
+        """A form sent before any price was shown."""
+        await buy(session_factory, world.student, 500)
+
+        async with _client() as client:
+            sent = await client.post(
+                f"/api/v1/portal/tasks/{world.task_id}/submissions",
+                files={"file": ("work.py", WORK, "text/x-python")},
+                data={"shown_price_units": ""},
+            )
+
+        assert sent.status_code == 202, sent.text
+
     async def test_a_number_above_the_price_is_not_the_one_kept(
         self,
         session_factory: Sessions,
@@ -738,6 +755,26 @@ class TestTheSameWorkAgain:
         assert not await reservations(session_factory, ActionKind.REVIEW, str(again))
         assert await balance(session_factory, world.student) == before
         assert FREE_BY_CAP not in {entry["event"] for entry in logs}
+
+    async def test_a_review_the_copy_cannot_read_is_no_free_work(
+        self,
+        session_factory: Sessions,
+        world: World,  # noqa: F811
+        tmp_path: Path,
+    ) -> None:
+        """The run cannot copy such a review and writes a new one: priced so."""
+        in_force = await _list_in_force(session_factory, world)
+        first = await _first_attempt(session_factory, world, in_force, tmp_path)
+        assert await _shown(world) == 0
+        async with session_factory() as session:
+            await session.execute(
+                update(HomeworkSubmission)
+                .where(HomeworkSubmission.id == first)
+                .values(review_result={"language": "ukr", "schema_version": 99})
+            )
+            await session.commit()
+
+        assert await _shown(world) > 0
 
     async def test_a_reply_before_the_start_does_not_make_it_paid(
         self,

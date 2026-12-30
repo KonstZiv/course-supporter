@@ -424,8 +424,9 @@ class HomeworkRepository:
         the same bytes (``file_hash``) on the same version of the base
         (``base_id``, ``None`` — no base) are the same work, so its fingerprint
         is known without opening the archive. Attempts as in
-        :meth:`latest_unchanged_attempt`: the student's own, live, reviewed.
-        ``None`` — no such attempt.
+        :meth:`latest_unchanged_attempt`: the student's own, live, reviewed; one
+        whose fingerprint was not recorded is passed over, as the dedup passes
+        it. ``None`` — no such attempt.
         """
         stmt = (
             select(HomeworkSubmission.fingerprint)
@@ -435,6 +436,7 @@ class HomeworkRepository:
                 HomeworkSubmission.authored_document_id == authored_document_id,
                 HomeworkSubmission.file_hash == file_hash,
                 HomeworkSubmission.base_id == base_id,
+                HomeworkSubmission.fingerprint.is_not(None),
                 HomeworkSubmission.status.in_(ATTEMPT_STATUSES),
                 HomeworkSubmission.deleted_at.is_(None),
                 HomeworkSubmission.review_result.is_not(None),

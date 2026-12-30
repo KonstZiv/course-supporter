@@ -434,6 +434,40 @@ async def test_the_archive_is_looked_up_among_the_students_own_attempts(
             assert await read(**{**asked, key: another}) is None, key
 
 
+async def test_a_later_attempt_without_a_fingerprint_does_not_hide_the_work(
+    project: Project,
+) -> None:
+    """The ledger never stops a review, so one may end without its record; the
+    run still copies the earlier attempt, and the price says so."""
+    async with project.sessions() as session:
+        first = await session.get(HomeworkSubmission, project.attempt_id)
+        assert first is not None
+        session.add(
+            HomeworkSubmission(
+                **{
+                    column: getattr(first, column)
+                    for column in (
+                        "tenant_id",
+                        "student_id",
+                        "course_node_id",
+                        "node_id",
+                        "authored_document_id",
+                        "file_url",
+                        "file_type",
+                        "original_filename",
+                        "file_hash",
+                        "base_id",
+                        "status",
+                        "review_result",
+                    )
+                }
+            )
+        )
+        await session.commit()
+
+    assert (await project.price())["price_units"] == 0
+
+
 async def _base_of(project: Project) -> uuid.UUID | None:
     async with project.sessions() as session:
         return await session.scalar(

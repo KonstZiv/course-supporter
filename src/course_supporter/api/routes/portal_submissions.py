@@ -214,7 +214,9 @@ async def submit_portal_homework(
     file; the node-context (root course + specific node) is DERIVED from the task
     anchor (KD15). Gates, in order: file validation → the task is a real task not
     hidden from students (:func:`document_shown_once_ready`) in the student's tenant
-    → the student is enrolled in its course (Q1) → readiness (409). Every access
+    → the student is enrolled in its course (Q1) → readiness (409) → a project's
+    archive and base → the price: 402 ``insufficient_units``, then 409
+    ``price_changed`` (:func:`_require_units`). Every access
     failure collapses to a generic 404. The submission funnels through the shared
     core with ``delivery_mode='in_app'``, so no webhook fires and it terminates at
     ``completed`` for the read-path.

@@ -7,8 +7,8 @@ Purpose:
     of BIL-D: a row that fails to be written does not stop the action it
     describes.
 
-    The review's estimate row also gives the cap of its charge
-    (:func:`course_supporter.billing.charging.shown_price_units`). When its
+    The review's estimate row also gives a cap of its charge, beside the price
+    the doors took the work at (:mod:`course_supporter.billing.charging`). When its
     row is not written, the charge is capped by the price the doors took the
     work at, else from the reserve
     (:func:`course_supporter.billing.charging.price_from_reserve`, WARNING
@@ -154,8 +154,8 @@ async def record_estimate(
     one, no session factory is known, or something failed — logged as
     ``cost_estimate_failed`` with the key, and swallowed.
 
-    The review's estimate row also gives the cap of its charge
-    (:func:`course_supporter.billing.charging.shown_price_units`). A row that
+    The review's estimate row also gives a cap of its charge, beside the price
+    the doors took the work at (:mod:`course_supporter.billing.charging`). A row that
     fails to be written does not stop the action, and the charge is then
     capped by the price the doors took the work at, else from the reserve
     (:func:`course_supporter.billing.charging.price_from_reserve`, WARNING

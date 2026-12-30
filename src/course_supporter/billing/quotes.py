@@ -221,11 +221,13 @@ async def _typical_chars(session: AsyncSession, task_id: uuid.UUID) -> int:
 class SentArchive:
     """A project about to be sent, as the price knows it: never opened.
 
-    The bytes and the base are enough to know the same work: the same archive
-    on the same version of the base gives the same fingerprint. The stated
-    limit: the same files packed another way are other bytes, so the price is
-    the usual one, while the run — it compares the files — still makes the copy
-    and charges nothing. The error is never towards "free".
+    The bytes and the base are enough to know the same work: under the same
+    rules of the normalizer, the same archive on the same version of the base
+    gives the same fingerprint. The stated limit: the same files packed another
+    way are other bytes, so the price is the usual one, while the run — it
+    compares the files — still makes the copy and charges nothing. The other
+    way round, a 0 for what the run reviews anew, only after those rules have
+    changed (:func:`_same_work`).
     """
 
     file_hash: str

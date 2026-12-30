@@ -5,8 +5,8 @@ processing of an author's material, the preparation of a task — its expected
 cost E is computed and written beside it (``action_cost_estimates``), so that
 the calibration report can compare it with the call register. The row sets
 nothing of the price or the reserve; the one thing read from it at the end of
-a review is its ``p_units``, the cap of the charge of a payer without credit
-(``billing.charging.shown_price_units``).
+a review is its ``p_units``, one of the caps of the charge of a payer without
+credit (all of them: ``billing/charging.py``).
 
 * :mod:`.core` — pricing one step, peak hours, units and their rounding.
 * :mod:`.actions` — the estimate of each kind of action.

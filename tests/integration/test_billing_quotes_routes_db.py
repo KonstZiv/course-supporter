@@ -10,6 +10,7 @@ Requires ``docker compose up -d``; run with ``--run-db``.
 from __future__ import annotations
 
 import math
+import threading
 import uuid
 from collections.abc import AsyncGenerator, Iterator
 from dataclasses import dataclass
@@ -43,6 +44,7 @@ from course_supporter.billing.journal import add_months
 from course_supporter.billing.kinds import ActionKind, PayerSource, RuleScope
 from course_supporter.cost_estimate.settings import get_estimate_settings
 from course_supporter.criteria_kinds import CriteriaLayer
+from course_supporter.homework import path_runner
 from course_supporter.homework.attempts import AttemptWork, attempt_snapshotter_for
 from course_supporter.homework.criteria_form import criteria_to_document
 from course_supporter.homework.evaluator_version import (
@@ -287,6 +289,27 @@ class TestReviewEstimate:
 
         assert chars == get_estimate_settings().typical_submission.chars == 7_912
         assert configured > empty, "a typical work is priced, not an empty one"
+
+    async def test_the_file_is_read_beside_the_event_loop(
+        self, world: World, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A big Word file takes seconds: the API answers the others meanwhile."""
+        threads: list[int] = []
+        read = path_runner.read_text_work
+
+        def reading(**kwargs: Any) -> Any:
+            threads.append(threading.get_ident())
+            return read(**kwargs)
+
+        monkeypatch.setattr(path_runner, "read_text_work", reading)
+        async with _client() as client:
+            response = await client.post(
+                f"/api/v1/portal/tasks/{world.task_id}/estimate",
+                files={"file": ("work.py", WORK, "text/x-python")},
+            )
+
+        assert response.json()["basis"] == "file"
+        assert threads and threading.get_ident() not in threads
 
     async def test_short_says_what_is_missing(self, world: World) -> None:
         async with _client() as client:

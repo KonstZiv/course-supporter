@@ -39,7 +39,8 @@ MAIL_STOP_WAIT_S: Final = 8
 """How long a stop lets the letters being sent finish: a letter cut after the
 mail service took it goes out again after the start. Under the 10 s Docker gives
 a container before it kills it (``docker-compose.prod.yaml`` sets no other). A
-slower letter is cut, by this or by Docker, and is sent again."""
+slower letter is cut, by this or by Docker, and is sent again while it has
+attempts left (``MAX_TRIES``)."""
 
 
 async def startup(ctx: dict[str, Any]) -> None:

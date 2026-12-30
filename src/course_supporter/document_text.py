@@ -2,7 +2,9 @@
 
 One reading of a ``.docx`` for both sides: the author's material
 (``ingestion/text.py``) and the student's work (``normalizer/extract.py``), so
-the summary, the criteria and the Mentor read what the person sees in the file.
+the summary, the criteria and the Mentor read the same text. It is the body's
+paragraphs and tables: form fields, text boxes, footnotes and suggested
+insertions are not read.
 :func:`table_text` is also how a table of an author's HTML file is written
 (``ingestion/html_text.py``).
 

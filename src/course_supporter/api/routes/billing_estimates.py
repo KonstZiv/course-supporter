@@ -45,6 +45,7 @@ true). A review whose price could not be estimated answers 200 with
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from dataclasses import dataclass, replace
 from typing import Annotated, Any, Literal
@@ -252,8 +253,12 @@ async def read_for_quote(
         student_id=student_id, authored_document_id=task.id, response_language=None
     )
     languages = await door_languages(session, probe)
-    return read_text_work(
-        filename=filename, file_bytes=data, languages=languages.verify, note_flags=()
+    return await asyncio.to_thread(
+        read_text_work,
+        filename=filename,
+        file_bytes=data,
+        languages=languages.verify,
+        note_flags=(),
     )
 
 

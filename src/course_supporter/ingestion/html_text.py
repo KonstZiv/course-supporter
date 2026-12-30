@@ -3,12 +3,13 @@
 :func:`html_blocks` gives the blocks in the order of the document: a heading,
 a paragraph, a text lying in a ``<div>`` or in ``<body>`` — and a list, a table
 or a ``<pre>`` as one block each, whatever is inside it. Nothing is given
-twice, and nothing the page shows is left out.
+twice, and nothing the page shows is left out. Styles are not read, so a text
+the page hides (``hidden``, ``<noscript>``) is in the blocks too.
 
 White space follows the browser: inline tags neither glue words nor add a
-space, ``<br>`` is a line break. A block whose text is one piece, with no tag
-inside, stays as written, its own line breaks included: paragraphs without
-nested tags read the same as before lists and tables were read.
+space, ``<br>`` is a line break. A block whose text is one piece, not
+split by a tag, stays as written, its own line breaks included: paragraphs
+without nested tags read the same as before lists and tables were read.
 
 The file is walked without recursion: ``html.parser`` does not close an
 omitted ``</p>`` or ``</li>``, so an honest page may nest thousands deep.
@@ -77,7 +78,10 @@ def html_blocks(html: str) -> list[HtmlBlock]:
 
 
 class _List:
-    """A list with the lists inside it: a line ``- …`` an item, by depth."""
+    """A list with the lists inside it: a line ``- …`` an item, by depth.
+
+    The other lines of an item stand under its text.
+    """
 
     def __init__(self) -> None:
         self.lines: list[str] = []
@@ -85,8 +89,9 @@ class _List:
         self.new_item = False
 
     def add(self, text: str) -> None:
-        marker = "  " * self.depth + "- " if self.new_item else ""
-        self.lines.append(marker + text)
+        indent = "  " * (self.depth + 1)
+        marker = "  " * self.depth + "- " if self.new_item else indent
+        self.lines.append(marker + text.replace("\n", "\n" + indent))
         self.new_item = False
 
     def as_text(self) -> str:
@@ -123,8 +128,8 @@ class _Page:
         self.blocks: list[HtmlBlock] = []
         # The line being read: its pieces, a new list after each <br>.
         self._line: list[list[str]] = [[]]
-        # The innermost open heading or paragraph says what a text is.
-        self._levels: list[int | None] = [None]
+        # The levels of the open headings: a text is of the innermost.
+        self._levels: list[int] = []
         # Open lists and tables: a text goes to the innermost.
         self._inside: list[_List | _Table] = []
         self._pre: list[str] = []
@@ -160,8 +165,8 @@ class _Page:
             inside.add_row()
         elif name in _CELLS and isinstance(inside, _Table):
             inside.add_cell()
-        elif name == "p" or name in _HEADINGS:
-            self._levels.append(_HEADINGS.get(name))
+        elif name in _HEADINGS:
+            self._levels.append(_HEADINGS[name])
 
     def close(self, name: str) -> None:
         if name not in _BLOCKS:
@@ -180,7 +185,7 @@ class _Page:
             else:
                 self._inside.pop()
                 self._add(inside.as_text())
-        elif name == "p" or name in _HEADINGS:
+        elif name in _HEADINGS:
             self._levels.pop()
 
     def _end_line(self) -> None:
@@ -195,7 +200,7 @@ class _Page:
         else:
             shown = (_SPACES.sub(" ", "".join(pieces)).strip() for pieces in lines)
             text = "\n".join(shown).strip()
-        self._add(text, self._levels[-1])
+        self._add(text, self._levels[-1] if self._levels else None)
 
     def _add(self, text: str, level: int | None = None) -> None:
         if not text:

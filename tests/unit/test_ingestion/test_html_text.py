@@ -70,6 +70,12 @@ def test_headings_and_paragraphs_alone_read_as_before(html: str) -> None:
             id="list-in-a-list",
         ),
         pytest.param(
+            "<ul><li><p>a</p><pre>if x:\n    y</pre></li><li>b<ul><li>c</li></ul>"
+            "d</li></ul>",
+            ["- a\n  if x:\n      y\n- b\n  - c\n  d"],
+            id="an-item-of-several-lines",
+        ),
+        pytest.param(
             "<table><caption>Ціни</caption><thead><tr><th>Місто<th>Ціна</thead>"
             "<tr><td>Київ</td><td> <b>1</b> 000 </td></tr>"
             "<tr><td></td><td>&nbsp;</td></tr></table>",
@@ -113,6 +119,17 @@ def test_headings_and_paragraphs_alone_read_as_before(html: str) -> None:
 )
 def test_the_whole_text_once(html: str, texts: list[str]) -> None:
     assert _texts(html) == texts
+
+
+def test_a_paragraph_inside_a_heading_is_the_heading() -> None:
+    html = "<h2><p>Цикли</p></h2><p>a</p><p>b<h3>c</h3>d"
+    assert [tuple(block) for block in html_blocks(html)] == [
+        ("Цикли", 2),
+        ("a", None),
+        ("b", None),
+        ("c", 3),
+        ("d", None),
+    ]
 
 
 def test_a_list_a_table_and_a_pre_are_a_paragraph_each() -> None:

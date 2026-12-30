@@ -285,10 +285,12 @@ async def test_a_stop_lets_a_letter_finish_and_cuts_a_slower_one(
         await _order_letter(arq_redis, slow)
 
         process = await _start_production_process(port)
-        async with asyncio.timeout(30):
-            while len(mailbox.letters) < 2:  # noqa: ASYNC110
-                await asyncio.sleep(0.05)
-        await _stop_as_docker_does(process)
+        try:
+            async with asyncio.timeout(30):
+                while len(mailbox.letters) < 2:  # noqa: ASYNC110
+                    await asyncio.sleep(0.05)
+        finally:
+            await _stop_as_docker_does(process)
 
         [cut] = await arq_redis.zrange("mail", 0, -1)
         # A killed process leaves its mark on the job for up to a minute more:
@@ -296,7 +298,8 @@ async def test_a_stop_lets_a_letter_finish_and_cuts_a_slower_one(
         await arq_redis.delete(in_progress_key_prefix + cut.decode())
         mailbox.slow_s = {}
         again = await _start_production_process(port, "--burst")
-        await asyncio.wait_for(again.communicate(), 60)
+        output, _ = await asyncio.wait_for(again.communicate(), 60)
+        assert again.returncode == 0, output.decode()
 
     assert sorted(str(x["To"]) for x in mailbox.letters) == [quick, slow, slow]
 

@@ -750,3 +750,29 @@ class TestComposedAgain:
         moved = await _moved(session_factory, world, again=job)
         assert moved[MovementKind.DEBIT.value] == FACT_UNITS
         assert moved["reserve"] == held["reserve"]
+
+    async def test_a_job_run_again_after_the_swap_composes_nothing_more(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        world: dict[str, Any],
+        composed: TaskCriteriaList,
+    ) -> None:
+        """The worker was stopped between storing the list and ending the job."""
+        job = await _ask(session_factory, world, again=True)
+        await _run(session_factory, job, world, _PaidComposer(session_factory))
+        stored = await _live(session_factory, world)
+        async with session_factory() as session:
+            await session.execute(
+                update(Job).where(Job.id == job.id).values(status="active")
+            )
+            await session.commit()
+        composer = _PaidComposer(session_factory)
+
+        done = await _run(session_factory, job, world, composer)
+
+        assert composer.calls == 0
+        assert done.status == "complete"
+        assert (done.result_data or {})["state"] == "ready"
+        assert (await _live(session_factory, world)).id == stored.id != composed.id
+        moved = await _moved(session_factory, world, again=job)
+        assert moved[MovementKind.DEBIT.value] == FACT_UNITS

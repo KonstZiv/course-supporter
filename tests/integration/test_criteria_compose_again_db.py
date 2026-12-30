@@ -19,13 +19,14 @@ from unittest.mock import MagicMock
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from course_supporter.auth.context import TenantContext
 from course_supporter.billing import admin, charging
 from course_supporter.criteria_kinds import CriteriaLayer
 from course_supporter.enqueue import enqueue_criteria_composition
+from course_supporter.homework import author_guide
 from course_supporter.homework.author_guide import MAX_GUIDE_CHARS
 from course_supporter.homework.criteria_form import CriteriaComposition
 from course_supporter.homework.criteria_list_service import (
@@ -282,6 +283,31 @@ class TestWhatHasChanged:
         body = await _get(client, world["text_task"])
 
         assert body["author_guide_cut"] is cut
+
+    async def test_a_guide_that_cannot_be_read_is_neither_a_change_nor_a_price(
+        self,
+        client: Client,
+        world: World,
+        session_factory: Factory,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Taken for a section without one, it would make the list outdated and
+        its composition cheap."""
+        await _add_guide(session_factory, world, text="а" * 20_000)
+        await _composed(session_factory, world["text_task"])
+        before = await _get(client, world["text_task"])
+
+        async def broken(session: AsyncSession, _sources: Any) -> Any:
+            await session.execute(text("SELECT * FROM no_such_table"))
+
+        monkeypatch.setattr(author_guide, "load_full_texts", broken)
+        body = await _get(client, world["text_task"])
+
+        assert before["input_changed"] is False
+        assert before["compose_price_units"] > 0
+        assert body["status"] == "ready"
+        assert body["input_changed"] is False
+        assert body["compose_price_units"] is None
 
 
 class TestThePriceShown:

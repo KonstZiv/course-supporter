@@ -70,10 +70,12 @@ class AuthorGuide:
         text: The materials one after another, each under its name.
         cut: The section has more than :data:`MAX_GUIDE_CHARS`; ``text`` ends
             where the last paragraph that fits does.
+        unread: It could not be read, so whether there is one is not known.
     """
 
     text: str = ""
     cut: bool = False
+    unread: bool = False
 
     @property
     def chars(self) -> int:
@@ -111,7 +113,7 @@ async def load_author_guide(
             authored_document_id=str(authored_document_id),
             error=type(exc).__name__,
         )
-        return AuthorGuide()
+        return AuthorGuide(unread=True)
     materials = next(iter(found.values()), [])
     return _guide_of(materials, authored_document_id=str(authored_document_id))
 
@@ -125,8 +127,8 @@ async def load_section_guides(
     """The guide of each of these sections — two queries, however many there are.
 
     What :func:`load_author_guide` gives the tasks of the section, each guide
-    read once. A section without one is absent; when they cannot be read, all
-    are, with one WARNING.
+    read once. A section without one is absent; when they cannot be read, each
+    is ``unread``, with one WARNING.
     """
     if not course_node_ids:
         return {}
@@ -141,7 +143,7 @@ async def load_section_guides(
             course_node_ids=[str(node_id) for node_id in course_node_ids],
             error=type(exc).__name__,
         )
-        return {}
+        return dict.fromkeys(course_node_ids, AuthorGuide(unread=True))
     return {
         node_id: _guide_of(materials, course_node_id=str(node_id))
         for node_id, materials in found.items()

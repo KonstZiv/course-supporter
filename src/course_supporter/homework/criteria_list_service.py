@@ -65,7 +65,9 @@ Composing again (M-67):
     new one ``ready``, if the old row is still the live list of the task's
     current version and the job was not cancelled; otherwise nothing is stored
     (``criteria_list_write_refused``) and the calls made are still charged. A
-    failure, a cancelled job, a worker that is gone — the old list stays.
+    failure, a cancelled job, a worker that is gone — the old list stays. A
+    job run again after it has stored its list finds it, by its time, and
+    composes nothing.
 
     The columns' comments (``task_criteria_lists.concepts_in_input``) still
     name the recomposition there was before M-67, by itself and once, when a
@@ -529,12 +531,19 @@ class CriteriaListService:
         """
         async with self._session_factory() as session:
             snapshot = await self._read(session, authored_document_id)
+            job = await JobRepository(session).get_by_id(job_id)
         if snapshot is None:
             return self._unavailable(
                 authored_document_id, UnavailableReason.TASK_NOT_READY
             )
-        snapshot = replace(snapshot, charged_as=f"{snapshot.content_hash}:{job_id}")
         old = snapshot.live
+        if old is not None and job is not None and old.created_at > job.queued_at:
+            # The worker was stopped after the swap and runs the job again: the
+            # list asked for is this one.
+            stored = choose_in_force(snapshot.document, machine=old, override=None)
+            if stored is not None:
+                return stored
+        snapshot = replace(snapshot, charged_as=f"{snapshot.content_hash}:{job_id}")
         if (
             old is not None
             and old.state == CriteriaListState.READY

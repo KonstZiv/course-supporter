@@ -22,7 +22,7 @@ from sqlalchemy import func, literal, select
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from course_supporter.homework.task_text import stitch_task_text
+from course_supporter.homework.task_text import TaskTextStitcher
 from course_supporter.storage.orm import DocumentSegment, DocumentSummary
 
 TASK_OPENING_CHARS: Final = 8000
@@ -72,25 +72,26 @@ async def load_task_contexts(
             )
         )
     ).all()
-    contents: dict[uuid.UUID, list[str]] = {row.id: [] for row in summaries}
-    segments = await session.execute(
+    # Budgeted stitch (task-code-materials commit 6): code segments are verbatim
+    # source files — the unguarded join would blow the mentor stages' context
+    # windows on project-sized tasks. Streamed: a course's worth of them is not
+    # held in memory, only what fits each task's budget.
+    texts = {row.id: TaskTextStitcher() for row in summaries}
+    segments = await session.stream(
         select(DocumentSegment.document_summary_id, DocumentSegment.content)
         .where(
-            DocumentSegment.document_summary_id.in_(contents),
+            DocumentSegment.document_summary_id.in_(texts),
             DocumentSegment.deleted_at.is_(None),
         )
         .order_by(DocumentSegment.document_summary_id, DocumentSegment.order)
     )
-    for summary_id, content in segments:
-        contents[summary_id].append(content)
+    async for summary_id, content in segments:
+        texts[summary_id].add(content)
     return {
         row.authored_document_id: (
             row.title or "",
             row.description or "",
-            # Budgeted stitch (task-code-materials commit 6): code segments are
-            # verbatim source files — the unguarded join would blow the mentor
-            # stages' context windows on project-sized tasks.
-            stitch_task_text(contents[row.id]),
+            texts[row.id].stitched(),
         )
         for row in summaries
     }

@@ -355,13 +355,15 @@ class CriteriaView:
             or the model's list names beyond them.
         input_changed: Has what the author gives the Mentor — the guide, the
             section's description and its three fields — changed since the
-            model's list was composed; None without a model's list.
+            model's list was composed; None without a model's list, False when
+            the guide could not be read.
         previous_criteria: No list is in force, and an earlier version's can be
             kept (:meth:`CriteriaEditService.keep`).
         reviewed_submissions: How many live revisions the list in force has
             reviewed.
         compose_price_units: P of a composition, in units (:func:`_price_units`);
-            None when it cannot be priced — a task not processed yet included.
+            None when it cannot be priced — a task not processed yet or a guide
+            that could not be read included.
         charging_enabled: Will that be charged to the author's account.
         submissions_closed: Is the task closed to students for want of criteria.
             Never yet: the door is M-71's.
@@ -782,6 +784,9 @@ def _view_of(task: _Task, facts: _Facts) -> CriteriaView:
         root_final=facts.root_final,
     )
     of_model = live if model is not None else None
+    # Of a guide that could not be read neither a change nor a price is told:
+    # both lead to a composition the author pays for.
+    guide_known = not facts.guide.unread
     return CriteriaView(
         status=status,
         reason_code=reason,
@@ -798,13 +803,13 @@ def _view_of(task: _Task, facts: _Facts) -> CriteriaView:
             (layer.criteria for layer in (in_force, model) if layer is not None),
         ),
         input_changed=(
-            input_changed(of_model.input_fingerprint, given)
+            guide_known and input_changed(of_model.input_fingerprint, given)
             if of_model is not None
             else None
         ),
         previous_criteria=in_force is None and facts.earlier is not None,
         compose_price_units=(
-            _price_units(given) if facts.context is not None else None
+            _price_units(given) if facts.context is not None and guide_known else None
         ),
         charging_enabled=facts.charging_enabled,
         composing_again=in_force is not None and facts.under_way(beside_a_list=True),

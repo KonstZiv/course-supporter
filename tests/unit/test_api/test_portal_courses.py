@@ -376,14 +376,22 @@ class TestPortalMaterialsTree:
             "best": None,
         }
 
-    async def test_best_is_max_reviewed_score(self, client: AsyncClient) -> None:
-        """best = max(score) among reviewed; presentation is of the latest."""
+    @pytest.mark.parametrize(
+        ("best", "other"), [("completed", "delivered"), ("delivered", "completed")]
+    )
+    async def test_best_is_max_reviewed_score(
+        self, client: AsyncClient, best: str, other: str
+    ) -> None:
+        """best = max(score) among reviewed; presentation is of the latest.
+
+        ``delivered`` is as reviewed as ``completed``: either may hold the best.
+        """
         task = _doc(task_type="task")
         root = _node(documents=[task])
         # Newest-first (as the repo returns): latest is an in-flight retry.
         latest = _sub(authored_document_id=task.id, status="reviewing")
-        high = _sub(authored_document_id=task.id, status="completed", score=90)
-        low = _sub(authored_document_id=task.id, status="delivered", score=55)
+        high = _sub(authored_document_id=task.id, status=best, score=90)
+        low = _sub(authored_document_id=task.id, status=other, score=55)
         get_by_id, enrolled, subtree, subs, bases = _gate_ok(
             root, [root], [latest, high, low]
         )

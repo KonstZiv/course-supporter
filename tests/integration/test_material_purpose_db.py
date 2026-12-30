@@ -2,7 +2,7 @@
 
 * ``PATCH /documents/{id}`` writes, changes and takes off the code; every answer
   that shows the author a material's name shows it, and so does the student's
-  course tree.
+  course tree — of a task too, where it tells one homework from another.
 * Any material takes any code, a test written in the system too; an unknown code
   is refused by the request's schema, and by the database past the application.
 * The code is no part of what a material teaches: nothing is recomputed, nothing
@@ -37,6 +37,14 @@ from course_supporter.config import get_settings
 from course_supporter.homework.attempt_ledger import record_attempt
 from course_supporter.homework.doors import DoorReading
 from course_supporter.homework.path_config import ServedBy
+from course_supporter.homework.test_object import (
+    DraftBody,
+    DraftOption,
+    DraftQuestion,
+    published_form,
+    version_digests,
+)
+from course_supporter.models.source import MaterialPurpose
 from course_supporter.storage.content_hash import ContentHashService
 from course_supporter.storage.orm import (
     AuthoredDocument,
@@ -46,6 +54,7 @@ from course_supporter.storage.orm import (
     Job,
     StudentEnrollment,
 )
+from course_supporter.storage.test_object_repository import TestObjectRepository
 from tests._helpers.open_courses import (
     FakeArq,
     World,
@@ -104,6 +113,28 @@ class Course:
             session.add(document)
             await session.commit()
             return document.id
+
+    async def publish(self, test: uuid.UUID) -> None:
+        """A first version of a written test: a student sees no test without one."""
+        options = (
+            DraftOption(text="так", correct=True),
+            DraftOption(text="ні", correct=False),
+        )
+        question = DraftQuestion(text="Питання?", options=options)
+        body = published_form(
+            DraftBody(pass_threshold=None, questions=(question,)), "ukr"
+        )
+        digests = version_digests(body, "ukr")
+        async with self.sessions() as session:
+            await TestObjectRepository(session).publish(
+                test,
+                language="ukr",
+                body=body.to_jsonb(),
+                content_digest=digests.content_digest,
+                answers_digest=digests.answers_digest,
+                publication_digest=digests.publication_digest,
+            )
+            await session.commit()
 
     async def patch(self, document: uuid.UUID, **body: Any) -> Response:
         return await self.client.patch(f"/api/v1/documents/{document}", json=body)
@@ -258,6 +289,26 @@ async def test_any_kind_of_material_takes_any_code(course: Course) -> None:
     for material in kinds:
         await course.purpose(material, "notes")
         await course.purpose(material, "lesson_test")
+
+
+@pytest.mark.parametrize("task_type", ["short_task", "task", "project", "test"])
+async def test_the_student_is_told_which_homework_a_task_is(
+    course: Course, task_type: str
+) -> None:
+    """Two tasks of one kind side by side: the code alone tells them apart."""
+    fields: dict[str, Any] = {"task_type": task_type, "title": "Завдання"}
+    if task_type == "test":
+        fields |= {"source_type": "test_object", "source_url": "test-object:"}
+    tasks = {
+        code: await course.add(**fields) for code in ("homework", "extra_homework")
+    }
+    for code, task in tasks.items():
+        if task_type == "test":
+            await course.publish(task)
+        await course.purpose(task, code)
+
+    for code, task in tasks.items():
+        assert await course.shown(task) == _all(code)
 
 
 async def test_the_answer_to_a_new_material_and_to_its_retry(course: Course) -> None:
@@ -438,4 +489,6 @@ async def test_the_check_names_these_codes_and_no_other(
             )
         )
     assert definition is not None
-    assert set(definition.split("'")[1::2]) == set(CODES)
+    in_the_database = set(definition.split("'")[1::2])
+    assert in_the_database == set(CODES)
+    assert in_the_database == {purpose.value for purpose in MaterialPurpose}

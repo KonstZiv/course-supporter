@@ -1,10 +1,12 @@
 """Which materials a student has opened, over the real app and database.
 
 * ``GET /portal/materials/{id}`` records the first opening, once: opened again,
-  or ten times at once, the row and its time are the same; a 404 leaves none.
+  or ten times at once, the row and its time are the same; a 404 leaves none,
+  and neither does an answer that failed on the way.
 * A database that refuses the record costs the student nothing but the mark.
 * An opening, a reorder and a material's processing do not wait for each other,
-  and an account being deleted holds nobody up and is left without a trace.
+  and an account being deleted holds nobody up and is left without a trace; a
+  material deleted from the database takes its openings with it.
 * The course tree marks the student's own openings for one query, however many
   materials there are; the author is told nothing.
 
@@ -22,8 +24,9 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from botocore.exceptions import NoCredentialsError
 from httpx import AsyncClient, Response
-from sqlalchemy import event, func, select, text, update
+from sqlalchemy import delete, event, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from structlog.testing import capture_logs
 
@@ -73,6 +76,13 @@ class _Storage:
 
     async def generate_presigned_get_url(self, key: str, **_: Any) -> str:
         return f"https://files.test/{key}"
+
+
+class _StorageThatSignsNothing(_Storage):
+    """Fails the way the client does when it has nothing to sign a link with."""
+
+    async def generate_presigned_get_url(self, key: str, **_: Any) -> str:
+        raise NoCredentialsError
 
 
 @dataclass
@@ -172,7 +182,7 @@ async def course(session_factory: Sessions) -> AsyncIterator[Course]:
 
 # ── The first opening ───────────────────────────────────────────────────────
 
-_KINDS = {
+_KINDS: dict[str, dict[str, Any]] = {
     "file": {},
     "video": {"source_type": "video", "source_url": f"{_BUCKET}v.mp4"},
     "youtube": {"source_type": "video", "source_url": "https://youtu.be/abc"},
@@ -258,6 +268,21 @@ async def test_a_404_leaves_no_row(course: Course) -> None:
     )
     assert await course.rows() == {}
     assert await course.opened() == set()
+
+
+@pytest.mark.parametrize("kind", ["file", "code", "slides"])
+async def test_an_answer_that_failed_leaves_no_row(course: Course, kind: str) -> None:
+    """The student was given no link, so they have not opened the material."""
+    material = await course.add(**_KINDS[kind])
+    app.dependency_overrides[get_s3_client] = _StorageThatSignsNothing
+
+    with pytest.raises(NoCredentialsError):
+        await course.open(material)
+
+    assert await course.rows() == {}
+    app.dependency_overrides[get_s3_client] = _Storage
+    assert (await course.open(material)).status_code == 200
+    assert set(await course.rows()) == {(course.student, material)}
 
 
 # ── The mark never costs the material ───────────────────────────────────────
@@ -408,6 +433,24 @@ async def test_an_account_being_deleted_holds_nobody_up_and_keeps_no_trace(
         )
         await late.commit()
     assert await course.rows() == {}
+
+
+async def test_a_material_gone_from_the_database_takes_its_openings(
+    course: Course,
+) -> None:
+    gone, kept = await course.add(), await course.add()
+    students = (course.student, course.classmate)
+    for material in (gone, kept):
+        for student in students:
+            assert (await course.open(material, student)).status_code == 200
+
+    async with course.sessions() as session:
+        await session.execute(
+            delete(AuthoredDocument).where(AuthoredDocument.id == gone)
+        )
+        await session.commit()
+
+    assert set(await course.rows()) == {(student, kept) for student in students}
 
 
 # ── The course tree ─────────────────────────────────────────────────────────

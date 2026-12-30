@@ -13,25 +13,30 @@ row.
   says so and the job ends ``complete``.
 * A defect in composing fails the job and records the list's failure.
 * The work asked to run over a list already in force calls no model and charges
-  nothing.
+  nothing — unless the author asked for a new one in its place (M-67): then it
+  is a paid action of its own, and the old list goes only as the new one is
+  stored.
 
 Requires ``docker compose up -d``; run with ``--run-db``.
 """
 
 from __future__ import annotations
 
+import asyncio
 import uuid
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from structlog.testing import capture_logs
 
-from course_supporter.billing import charging, funds, ledger
+from course_supporter.billing import charging, estimates, funds, ledger
 from course_supporter.billing.accounts import get_or_create_author_account
 from course_supporter.billing.kinds import ActionKind, MovementKind
 from course_supporter.cost_estimate.shadow import preparation_key
@@ -67,7 +72,11 @@ from course_supporter.storage.orm import (
     TaskCriteriaList,
     Tenant,
 )
+from course_supporter.storage.task_criteria_list_repository import (
+    TaskCriteriaListRepository,
+)
 from course_supporter.workers.criteria_compose import arq_compose_criteria
+from tests._helpers.author_guide import add_material
 from tests._helpers.billing_cleanup import drop_billing_of_tenant
 from tests._helpers.course_node_factory import make_root_course_node
 
@@ -220,7 +229,10 @@ class _PaidComposer:
 
 
 async def _ask(
-    session_factory: async_sessionmaker[AsyncSession], world: dict[str, Any]
+    session_factory: async_sessionmaker[AsyncSession],
+    world: dict[str, Any],
+    *,
+    again: bool = False,
 ) -> Job:
     """What the route does: the Job row, then the queue."""
     arq = MagicMock()
@@ -231,6 +243,7 @@ async def _ask(
             session=session,
             tenant_id=world["tenant"],
             authored_document_id=world["task"],
+            again=again,
         )
 
 
@@ -279,8 +292,12 @@ async def _buy(
 
 
 async def _moved(
-    session_factory: async_sessionmaker[AsyncSession], world: dict[str, Any]
+    session_factory: async_sessionmaker[AsyncSession],
+    world: dict[str, Any],
+    *,
+    again: Job | None = None,
 ) -> dict[str, int]:
+    """What the composition moved: the first of the version, or that of ``again``."""
     async with session_factory() as session:
         # The version the composition is keyed by is the task's own hash, which
         # processing sets — not the one the seed wrote.
@@ -290,6 +307,8 @@ async def _moved(
             )
         )
         assert version is not None
+        if again is not None:
+            version = f"{version}:{again.id}"
         key = preparation_key(world["task"], version, "criteria_decomposition")
         rows = await session.execute(
             select(BillingMovement.kind, func.sum(BillingMovement.units))
@@ -467,3 +486,267 @@ class TestNoThresholdOnTheWork:
         assert done.status == "complete"
         moved = await _moved(session_factory, world)
         assert moved[MovementKind.PLATFORM_COVERED.value] == FACT_UNITS
+
+
+async def _live(
+    session_factory: async_sessionmaker[AsyncSession], world: dict[str, Any]
+) -> TaskCriteriaList:
+    async with session_factory() as session:
+        row = await TaskCriteriaListRepository(session).get_live(world["task"])
+    assert row is not None
+    return row
+
+
+class _Meanwhile(_PaidComposer):
+    """The model answers after something else has happened."""
+
+    def __init__(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        statement: Callable[[uuid.UUID], Any],
+        subject: uuid.UUID,
+    ) -> None:
+        super().__init__(session_factory)
+        self._statement = statement(subject)
+
+    async def compose(self, **kwargs: Any) -> CriteriaComposition:
+        async with self._session_factory() as session:
+            await session.execute(self._statement)
+            await session.commit()
+        return await super().compose(**kwargs)
+
+
+class TestComposedAgain:
+    """``again``: the new list in the place of the old, and what it costs (M-67)."""
+
+    @pytest.fixture()
+    async def composed(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        world: dict[str, Any],
+    ) -> TaskCriteriaList:
+        """The first list of the version, composed and paid for."""
+        await _buy(session_factory, world)
+        job = await _ask(session_factory, world)
+        await _run(session_factory, job, world, _PaidComposer(session_factory))
+        return await _live(session_factory, world)
+
+    async def test_each_request_is_charged_as_an_action_of_its_own(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        world: dict[str, Any],
+        composed: TaskCriteriaList,
+    ) -> None:
+        jobs = []
+        for _ in range(2):
+            jobs.append(await _ask(session_factory, world, again=True))
+            done = await _run(
+                session_factory, jobs[-1], world, _PaidComposer(session_factory)
+            )
+            assert (done.result_data or {})["state"] == "ready"
+
+        for job in jobs:
+            moved = await _moved(session_factory, world, again=job)
+            assert moved[MovementKind.DEBIT.value] == FACT_UNITS
+        async with session_factory() as session:
+            assert (await ledger.balance(session, world["author"])).available == (
+                500 - 3 * FACT_UNITS
+            )
+        assert (await _live(session_factory, world)).id != composed.id
+
+    async def test_the_reserve_is_made_on_the_estimate_the_author_is_shown(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        world: dict[str, Any],
+        composed: TaskCriteriaList,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The real estimate on both sides, a guide among its input: one E —
+        P of it shown and checked, 2E of it held."""
+        reserved_on: list[Decimal] = []
+
+        def recorded(**given: Any) -> Decimal:
+            e_usd = estimates.preparation_e_usd(**given)
+            assert e_usd is not None
+            reserved_on.append(e_usd)
+            return e_usd
+
+        monkeypatch.setattr(funds, "preparation_e_usd", recorded)
+        async with session_factory() as session:
+            await add_material(
+                session,
+                node_id=world["node"],
+                root_id=world["root"],
+                text="а" * 20_000,
+            )
+            await session.commit()
+        shown = (await _reading(session_factory, world)).compose_price_units
+
+        job = await _ask(session_factory, world, again=True)
+        await _run(session_factory, job, world, _PaidComposer(session_factory))
+
+        moved = await _moved(session_factory, world, again=job)
+        [e_usd] = reserved_on
+        assert shown == charging.price_of(e_usd) > 0
+        assert moved["reserve"] == charging.reserve_request(e_usd, None)
+
+    @pytest.mark.parametrize(
+        ("error", "status"),
+        [
+            (
+                LadderExhaustedError(
+                    "criteria_decomposition", [], stop=LadderStop.EXHAUSTED
+                ),
+                "complete",
+            ),
+            (RuntimeError("a defect"), "failed"),
+        ],
+        ids=["gave_up", "defect"],
+    )
+    async def test_a_failed_model_costs_nothing_and_leaves_the_old_list(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        world: dict[str, Any],
+        composed: TaskCriteriaList,
+        error: Exception,
+        status: str,
+    ) -> None:
+        job = await _ask(session_factory, world, again=True)
+
+        done = await _run(
+            session_factory, job, world, _PaidComposer(session_factory, error=error)
+        )
+
+        assert done.status == status
+        assert (await _live(session_factory, world)).id == composed.id
+        moved = await _moved(session_factory, world, again=job)
+        assert MovementKind.DEBIT.value not in moved
+        assert moved["reserve"] == moved["reserve_release"]
+        reading = await _reading(session_factory, world)
+        assert (reading.status, reading.composing_again) == (
+            CriteriaStatus.READY,
+            False,
+        )
+
+    async def test_a_database_that_fails_in_the_swap_leaves_the_old_list(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        world: dict[str, Any],
+        composed: TaskCriteriaList,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Both writes done and the transaction lost; the calls are still paid."""
+        swap = TaskCriteriaListRepository.replace_ready
+
+        async def lost(self: TaskCriteriaListRepository, *args: Any, **kw: Any) -> None:
+            assert await swap(self, *args, **kw) is not None
+            raise OperationalError("COMMIT", {}, Exception("connection lost"))
+
+        monkeypatch.setattr(TaskCriteriaListRepository, "replace_ready", lost)
+        job = await _ask(session_factory, world, again=True)
+
+        done = await _run(session_factory, job, world, _PaidComposer(session_factory))
+
+        assert done.status == "failed"
+        live = await _live(session_factory, world)
+        assert (live.id, live.criteria) == (composed.id, composed.criteria)
+        moved = await _moved(session_factory, world, again=job)
+        assert moved[MovementKind.DEBIT.value] == FACT_UNITS
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            lambda task: (
+                update(AuthoredDocument)
+                .where(AuthoredDocument.id == task)
+                .values(content_hash="2" * 64)
+            ),
+            lambda task: (
+                update(AuthoredDocument)
+                .where(AuthoredDocument.id == task)
+                .values(task_type="project")
+            ),
+            lambda task: (
+                update(AuthoredDocument)
+                .where(AuthoredDocument.id == task)
+                .values(deleted_at=func.now())
+            ),
+            lambda task: (
+                update(TaskCriteriaList)
+                .where(TaskCriteriaList.authored_document_id == task)
+                .values(deleted_at=func.now())
+            ),
+            lambda task: (
+                update(Job)
+                .where(Job.subject_id == task, Job.status == "active")
+                .values(status="cancelled")
+            ),
+        ],
+        ids=["text", "type", "deleted", "list_gone", "cancelled"],
+    )
+    async def test_a_list_nobody_waits_for_any_more_is_not_stored(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        world: dict[str, Any],
+        composed: TaskCriteriaList,
+        change: Callable[[uuid.UUID], Any],
+    ) -> None:
+        """The task, its list or the request changed while the model answered."""
+        # The money is found by the version the composition was started for.
+        before = await _live(session_factory, world)
+        job = await _ask(session_factory, world, again=True)
+        composer = _Meanwhile(session_factory, change, world["task"])
+
+        with capture_logs() as logs:
+            await _run(session_factory, job, world, composer)
+
+        async with session_factory() as session:
+            rows = (
+                await session.scalars(
+                    select(TaskCriteriaList).where(
+                        TaskCriteriaList.authored_document_id == world["task"]
+                    )
+                )
+            ).all()
+            debited = await session.scalar(
+                select(func.sum(BillingMovement.units)).where(
+                    BillingMovement.action_key
+                    == preparation_key(
+                        world["task"],
+                        f"{before.source_content_hash}:{job.id}",
+                        "criteria_decomposition",
+                    ),
+                    BillingMovement.kind == MovementKind.DEBIT.value,
+                )
+            )
+        assert composer.calls == 1
+        assert [row.id for row in rows] == [composed.id]
+        [refused] = [e for e in logs if e["event"] == "criteria_list_write_refused"]
+        assert refused["log_level"] == "warning"
+        assert refused["authored_document_id"] == str(world["task"])
+        assert refused["list_id"] == str(composed.id)
+        assert debited == FACT_UNITS
+
+    async def test_a_worker_that_is_gone_leaves_the_old_list_and_its_reserve(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        world: dict[str, Any],
+        composed: TaskCriteriaList,
+    ) -> None:
+        """Stopped mid-call, the job runs again as itself and settles once."""
+        job = await _ask(session_factory, world, again=True)
+        stopped = _PaidComposer(session_factory, error=asyncio.CancelledError())
+        with pytest.raises(asyncio.CancelledError):
+            await _run(session_factory, job, world, stopped)
+        between = await _live(session_factory, world)
+        held = await _moved(session_factory, world, again=job)
+
+        done = await _run(session_factory, job, world, _PaidComposer(session_factory))
+
+        assert between.id == composed.id
+        assert "reserve_release" not in held
+        assert done.status == "complete"
+        assert (await _live(session_factory, world)).id != composed.id
+        moved = await _moved(session_factory, world, again=job)
+        assert moved[MovementKind.DEBIT.value] == FACT_UNITS
+        assert moved["reserve"] == held["reserve"]

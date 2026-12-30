@@ -1,17 +1,18 @@
-"""The author's four doors to a task's criteria list (mentor-rebuild task 08, DD-SP-DR).
+"""The author's doors to a task's criteria list (mentor-rebuild task 08, DD-SP-DR).
 
 Read the list — the model's, the author's edit, the one in force and the
-contradictions the model found — replace the edit whole, reset it, and ask for
-it to be composed before any student's submission does it. The author panel's
+contradictions the model found — replace the edit whole, reset it, ask for the
+list to be composed before any student's submission does it or composed again
+(M-67), and keep the criteria of the task's earlier text. The author panel's
 criteria screen (course-supporter-ui, ``CriteriaEditorPage``) calls these same
-four; an author may also use an HTTP client.
+routes; an author may also use an HTTP client.
 
 What the routes answer is decided in
 :class:`~course_supporter.homework.criteria_edit_service.CriteriaEditService`;
 what lives here is HTTP: who may knock (``PrepDep`` — the author's scope, and
 only it), whose task it is, and how a refusal becomes a status code.
 
-The fourth door composes nothing itself: it queues one ``criteria_composition``
+The compose route composes nothing itself: it queues one ``criteria_composition``
 job, whose worker (``workers/criteria_compose.py``) calls the same
 ``CriteriaListService`` a student's first submission calls, so the rules and the
 charge (``task_preparation``) are one. The author may use it or not; without it
@@ -30,7 +31,7 @@ from typing import Annotated, Final
 
 import structlog
 from arq.connections import ArqRedis
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -180,6 +181,9 @@ async def compose_criteria(
     tenant: PrepDep,
     session: SessionDep,
     arq: ArqDep,
+    again: Annotated[
+        bool, Query(description="Compose a new list though one is in force.")
+    ] = False,
 ) -> CriteriaViewResponse:
     """Compose the task's criteria list now, before any student's submission does.
 
@@ -189,6 +193,12 @@ async def compose_criteria(
 
     * A list is in force: **200** with the body the reading returns; nothing is
       queued.
+    * A list is in force and ``again=true`` (M-67): a new one is composed and
+      charged as an action of its own — **202** with ``composing_again: true``
+      and ``status`` still ``ready``. The old list is in force until the new
+      one is stored, and stays if none is. The author's edit is not touched:
+      it stays in force, and the new list is behind it until the edit is
+      reset. Without a list in force ``again`` changes nothing.
     * One is being composed already — by a submission, or by an earlier request
       of this one: **202** with the current reading (``status = "composing"``);
       nothing is queued. A claim whose claimer has been silent so long that a
@@ -220,7 +230,7 @@ async def compose_criteria(
     await _require_tenant_task(session, document_id, tenant.tenant_id)
     service = CriteriaEditService(session)
     try:
-        ask = await service.compose_asked(document_id)
+        ask = await service.compose_asked(document_id, again=again)
     except CriteriaRefusedError as exc:
         raise _refusal(exc) from exc
     if ask.action is ComposeAction.ALREADY_IN_FORCE:
@@ -231,7 +241,7 @@ async def compose_criteria(
     if ask.action is ComposeAction.TASK_BUSY:
         raise _task_busy(document_id)
     try:
-        await service.require_units_to_compose(document_id)
+        await service.require_units_to_compose(document_id, ask.view)
     except UnitsRefusedError as exc:
         raise HTTPException(status_code=402, detail=exc.detail_body()) from exc
     try:
@@ -240,20 +250,62 @@ async def compose_criteria(
             session=session,
             tenant_id=tenant.tenant_id,
             authored_document_id=document_id,
+            # Only in the place of a list there is: the first one of a version
+            # stays one composition, whoever asks for it first.
+            again=ask.view.in_force is not None,
         )
     except IntegrityError as exc:
         # Another job took the task's one slot between the read and the insert.
         # The refused insert voided the transaction; read again to say which.
         await session.rollback()
-        ask = await service.compose_asked(document_id)
+        ask = await service.compose_asked(document_id, again=again)
         if ask.action is ComposeAction.UNDER_WAY:
             return _response(ask.view)
         if ask.action is ComposeAction.ALREADY_IN_FORCE:
             response.status_code = 200
             return _response(ask.view)
         raise _task_busy(document_id) from exc
-    logger.info("criteria_composition_requested", document_id=str(document_id))
-    return _response((await service.compose_asked(document_id)).view)
+    logger.info(
+        "criteria_composition_requested",
+        document_id=str(document_id),
+        again=ask.view.in_force is not None,
+    )
+    return _response(await service.read(document_id))
+
+
+@router.post("/documents/{document_id}/criteria/keep")
+async def keep_criteria(
+    document_id: uuid.UUID,
+    tenant: PrepDep,
+    session: SessionDep,
+    arq: ArqDep,
+) -> CriteriaViewResponse:
+    """Keep the criteria of the task's earlier text for the present one (M-67).
+
+    The author corrected the text — a misprint — and the criteria are still
+    right. The ones in force for the last earlier text become the author's edit
+    of this one, identifiers and the author's own marks with them; no model is
+    called and nothing is charged. The works that waited go on.
+
+    **422** ``NOTHING_TO_KEEP`` when no earlier text had criteria, when the
+    present one has its own, or when the task has become another assignment
+    type; the other refusals are the reading's.
+    """
+    await _require_tenant_task(session, document_id, tenant.tenant_id)
+    try:
+        view = await CriteriaEditService(session).keep(document_id)
+    except CriteriaRefusedError as exc:
+        raise _refusal(exc) from exc
+    await session.commit()
+    logger.info("criteria_kept", document_id=str(document_id))
+    await _continue_the_waiting(
+        session,
+        arq,
+        tenant_id=tenant.tenant_id,
+        document_id=document_id,
+        view=view,
+    )
+    return _response(view)
 
 
 @router.put("/documents/{document_id}/criteria/override")
@@ -340,4 +392,12 @@ def _response(view: CriteriaView) -> CriteriaViewResponse:
         ),
         contradictions=list(view.contradictions),
         concepts=list(view.concepts),
+        input_changed=view.input_changed,
+        previous_criteria=view.previous_criteria,
+        reviewed_submissions=view.reviewed_submissions,
+        compose_price_units=view.compose_price_units,
+        charging_enabled=view.charging_enabled,
+        submissions_closed=view.submissions_closed,
+        composing_again=view.composing_again,
+        author_guide_cut=view.author_guide_cut,
     )

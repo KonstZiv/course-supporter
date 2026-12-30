@@ -526,6 +526,7 @@ async def enqueue_criteria_composition(
     session: AsyncSession,
     tenant_id: uuid.UUID,
     authored_document_id: uuid.UUID,
+    again: bool = False,
 ) -> Job:
     """Create the Job that composes a task's criteria list and enqueue it.
 
@@ -542,6 +543,10 @@ async def enqueue_criteria_composition(
 
     The job carries the task's node as ``course_node_id``, as the task's own
     processing job does, so the cost reports attribute the spend to its course.
+
+    ``again`` — a new list in the place of the one in force (M-67) — is in the
+    job's ``input_params``: the worker acts on it, and while the job is in
+    flight the author's reading says a new list is being composed.
 
     Raises:
         sqlalchemy.exc.IntegrityError: another job of this task is in flight.
@@ -562,7 +567,10 @@ async def enqueue_criteria_composition(
         tenant_id=tenant_id,
         course_node_id=task_node_id,
         job_type=JobType.CRITERIA_COMPOSITION,
-        input_params={"authored_document_id": str(authored_document_id)},
+        input_params={
+            "authored_document_id": str(authored_document_id),
+            "again": again,
+        },
         subject_type=JOB_SUBJECT_TYPE[JobType.CRITERIA_COMPOSITION],
         subject_id=authored_document_id,
     )

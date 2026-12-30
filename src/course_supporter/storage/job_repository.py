@@ -323,6 +323,26 @@ class JobRepository:
         result = await self._session.execute(stmt)
         return result.scalar_one_or_none()
 
+    async def inflight_among(
+        self, subject_type: str | None, subject_ids: Collection[uuid.UUID]
+    ) -> dict[uuid.UUID, Job]:
+        """:meth:`get_inflight_job_for_subject` for many subjects, by subject.
+
+        A subject without a job in flight is absent; the database allows each at
+        most one. No subjects, no query.
+        """
+        if subject_type is None or not subject_ids:
+            return {}
+        jobs = await self._session.scalars(
+            select(Job).where(
+                Job.subject_type == subject_type,
+                Job.subject_id.in_(subject_ids),
+                Job.status.in_(IN_FLIGHT_STATUSES),
+                Job.deleted_at.is_(None),
+            )
+        )
+        return {job.subject_id: job for job in jobs if job.subject_id is not None}
+
     async def get_inflight_job_for_subject(
         self, subject_type: str | None, subject_id: uuid.UUID | None
     ) -> Job | None:

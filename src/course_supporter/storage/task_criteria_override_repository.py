@@ -58,9 +58,13 @@ class TaskCriteriaOverrideRepository:
         """
         if not authored_document_ids:
             return {}
-        stmt = select(TaskCriteriaOverride).where(
-            TaskCriteriaOverride.authored_document_id.in_(authored_document_ids),
-            TaskCriteriaOverride.deleted_at.is_(None),
+        stmt = (
+            select(TaskCriteriaOverride)
+            .where(
+                TaskCriteriaOverride.authored_document_id.in_(authored_document_ids),
+                TaskCriteriaOverride.deleted_at.is_(None),
+            )
+            .execution_options(populate_existing=True)
         )
         rows = (await self._session.execute(stmt)).scalars()
         return {row.authored_document_id: row for row in rows}

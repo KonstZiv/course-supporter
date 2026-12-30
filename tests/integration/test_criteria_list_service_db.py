@@ -739,50 +739,27 @@ class TestHeartbeat:
         assert all(at <= ready_at for at in renewals)
 
 
-class TestRecomposedOnce:
-    async def test_a_list_without_concepts_is_recomposed_once_they_appear(
+class TestNothingIsComposedAgainByItself:
+    async def test_new_summaries_of_the_course_leave_the_list_as_it_is(
         self,
         session_factory: async_sessionmaker[AsyncSession],
         course: dict[str, uuid.UUID],
     ) -> None:
+        """Until M-67 the first summary of the course composed a list again —
+        at the author's expense, and nobody had asked."""
         composer = _FakeComposer()
         service = _service(session_factory, composer)
         first = await service.get_or_compose(course["task"])
-        assert isinstance(first, CriteriaInForce)
 
         await _add_final(session_factory, course["node"], main_concepts=["Recursion"])
-        second = await service.get_or_compose(course["task"])
-        third = await service.get_or_compose(course["task"])
-        await _remove_finals(session_factory, course["node"])
-        fourth = await service.get_or_compose(course["task"])
-
-        assert composer.calls == 2
-        assert composer.last is not None
-        assert composer.last["node_concepts"] == ("Recursion",)
-        assert isinstance(second, CriteriaInForce)
-        assert second.source_id != first.source_id
-        assert second.criteria[0].concepts == ("Recursion",)
-        assert isinstance(third, CriteriaInForce)
-        assert isinstance(fourth, CriteriaInForce)
-        assert third.source_id == fourth.source_id == second.source_id
-        old, new = await _rows(session_factory, course["task"])
-        assert old.id == first.source_id and old.deleted_at is not None
-        assert new.concepts_in_input is True
-
-    async def test_a_list_composed_with_concepts_is_not_recomposed(
-        self,
-        session_factory: async_sessionmaker[AsyncSession],
-        course: dict[str, uuid.UUID],
-    ) -> None:
         await _add_final(session_factory, course["root"], main_concepts=["Functions"])
-        composer = _FakeComposer()
-        service = _service(session_factory, composer)
-
-        await service.get_or_compose(course["task"])
-        await _add_final(session_factory, course["node"], main_concepts=["Recursion"])
-        await service.get_or_compose(course["task"])
+        second = await service.get_or_compose(course["task"])
 
         assert composer.calls == 1
+        assert isinstance(first, CriteriaInForce)
+        assert second == first
+        [row] = await _rows(session_factory, course["task"])
+        assert row.concepts_in_input is False
 
 
 class TestVersionAndLayers:

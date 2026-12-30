@@ -14,7 +14,7 @@ BIL-E2, BIL-TESTMARK; рішення оператора — у docstring кож�
 | `charging.py` | Ціна P, поріг, резерв, факт — усе в юнітах; перемикачі `BILLING_CHARGING_ENABLED` і `BILLING_CHARGING_MARKED` |
 | `funds.py` | Порт коштів журналу (`LedgerFundsPort`) і ворота обробки та підготовки |
 | `estimates.py` | E (очікувана вартість) у пам'яті; збій оцінки перевірки — `None`: діє стеля |
-| `quotes.py` | Ціна перед дією для екранів і воріт подачі (`review_quote`, `review_price`, `author_quote`) |
+| `quotes.py` | Ціна перед дією для екранів і воріт подачі (`review_quote`, `review_price`, `author_quote`; `author_price_quote` — та сама відповідь для вже відомої ціни) |
 | `held.py` | Утримані перевірки: хто платить, скільки бракує, які чекають автора |
 | `resume_funded.py` | Продовжує утримані перевірки, щойно платник може заплатити |
 | `outlook.py` | Нагадування: на скільки перевірок / днів вистачить юнітів |

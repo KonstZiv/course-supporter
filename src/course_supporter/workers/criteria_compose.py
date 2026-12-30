@@ -11,7 +11,10 @@ there. What this body adds is only the road around it:
 
 1. **Compose** — ``get_or_compose`` with the shadow estimate on, as the review
    path asks for it. A list already in force is returned as it is, without a
-   model call: a student's submission may have got there first.
+   model call: a student's submission may have got there first. When the author
+   asked for a new list in the place of the one in force (``again`` in the
+   job's ``input_params``, M-67) — ``compose_again``: the old list stays in
+   force until the new one is stored, and stays if none is.
 2. **Continue the waiting** — the same rule the author's edit follows
    (:func:`~course_supporter.homework.path_continuation.resume_awaiting_criteria`):
    students' works held for this list are put back in the queue. Usually there
@@ -21,8 +24,10 @@ there. What this body adds is only the road around it:
 A model's refusal — funds or a ceiling — is not an error of this work: the
 service records it on the list row, the author reads it from the same reading
 as for a submission's refusal (``not_composed`` and its ``reason_code``), and
-the job ends ``complete`` with the outcome in its result. A defect raises, and
-the seam fails the job.
+the job ends ``complete`` with the outcome in its result. A list composed again
+has no row to record a refusal on — the live one is the old list's — so there
+the reading goes back to what it was and the log says why. A defect raises,
+and the seam fails the job.
 """
 
 from __future__ import annotations
@@ -31,6 +36,7 @@ import uuid
 from typing import Any
 
 import structlog
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from course_supporter.homework.criteria_list_service import (
     CriteriaInForce,
@@ -64,7 +70,10 @@ async def arq_compose_criteria(
     service = build_criteria_list_service(
         session_factory, ctx["stage_router"], shadow_estimate=True
     )
-    outcome = await service.get_or_compose(document_id)
+    if await _asked_again(session_factory, uuid.UUID(job_id)):
+        outcome = await service.compose_again(document_id, job_id=uuid.UUID(job_id))
+    else:
+        outcome = await service.get_or_compose(document_id)
     if not isinstance(outcome, CriteriaInForce):
         log.info("criteria_composition.unavailable", reason=outcome.reason.value)
         return {"state": "unavailable", "reason": outcome.reason.value}
@@ -76,6 +85,15 @@ async def arq_compose_criteria(
         "layer": outcome.layer.value,
         "criteria": len(outcome.criteria),
     }
+
+
+async def _asked_again(
+    session_factory: async_sessionmaker[AsyncSession], job_id: uuid.UUID
+) -> bool:
+    """Did the author ask for a new list in the place of the one in force?"""
+    async with session_factory() as session:
+        job = await JobRepository(session).get_by_id(job_id)
+    return job is not None and bool((job.input_params or {}).get("again"))
 
 
 async def _continue_the_waiting(

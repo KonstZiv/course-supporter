@@ -29,7 +29,6 @@ from course_supporter.logging_config import configure_logging
 from course_supporter.periodic import registry as periodic
 from course_supporter.workers.base_normalize import base_normalize_task
 from course_supporter.workers.criteria_compose import arq_compose_criteria
-from course_supporter.workers.email_send import arq_send_email
 from course_supporter.workers.key_explain import arq_explain_key
 from course_supporter.workers.s3_cleanup import s3_cleanup_task
 
@@ -266,12 +265,6 @@ class WorkerSettings:
         arq_prepare_document,
         arq_regenerate_node_summary,
         s3_cleanup_task,
-        # Letters go to the ``mail`` queue (``mail_worker``). Still served here
-        # for those an older version put on this queue: the ones waiting when
-        # this version is deployed, and any put there around a rollback. This
-        # worker's own ``max_tries`` limits their attempts. Remove, with the
-        # import, in the next deploy.
-        arq_send_email,
         base_normalize_task,
         arq_explain_key,
         arq_compose_criteria,

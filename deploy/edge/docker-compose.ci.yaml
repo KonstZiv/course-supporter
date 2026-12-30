@@ -1,0 +1,8 @@
+# Only for the check "Edge nginx config" in .github/workflows/ci.yaml, on top of
+# docker-compose.edge.yaml: a runner may already have something on 80 or 443, so
+# nginx gets a free port of the runner, asked for with `docker compose port`.
+# The server never reads this file.
+services:
+  nginx:
+    ports: !override
+      - "127.0.0.1::443"

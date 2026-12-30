@@ -715,6 +715,33 @@ class TestRefusal:
             )
         assert stored is None
 
+    async def test_only_a_test_is_let_in_without_units(
+        self, session_factory: async_sessionmaker[AsyncSession], world: World
+    ) -> None:
+        """A ``short_task`` is paid like any task; a ``test`` is free."""
+
+        async def _kind_of_the_task(task_type: str) -> None:
+            async with session_factory() as session:
+                await session.execute(
+                    update(AuthoredDocument)
+                    .where(AuthoredDocument.id == world.task_id)
+                    .values(task_type=task_type)
+                )
+                await session.commit()
+
+        await _kind_of_the_task("short_task")
+        async with _client() as client:
+            response = await client.post(
+                f"/api/v1/portal/tasks/{world.task_id}/submissions",
+                files={"file": ("work.py", WORK, "text/x-python")},
+            )
+
+        assert response.status_code == 402, response.text
+        assert response.json()["detail"]["code"] == "insufficient_units"
+
+        await _kind_of_the_task("test")
+        await _gate(session_factory, world, with_file=True)  # no refusal
+
     async def test_the_gate_takes_the_same_work_and_refuses_it_with_a_reply_waiting(
         self, session_factory: async_sessionmaker[AsyncSession], world: World
     ) -> None:

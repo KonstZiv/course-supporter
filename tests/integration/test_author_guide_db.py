@@ -23,6 +23,7 @@ from course_supporter.homework.author_guide import (
     AuthorGuide,
     load_author_guide,
 )
+from course_supporter.storage.cascade import CascadeDeleteService, build_cascade_map
 from course_supporter.storage.orm import (
     AuthoredDocument,
     CourseNode,
@@ -30,6 +31,7 @@ from course_supporter.storage.orm import (
     Tenant,
 )
 from tests._helpers.author_guide import GUIDE_MARK, GUIDE_TEXT, add_material
+from tests._helpers.course_node_factory import make_root_course_node
 
 pytestmark = pytest.mark.requires_db
 
@@ -158,6 +160,36 @@ class TestWhatIsTaken:
         below = await _child(db_session, section, "Підрозділ")
         for node in (seed_root_node, neighbour, below):
             await add_material(db_session, node_id=node.id, root_id=seed_root_node.id)
+
+        assert await _guide(db_session, task) == AuthorGuide()
+
+    async def test_no_guide_of_another_course_of_the_tenant(
+        self,
+        db_session: AsyncSession,
+        seed_tenant: Tenant,
+        section: CourseNode,
+        task: AuthoredDocument,
+    ) -> None:
+        other = make_root_course_node(
+            tenant_id=seed_tenant.id, title="Інший курс", order=1
+        )
+        db_session.add(other)
+        await db_session.flush()
+        for node in (other, await _child(db_session, other, section.title)):
+            await add_material(db_session, node_id=node.id, root_id=other.id)
+
+        assert await _guide(db_session, task) == AuthorGuide()
+
+    async def test_no_guide_of_a_deleted_section(
+        self, db_session: AsyncSession, section: CourseNode, task: AuthoredDocument
+    ) -> None:
+        """Deleted as the author's route deletes it: with its materials."""
+        await _add(db_session, section)
+        assert (await _guide(db_session, task)).chars > 0
+
+        await CascadeDeleteService(db_session).soft_delete_with_cascade(
+            section, build_cascade_map(CourseNode)
+        )
 
         assert await _guide(db_session, task) == AuthorGuide()
 

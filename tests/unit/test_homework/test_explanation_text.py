@@ -10,6 +10,7 @@ work or the course shows, and a review written in those letters are not.
 from __future__ import annotations
 
 import json
+import time
 from typing import Any
 
 import pytest
@@ -101,6 +102,60 @@ class TestTheCodeOfTheGuide:
     )
     def test_what_is_not_a_line_of_code_is_none(self, text: str) -> None:
         assert _found(_content(text)) == []
+
+    @pytest.mark.parametrize(
+        ("fragment", "is_code"),
+        [
+            # The acceptance's examples (M-69).
+            ("background-color", False),
+            ("std::unique_ptr", False),
+            ("Option<String>", False),
+            ("Content-Type", False),
+            ("uv run pytest -q", False),
+            ("tests/test_main.py", False),
+            ("@SuppressWarnings", False),
+            ("if __name__ == '__main__':", True),
+            ("SELECT * FROM users", False),
+            ("kebab-case-names", False),
+            ("math.radians(x)", True),
+            # Names, paths, commands.
+            ("std::vector<int>", False),
+            ("docker compose up -d", False),
+            ("solutions/base.py", False),
+            # Empty brackets, at the end or before it: a name still.
+            ("collector.run().stop()", False),
+            # A line without a sign of code: let through knowingly.
+            ("SELECT name FROM users WHERE age > 18", False),
+            # One sign each: a bracket, "=", ";", a quote.
+            (THE_THREE[0], True),
+            (THE_THREE[1], True),
+            (THE_THREE[2], True),
+            ("EARTH_RADIUS_KM = 6371", True),
+            ("for (let i = 0; i < n; i++)", True),
+            ("matrix[row][column]", True),
+            ("break_the_loop;", True),
+            ('return "unknown camera"', True),
+        ],
+    )
+    def test_a_line_of_code_has_a_sign_a_name_has_not(
+        self, fragment: str, is_code: bool
+    ) -> None:
+        for guide in (f"Готове: `{fragment}`", f"```\n{fragment}\n```"):
+            found = _found(_content(f"Пиши `{fragment}`."), _shown(guide=guide))
+            assert found == (_CODE_IN_WHY if is_code else [])
+
+    @pytest.mark.parametrize(
+        "guide",
+        ["~" * 29_999 + "`", "`" * 30_000],
+        ids=["tildes-and-a-backtick", "backticks"],
+    )
+    def test_a_long_line_of_marks_takes_no_time(self, guide: str) -> None:
+        """3.5 seconds of a standing worker before M-69; milliseconds now."""
+        started = time.perf_counter()
+
+        assert _found(_content(), _shown(guide=guide)) == []
+
+        assert time.perf_counter() - started < 0.5
 
     @pytest.mark.parametrize("line", THE_THREE)
     def test_what_the_request_shows_openly_may_be_repeated(self, line: str) -> None:

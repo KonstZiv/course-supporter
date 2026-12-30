@@ -19,11 +19,14 @@ The rules:
 
 * **Code of the guide.** A fragment is what stands in backticks in the guide, or
   a line of a fenced block: at least :data:`MIN_CODE_CHARS` characters without
-  spaces, one of them not a letter, a digit, ``_`` or ``.``; empty brackets at
-  its end do not count (``math.radians()`` is a name). It is a fault in an
-  answer when neither the task, the criteria, the work nor the places of the
-  course hold it. Compared without spaces and backticks, whole: a part of a
-  line, or a line without its closing comment, is not recognised.
+  spaces, with a quote, ``=``, ``;`` or a bracket that holds something among
+  them; empty brackets at its end do not count (``math.radians()`` is a name).
+  Names, paths and commands without those are no code: a paid call for nothing
+  is worse than a name let through, and ``SELECT name FROM users WHERE age > 18``
+  is let through with them, knowingly. It is a fault in an answer when neither
+  the task, the criteria, the work nor the places of the course hold it.
+  Compared without spaces and backticks, whole: a part of a line, or a line
+  without its closing comment, is not recognised.
 * **Foreign letters.** Chinese characters, hiragana, katakana and hangul that
   stand nowhere in the request, unless the review is in a language written with
   them. No other script is looked at.
@@ -54,8 +57,11 @@ MIN_CODE_CHARS: Final = 12
 """A shorter fragment of the guide's code is a name or a word, not a line."""
 
 _IGNORED = re.compile(r"[\s`]+")
-# A fence may open inside a quote or a list item.
-_FENCE = re.compile(r"[-\s>*+\d.)]*(`{3,}|~{3,})([^`]*)")
+# What a line of code has and a name, a path or a command has not.
+_CODE_SIGN = re.compile(r"""["'=;]|[(\[{][^)\]}]""")
+# A fence may open inside a quote or a list item. The run of ``~`` gives nothing
+# back (``+``): a long one with a backtick after it would take quadratic time.
+_FENCE = re.compile(r"[-\s>*+\d.)]*(`{3,}|~{3,}+)([^`]*)")
 # Backticks, what is between them within one paragraph, as many backticks.
 _INLINE = re.compile(r"(?<!`)(`+)(?!`)((?:(?!\n\s*\n).)+?)(?<!`)\1(?!`)", re.DOTALL)
 # Hangul, radicals, kana and the ideographs with their extensions.
@@ -198,6 +204,4 @@ def _code_of(guide: str) -> dict[str, str]:
 
 
 def _is_line(bare: str) -> bool:
-    return len(bare) >= MIN_CODE_CHARS and any(
-        not (char.isalnum() or char in "_.") for char in bare
-    )
+    return len(bare) >= MIN_CODE_CHARS and _CODE_SIGN.search(bare) is not None

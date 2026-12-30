@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import AsyncGenerator
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -143,6 +144,19 @@ async def _add_guide(
     async with session_factory() as session:
         await add_material(
             session, node_id=world["node_id"], root_id=world["node_id"], text=text
+        )
+        await session.commit()
+
+
+async def _drop_guides(session_factory: Sessions, world: dict[str, Any]) -> None:
+    async with session_factory() as session:
+        await session.execute(
+            update(AuthoredDocument)
+            .where(
+                AuthoredDocument.course_node_id == world["node_id"],
+                AuthoredDocument.material_role == "methodological",
+            )
+            .values(deleted_at=datetime.now(UTC))
         )
         await session.commit()
 
@@ -353,14 +367,26 @@ class TestThePriceShownIsThePriceOfTheRun:
         assert start == held < with_guide
         assert await thresholds() == (with_guide, with_guide)
 
+    @pytest.mark.parametrize(
+        ("first", "then"), [(0, 21_600), (21_600, 6_000)], ids=["grown", "shrunk"]
+    )
     async def test_a_held_review_is_priced_as_its_next_run_will_price_it(
-        self, session_factory: Sessions, world: dict[str, Any], tmp_path: Path
+        self,
+        session_factory: Sessions,
+        world: dict[str, Any],
+        tmp_path: Path,
+        first: int,
+        then: int,
     ) -> None:
         """The estimate row is written once; the run counts today's guide.
 
         A guide added while the review waited: started at the row's P, the
         review would be refused at the higher one and held again on every sweep.
+        A guide made shorter: at the row's P it would wait for units it does
+        not need.
         """
+        if first:
+            await _add_guide(session_factory, world, "х" * first)
         submission, _, _ = await _review(session_factory, world, tmp_path)
         row = await _row(session_factory, submission.id)
 
@@ -372,14 +398,16 @@ class TestThePriceShownIsThePriceOfTheRun:
 
         assert await needed() == row.p_units
 
-        await _add_guide(session_factory, world, "х" * 21_600)
+        await _drop_guides(session_factory, world)
+        await _add_guide(session_factory, world, "х" * then)
         other = await _another_student(session_factory, world)
         shown = await _shown(session_factory, world, student_id=other)
         _, _, port = await _review(session_factory, world, tmp_path, student_id=other)
 
         [expected] = port.expected
         assert expected is not None
-        assert await needed() == charging.price_of(expected) == shown > row.p_units
+        assert await needed() == charging.price_of(expected) == shown
+        assert shown > row.p_units if then > first else shown < row.p_units
         async with session_factory() as session:
             cap = await charging.shown_price_units(
                 session, ActionKind.REVIEW, str(submission.id)

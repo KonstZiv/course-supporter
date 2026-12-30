@@ -86,6 +86,7 @@ def _mock_entry(
     entry.filename = filename
     # A column since task 07b, None for a document without a name.
     entry.title = None
+    entry.purpose = None
     entry.language = None
     entry.order = 0
     entry.state = state

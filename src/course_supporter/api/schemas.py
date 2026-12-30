@@ -51,7 +51,12 @@ from course_supporter.language import (
     normalize_and_validate,
 )
 from course_supporter.models.review_structure import ReplyKind, ReviewStructureV1
-from course_supporter.models.source import AssignmentType, MaterialRole, SourceType
+from course_supporter.models.source import (
+    AssignmentType,
+    MaterialPurpose,
+    MaterialRole,
+    SourceType,
+)
 from course_supporter.normalizer import Manifest
 from course_supporter.open_courses.source_tag import (
     SOURCE_TAG_PATTERN,
@@ -477,6 +482,11 @@ class AuthoredDocumentSummaryResponse(BaseModel):
             "``null`` for regular (non-task) materials."
         ),
     )
+    purpose: MaterialPurpose | None = Field(
+        default=None,
+        description="What the material is for in its section, as its author set it; "
+        "``null`` when they did not say.",
+    )
     source_url: str = Field(description="URL or S3 path to the raw material.")
     filename: str | None = Field(description="Original filename, if available.")
     title: str | None = Field(
@@ -622,7 +632,8 @@ class AuthoredDocumentUpdateRequest(BaseModel):
     All fields are optional — only fields present in the request body
     are updated. Field presence is detected via ``model_fields_set``.
     Passing ``task_type: null`` explicitly clears the task flag, passing
-    ``title: null`` drops the author's name.
+    ``title: null`` drops the author's name, passing ``purpose: null`` takes
+    the purpose off.
     """
 
     material_role: MaterialRole | None = Field(
@@ -656,6 +667,14 @@ class AuthoredDocumentUpdateRequest(BaseModel):
             "once the edges are trimmed and the text is in NFC, a visible one "
             "among them. Pass ``null`` to go back to the automatic name "
             "(``summary_title``). Omit the field to keep the current value."
+        ),
+    )
+    purpose: MaterialPurpose | None = Field(
+        default=None,
+        description=(
+            "What the material is for in its section: a code the portal puts "
+            "into words. Any material takes any code. Pass ``null`` to take it "
+            "off. Omit the field to keep the current value."
         ),
     )
 
@@ -717,6 +736,11 @@ class AuthoredDocumentResponse(BaseModel):
         description=(
             "Assignment type if this material is a concrete task, else ``null``."
         ),
+    )
+    purpose: MaterialPurpose | None = Field(
+        default=None,
+        description="What the material is for in its section, as its author set it; "
+        "``null`` when they did not say.",
     )
     source_url: str = Field(description="URL or S3 path to the raw material.")
     filename: str | None = Field(description="Original filename, if available.")
@@ -878,6 +902,11 @@ class AuthoredDocumentCreateResponse(BaseModel):
         description=(
             "Assignment type if this material is a concrete task, else ``null``."
         ),
+    )
+    purpose: MaterialPurpose | None = Field(
+        default=None,
+        description="What the material is for in its section, as its author set it; "
+        "``null`` when they did not say.",
     )
     source_url: str = Field(description="URL or S3 path to the raw material.")
     filename: str | None = Field(description="Original filename, if available.")
@@ -2749,8 +2778,8 @@ class PortalPresentation(BaseModel):
     """What to SAY about an attempt: one of five states, and why (task 03).
 
     The server's single answer, so the tree, the attempts list and the detail
-    view cannot disagree about the same attempt — and so the interface stops
-    keeping a second copy of the rule (``DD-SP-AS`` records the old copies).
+    view cannot disagree about the same attempt — and so the interface keeps no
+    second copy of the rule.
 
     Five states, because that is how many different things a student can be
     told: it was not opened, it did not look like an attempt, it is waiting for
@@ -2795,7 +2824,7 @@ class PortalSubmissionListItem(BaseModel):
     presentation: PortalPresentation = Field(
         description="What to say about this attempt (mentor-rebuild task 03). "
         "Beside ``status``, never instead of it — the milestone stays on the "
-        "wire for whoever already reads it (``DD-SP-AS``)."
+        "wire for whoever already reads it."
     )
     score: int | None = Field(default=None, description="Final 0-100 grade, if any.")
     verdict: PortalVerdict | None = Field(default=None)
@@ -3578,19 +3607,10 @@ class PortalSubmissionOverlay(BaseModel):
     task — one query per course, grouped in Python (no N+1).
     """
 
-    submission_status: Literal["none", "pending", "reviewed", "error"] = Field(
-        description="By the LATEST attempt: ``none`` (no attempts) / ``pending`` "
-        "(in flight: received / safety_ok / sanity_ok / reviewing) / ``reviewed`` "
-        "(a review is written: completed / delivered) / ``error`` (a terminal "
-        "error: rejected / mismatch / failed). The tree carries only this coarse "
-        "``error`` bucket — the precise terminal is the read-path detail's "
-        "concern.",
-    )
     presentation: PortalPresentation | None = Field(
         default=None,
         description="What to say about the LATEST attempt (mentor-rebuild task "
-        "03) — the same answer the attempts list carries for it. Beside "
-        "``submission_status``, never instead of it (``DD-SP-AS``). Null when "
+        "03) — the same answer the attempts list carries for it. Null when "
         "there are no attempts.",
     )
     last: PortalAttemptResult | None = Field(
@@ -3667,6 +3687,11 @@ class PortalMaterialItem(BaseModel):
         description="Assignment type when ``kind=task`` (e.g. ``project``); null "
         "for a material.",
     )
+    purpose: MaterialPurpose | None = Field(
+        default=None,
+        description="What the step is for, in its author's word: a code to put into "
+        "words. Null when the author did not say: name the step by its kind.",
+    )
     base: PortalTaskBase | None = Field(
         default=None,
         description="Active base descriptor (KD18 P5) — present only for a "
@@ -3704,6 +3729,13 @@ class PortalMaterialItem(BaseModel):
     question_count: int | None = Field(
         default=None,
         description="How many questions the latest published version of a test has.",
+    )
+    opened: bool = Field(
+        default=False,
+        description="True once this student has opened the document by GET "
+        "/portal/materials/{id}. Always false for a test written in the system: "
+        "that route does not give it, and ``overlay`` says where the student "
+        "stands with it.",
     )
 
 

@@ -40,6 +40,7 @@ What is erased, what is kept (step 1 of Б-2, ``README.md`` beside this file):
   transaction; unused units are not refunded here (the command's dry run shows
   what a refund through the payment provider would be).
 * **Enrollments** — deleted, as an author's unbind deletes them.
+* **Openings** — which materials the student opened, and when first: deleted.
 
 Held submissions — waiting, with no job in flight — are ended by the run
 itself; work under way, another active reserve or a checkout opened in the last
@@ -105,6 +106,7 @@ from course_supporter.storage.orm import (
     ExternalServiceCall,
     HomeworkSubmission,
     Job,
+    MaterialOpening,
     PortalSignup,
     RemarkComment,
     Student,
@@ -766,6 +768,13 @@ def _places(
             _DELETED,
             StudentEnrollment,
             (StudentEnrollment.student_id == sid,),
+            None,
+        ),
+        _Place(
+            "material_openings",
+            _DELETED,
+            MaterialOpening,
+            (MaterialOpening.student_id == sid,),
             None,
         ),
         _Place(

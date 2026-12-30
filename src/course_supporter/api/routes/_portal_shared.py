@@ -316,7 +316,7 @@ def curated_presentation(
 
     Computed here, once, and carried by all three portal responses, so the tree
     and the lists cannot phrase the same attempt differently — and so the rule
-    stops living in two repositories at once (``DD-SP-AS``).
+    lives in one repository.
 
     The reason code comes from whoever knows it:
 

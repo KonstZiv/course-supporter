@@ -12,7 +12,11 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from course_supporter.models.source import AssignmentType, MaterialRole
+from course_supporter.models.source import (
+    AssignmentType,
+    MaterialPurpose,
+    MaterialRole,
+)
 from course_supporter.security.exceptions import ErrorCategory
 from course_supporter.storage.content_hash import ContentHashService
 from course_supporter.storage.orm import AuthoredDocument, CourseNode
@@ -691,6 +695,19 @@ class AuthoredDocumentRepository:
                 back to the active summary.
         """
         entry.title = title
+        await self._session.flush()
+        return entry
+
+    async def update_purpose(
+        self, entry: AuthoredDocument, *, purpose: MaterialPurpose | None
+    ) -> AuthoredDocument:
+        """Update what the material is for on an already-loaded entry.
+
+        Args:
+            entry: Entry ORM model to update.
+            purpose: The author's code, or None to take it off.
+        """
+        entry.purpose = None if purpose is None else purpose.value
         await self._session.flush()
         return entry
 

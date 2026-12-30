@@ -1568,7 +1568,7 @@ async def update_document(
     tenant: PrepDep,
     session: SessionDep,
 ) -> AuthoredDocumentResponse:
-    """Update document metadata (title, material_role and/or task_type).
+    """Update document metadata (title, purpose, material_role and/or task_type).
 
     Only fields explicitly sent in the request body are updated; a deleted
     material takes none, 404. Pass ``task_type: null`` to clear the task flag;
@@ -1576,7 +1576,9 @@ async def update_document(
     name for the material, which no reprocessing changes; ``title: null`` drops
     it, and the material is called by its active summary again. The name passes
     the strict text screen, 400 ``SECURITY_REJECTED`` if it refuses it, and is
-    stored as the screen returns it.
+    stored as the screen returns it. A ``purpose`` is what the material is for,
+    the author's word again: any material takes any code, a test written in the
+    system too, and ``purpose: null`` takes it off.
 
     A test written in the system keeps its kind, its role and a name, and a
     refused request changes nothing: a ``task_type`` other than ``test`` is 422
@@ -1653,6 +1655,9 @@ async def update_document(
             )
         title = None if body.title is None else _screened_title(body.title)
         document = await document_repo.update_title(document, title=title)
+
+    if "purpose" in fields_set:
+        document = await document_repo.update_purpose(document, purpose=body.purpose)
 
     await session.commit()
 

@@ -150,7 +150,7 @@ class TextProcessor(MaterialProcessor):
         )
 
         if ext == ".docx":
-            chunks = self._process_docx(path)
+            chunks = await asyncio.to_thread(self._process_docx, path)
         else:
             # The same languages as ``ingestion/code.py``: the material's own,
             # inherited from the course root before processing starts.
@@ -162,7 +162,7 @@ class TextProcessor(MaterialProcessor):
             if ext in {".md", ".markdown"}:
                 chunks = self._parse_markdown_text(text)
             elif ext in {".html", ".htm"}:
-                chunks = self._parse_html_text(text)
+                chunks = await asyncio.to_thread(self._parse_html_text, text)
             else:  # .txt
                 chunks = self._parse_plain_text(text)
 

@@ -1,6 +1,7 @@
 """Tests for TextProcessor."""
 
 import hashlib
+import threading
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -12,7 +13,12 @@ from course_supporter.ingestion.base import (
     UnsupportedFormatError,
 )
 from course_supporter.ingestion.text import TextProcessor
-from course_supporter.models.source import ChunkType, SourceDocument, SourceType
+from course_supporter.models.source import (
+    ChunkType,
+    ContentChunk,
+    SourceDocument,
+    SourceType,
+)
 from course_supporter.security.charset_recovery import MIN_RECOVERABLE_BYTES
 from course_supporter.security.exceptions import ErrorCategory
 
@@ -80,6 +86,29 @@ class TestDocxProcessing:
         ]
         assert doc.chunks[0].metadata["level"] == 1
         assert doc.chunks[2].metadata["level"] == 3
+
+
+async def test_word_and_html_are_parsed_beside_the_event_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A big file takes seconds: the worker's other jobs go on meanwhile."""
+    threads: list[int] = []
+
+    def parsing(_: object) -> list[ContentChunk]:
+        threads.append(threading.get_ident())
+        return []
+
+    for name in ("_process_docx", "_parse_html_text"):
+        monkeypatch.setattr(TextProcessor, name, staticmethod(parsing))
+    page = tmp_path / "d.html"
+    page.write_text("<p>a</p>", encoding="utf-8")
+    for path in (tmp_path / "d.docx", page):
+        await TextProcessor().process_raw(
+            _make_source(url=str(path), filename=path.name)
+        )
+
+    assert len(threads) == 2
+    assert threading.get_ident() not in threads
 
 
 class TestHTMLProcessing:

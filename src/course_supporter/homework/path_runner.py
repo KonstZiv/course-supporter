@@ -873,8 +873,8 @@ async def _run_path(
         )
         # ── The first funds question, before anything is paid for ──
         # E itself, computed in memory by the estimate's own function: a lost
-        # estimate row does not change the price or the reserve (BIL-E, S6); it
-        # does lift the cap of the charge at the price shown (charging.finish).
+        # estimate row does not change the price or the reserve (BIL-E, S6); the
+        # charge is then capped without it (billing/charging.py).
         ceiling = path_ceiling_estimate(config, choice.key)
         context = SubmissionContext(
             tenant_id=submission.tenant_id,

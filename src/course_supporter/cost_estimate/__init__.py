@@ -12,8 +12,8 @@ a review is its ``p_units``, the cap of the charge of a payer without credit
 * :mod:`.actions` — the estimate of each kind of action.
 * :mod:`.settings` — ``config/cost_estimate.yaml``.
 * :mod:`.shadow` — the write: a failed estimate never stops the action; a
-  review whose estimate row is missing is charged at most the cap derived from
-  its reserve (``charging.price_from_reserve``).
+  review whose estimate row is missing is charged at most the price the doors
+  took it at, else the cap derived from its reserve (``billing/charging.py``).
 * :mod:`.hooks` — the one-line calls at the hook sites.
 * :mod:`.report` — estimate against fact, for the calibration report.
 """

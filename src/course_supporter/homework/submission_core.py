@@ -489,6 +489,7 @@ async def create_and_dispatch_submission(
     student_note: str | None = None,
     base_id: uuid.UUID | None = None,
     max_upload_bytes: int = MAX_HOMEWORK_SIZE,
+    price_cap_units: int | None = None,
 ) -> SubmissionDispatch:
     """Upload to S3, create the submission + Job, then dispatch to ARQ.
 
@@ -512,6 +513,10 @@ async def create_and_dispatch_submission(
     :func:`project_preflight` for a project submission (``None`` otherwise); it
     is persisted at create-time. ``max_upload_bytes`` is the post-upload size
     cap (default 10 MB; 100 MB for a project), matched to the pre-upload gate.
+
+    ``price_cap_units`` is the price the portal's doors took the work at, kept
+    with the submission (``billing/charging.py``); ``None`` where no price was
+    the student's.
     """
     note = check_student_note(student_note)
     submission_id = uuid.uuid4()
@@ -565,6 +570,7 @@ async def create_and_dispatch_submission(
         response_language=response_language,
         student_note=note,
         base_id=base_id,
+        price_cap_units=price_cap_units,
     )
 
 
@@ -667,6 +673,7 @@ async def _record_and_dispatch(
     response_language: str | None,
     student_note: str | None,
     base_id: uuid.UUID | None,
+    price_cap_units: int | None = None,
 ) -> SubmissionDispatch:
     """The tail both submissions share, from the stored object to the dispatch.
 
@@ -727,6 +734,7 @@ async def _record_and_dispatch(
             student_note=student_note,
             delivery_mode=delivery_mode,
             base_id=base_id,
+            price_cap_units=price_cap_units,
         )
 
         # Remember the language, but only when the student actually asked for

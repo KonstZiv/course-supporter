@@ -1932,6 +1932,16 @@ class HomeworkSubmission(SoftDeleteMixin, Base):
         "submission (free text).",
     )
 
+    # Billing: the bound of the charge (billing/charging.py states the rule)
+    price_cap_units: Mapped[int | None] = mapped_column(
+        Integer,
+        comment="The price of the review, in units, at which the portal took "
+        "this work: the most the student is charged for it. 0 for the same "
+        "work sent again. NULL: no such bound — the author pays, a test, "
+        "charging off, a submission of the partner's API, a row from before "
+        "the column.",
+    )
+
     # Error & tracking
     error_message: Mapped[str | None] = mapped_column(Text)
     job_id: Mapped[uuid.UUID | None] = mapped_column(

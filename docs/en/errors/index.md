@@ -11,6 +11,8 @@ error_codes:
   - ANSWERS_DO_NOT_MATCH_TEST
   - STUDENT_NOTE_TOO_LONG
   - STUDENT_NOTE_REJECTED
+  - insufficient_units
+  - price_changed
   - not_latest_review
   - unknown_item
   - parent_not_in_thread
@@ -60,7 +62,7 @@ keywords:
   - comment
   - criteria
   - replies
-last_updated: 2026-12-03
+last_updated: 2026-12-30
 ---
 
 # Error codes
@@ -98,6 +100,17 @@ Nothing from a refused submission is saved.
 |---|---|---|---|
 | [`STUDENT_NOTE_TOO_LONG`](../api/index.md#STUDENT_NOTE_TOO_LONG) | 422 | the comment is longer than 2,000 characters | ask the student to shorten the comment and send the submission again |
 | [`STUDENT_NOTE_REJECTED`](../api/index.md#STUDENT_NOTE_REJECTED) | 422 | the comment has text direction characters, tag or control characters, or a string that is not valid Unicode; `details` starts with the category | ask the student to rewrite the comment without them and send the submission again |
+
+## The price of a review in the portal
+
+Codes the portal gets when submitting the work of a student who pays for their own review (see
+[The price of a review in the portal](../api/index.md#review-price)). Nothing from a refused
+submission is saved; `details` here is an object with numbers.
+
+| code | status | reason | what to do |
+|---|---|---|---|
+| [`insufficient_units`](../api/index.md#insufficient_units) | 402 | the available units do not cover the review; `details.missing_units` is how many are missing | offer the student to buy a package |
+| [`price_changed`](../api/index.md#price_changed) | 409 | the price has grown since it was shown to the student; `details.price_units` is the price now | show the new price and, if the student agrees, send the work again with it in `shown_price_units` |
 
 ## Replies to a review
 

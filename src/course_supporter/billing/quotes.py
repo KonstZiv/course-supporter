@@ -33,6 +33,12 @@ Purpose:
       is ``min(N, available)`` (operator 2026-11-15).
     * :func:`author_quote` — an author's processing or task preparation from
       its expected cost.
+    * :func:`accepted_price` — the price a submission is taken at, kept with
+      it: from there on the student is charged no more (the rule:
+      :mod:`.charging`, "Taken"). :class:`PriceChangedError` — its refusal, when
+      the price is above the one the form showed: a route answers it with 409
+      ``{"detail": {"code": "price_changed", "details": {"price_units",
+      "shown_price_units", "available_units"}}}``.
     * :class:`UnitsRefusedError` — the refusal of an action for want of
       units; a route answers it with 402 in the project's form of a refusal
       with a code: ``{"detail": {"code": "insufficient_units", "details":
@@ -82,6 +88,9 @@ logger = structlog.get_logger(__name__)
 INSUFFICIENT_UNITS: Final = "insufficient_units"
 """The reason code of a refusal for want of units (a screen picks its words)."""
 
+PRICE_CHANGED: Final = "price_changed"
+"""The reason code of a refusal of a price higher than the one shown."""
+
 TYPICAL_HISTORY: Final = 20
 """How many of a task's latest review estimates make its typical size."""
 
@@ -124,6 +133,45 @@ class UnitsRefusedError(Exception):
                 "missing_units": self.quote.missing_units,
             },
         }
+
+
+class PriceChangedError(Exception):
+    """A route refuses an action whose price is above the one shown (409)."""
+
+    def __init__(self, quote: Quote, shown_price_units: int) -> None:
+        super().__init__(
+            f"the price is {quote.price_units} units, {shown_price_units} were shown"
+        )
+        self.quote = quote
+        self.shown_price_units = shown_price_units
+
+    def detail_body(self) -> dict[str, Any]:
+        """The ``detail`` of the 409: the code and the numbers."""
+        return {
+            "code": PRICE_CHANGED,
+            "details": {
+                "price_units": self.quote.price_units,
+                "shown_price_units": self.shown_price_units,
+                "available_units": self.quote.available_units,
+            },
+        }
+
+
+def accepted_price(quote: Quote, shown_price_units: int | None) -> int | None:
+    """C, the price a work is taken at (:mod:`.charging`): ``quote``'s own.
+
+    ``None`` where the price is not the student's: charging does not apply, or
+    the author pays. Raises :class:`PriceChangedError` when it is above
+    ``shown_price_units`` — the number the form showed, ``None`` if it named
+    none. A shown number above the price is not kept: C is what was counted.
+    """
+    if not quote.charging_enabled or quote.paid_by != "self":
+        return None
+    price = quote.price_units
+    shown = shown_price_units
+    if shown is not None and price is not None and price > shown:
+        raise PriceChangedError(quote, shown)
+    return price
 
 
 def require_enough(quote: Quote, what: str) -> None:
@@ -339,7 +387,8 @@ async def review_price(
     ``tenant_id``), as the body chooses it for the stored one: a repeat with
     the student's replies waiting is priced on ``repeat_with_replies``, the
     path its review takes. Priced on the path without replies, the price
-    shown would be below the review's own P, which caps the charge (№788).
+    shown would be below the review's own P (№788), and the platform would
+    carry the difference.
     The file's price and the typical one go the same path, and both count the
     author's guide of the task's section (M-66) as the run reads and counts it.
     """

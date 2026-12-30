@@ -118,6 +118,7 @@ class HomeworkRepository:
         student_note: str | None = None,
         delivery_mode: str = "webhook",
         base_id: uuid.UUID | None = None,
+        price_cap_units: int | None = None,
     ) -> HomeworkSubmission:
         """Create a new homework submission.
 
@@ -143,6 +144,9 @@ class HomeworkRepository:
                 for single-file / non-project / no-base project submissions. The
                 worker-time snapshot columns are set later via
                 :meth:`store_snapshot`.
+            price_cap_units: The price the doors took the work at, the most
+                its student is charged (``billing/charging.py``); ``None`` —
+                no such bound.
 
         Returns:
             The newly created HomeworkSubmission.
@@ -162,6 +166,7 @@ class HomeworkRepository:
             student_note=student_note,
             delivery_mode=delivery_mode,
             base_id=base_id,
+            price_cap_units=price_cap_units,
         )
         self._session.add(submission)
         await self._session.flush()

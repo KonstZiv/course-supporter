@@ -9,7 +9,8 @@ Purpose:
 
     The review's estimate row also gives the cap of its charge
     (:func:`course_supporter.billing.charging.shown_price_units`). When its
-    row is not written, the charge is capped from the reserve instead
+    row is not written, the charge is capped by the price the doors took the
+    work at, else from the reserve
     (:func:`course_supporter.billing.charging.price_from_reserve`, WARNING
     ``billing_review_cap_from_reserve``).
 
@@ -156,7 +157,7 @@ async def record_estimate(
     The review's estimate row also gives the cap of its charge
     (:func:`course_supporter.billing.charging.shown_price_units`). A row that
     fails to be written does not stop the action, and the charge is then
-    capped from the reserve
+    capped by the price the doors took the work at, else from the reserve
     (:func:`course_supporter.billing.charging.price_from_reserve`, WARNING
     ``billing_review_cap_from_reserve``).
     """

@@ -598,6 +598,30 @@ class TestTheThreshold:
         queue.enqueue_job.assert_not_awaited()
         assert (await _get(client, node_id))["composing"] == 0
 
+    async def test_a_task_without_a_price_does_not_lift_it_from_the_others(
+        self,
+        client: Client,
+        world: World,
+        session_factory: Factory,
+        queue: MagicMock,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        node_id, _ = await _section(session_factory, world, tasks=3)
+        await routes._author_account(session_factory, world)
+        prices = iter([Decimal("0.05"), None, Decimal("0.05")])
+        monkeypatch.setattr(
+            "course_supporter.homework.criteria_edit_service.preparation_e_usd",
+            lambda **_: next(prices),
+        )
+
+        resp = await _post(client, node_id, "missing")
+
+        assert resp.status_code == 402, resp.text
+        assert resp.json()["detail"]["details"]["price_units"] == 2 * charging.price_of(
+            Decimal("0.05")
+        )
+        queue.enqueue_job.assert_not_awaited()
+
     async def test_an_author_with_credit_is_not_stopped(
         self, client: Client, world: World, session_factory: Factory
     ) -> None:

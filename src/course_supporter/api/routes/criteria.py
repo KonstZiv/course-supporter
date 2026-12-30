@@ -449,8 +449,8 @@ async def compose_section_criteria(
       queued. Pressed again, it queues nothing twice; with nothing to compose,
       ``queued`` is empty.
     * **402** ``insufficient_units`` when the author cannot cover the whole
-      sum: nothing is queued. An author with credit, or charging off, is not
-      checked.
+      sum: nothing is queued. Where a price is unknown, the sum of the others
+      is checked. An author with credit, or charging off, is not checked.
     * **404** ``Node not found``, as for the reading.
     """
     node = await _require_tenant_node(session, node_id, tenant.tenant_id)
@@ -460,7 +460,7 @@ async def compose_section_criteria(
     skipped = section.passed_over(scope)
     if chosen:
         try:
-            await service.require_units_for_section(node, price_of_all(chosen))
+            await service.require_units_for_section(node, chosen)
         except UnitsRefusedError as exc:
             raise HTTPException(status_code=402, detail=exc.detail_body()) from exc
     # The ids before the first write: a refused insert rolls the session back,

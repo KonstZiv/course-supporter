@@ -290,10 +290,14 @@ class TestReviewEstimate:
         assert chars == get_estimate_settings().typical_submission.chars == 7_912
         assert configured > empty, "a typical work is priced, not an empty one"
 
-    async def test_the_file_is_read_beside_the_event_loop(
+    async def test_the_file_is_read_on_the_event_loop(
         self, world: World, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A big Word file takes seconds: the API answers the others meanwhile."""
+        """A PDF is read by PyMuPDF, which must not run in two threads at once.
+
+        The API's other PyMuPDF read, the slide cap of a presentation
+        (``documents.py``), runs on the loop's thread: this one stays there too.
+        """
         threads: list[int] = []
         read = path_runner.read_text_work
 
@@ -309,7 +313,7 @@ class TestReviewEstimate:
             )
 
         assert response.json()["basis"] == "file"
-        assert threads and threading.get_ident() not in threads
+        assert threads == [threading.get_ident()]
 
     async def test_short_says_what_is_missing(self, world: World) -> None:
         async with _client() as client:

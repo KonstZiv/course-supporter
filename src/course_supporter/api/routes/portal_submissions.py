@@ -76,10 +76,9 @@ from course_supporter.homework.feedback_core import touch_review
 from course_supporter.homework.remark_comments import RemarkCommentRepository
 from course_supporter.homework.reply_core import post_reply, read_threads
 from course_supporter.homework.submission_core import (
-    MAX_HOMEWORK_SIZE,
-    PROJECT_SUBMISSION_MAX_UPLOAD_BYTES,
     create_and_dispatch_submission,
     create_and_dispatch_test_submission,
+    max_upload_bytes_for,
     project_preflight,
     validate_homework_file,
 )
@@ -228,9 +227,7 @@ async def submit_portal_homework(
     is_project = (
         task_doc is not None and task_doc.task_type == AssignmentType.PROJECT.value
     )
-    max_upload = (
-        PROJECT_SUBMISSION_MAX_UPLOAD_BYTES if is_project else MAX_HOMEWORK_SIZE
-    )
+    max_upload = max_upload_bytes_for(task_doc.task_type if task_doc else None)
 
     # --- Validate file (shared pre-upload gate, run first) ---
     validate_homework_file(file, max_upload_bytes=max_upload)

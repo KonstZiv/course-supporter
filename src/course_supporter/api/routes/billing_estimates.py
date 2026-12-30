@@ -83,6 +83,10 @@ from course_supporter.cost_estimate.actions import REQUIRED_FACTORS, MaterialFac
 from course_supporter.cost_estimate.node_summary import read_node_summary_factors
 from course_supporter.homework.reference_key import AnswerKey
 from course_supporter.homework.reference_service import ReadOnlyQueue
+from course_supporter.homework.submission_core import (
+    max_upload_bytes_for,
+    validate_homework_file,
+)
 from course_supporter.homework.task_context import load_task_source_text
 from course_supporter.homework.test_object import (
     DraftBody,
@@ -359,7 +363,9 @@ async def estimate_portal_review(
     """The price of a review of this task before it is sent; nothing is stored.
 
     The access gates of a submission (one 404), then readiness: a task being
-    processed or failed is 409, as a submission to it is. A file the doors
+    processed or failed is 409, as a submission to it is. A file of a forbidden
+    extension or above the size cap of the task's type is the submission's own
+    422 (``validate_homework_file``), its content never read. A file the doors
     refuse is 422 with the doors' reason, as the submission would be, and with
     the files the refusal is about (``not_opened``), as the stored attempt
     names them. The price is the one the submission's gate asks for, with the
@@ -371,6 +377,11 @@ async def estimate_portal_review(
     task = await _answerable_task(session, student, authored_document_id)
     sent = FileForQuote(None)
     if file is not None:
+        # The gate of the submission, before the file is in memory: nginx lets
+        # through far more than either cap.
+        validate_homework_file(
+            file, max_upload_bytes=max_upload_bytes_for(task.task_type)
+        )
         data = await file.read()
         base = (
             await ProjectBaseRepository(session).get_latest_ready(task.id)

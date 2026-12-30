@@ -746,7 +746,8 @@ class TestTheRefusalAtThePrice:
         self, world: World
     ) -> None:
         task = await world.add(task_type="task", segments=["Умова."])
-        detail = await self._refused(task, "work.exe", b"MZ\x90\x00" * 64)
+        detail = await self._refused(task, "work.txt", "Розв'язок".encode("cp1251"))
+        assert detail["code"] == "charset_violation"
         assert detail["not_opened"] == []
         assert set(detail) == {"code", "details", "not_opened"}
 

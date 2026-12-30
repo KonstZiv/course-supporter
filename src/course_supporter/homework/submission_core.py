@@ -59,6 +59,7 @@ from course_supporter.homework.student_text import (
     screened_student_text,
 )
 from course_supporter.homework.test_doors import check_test_answers, stored_answers
+from course_supporter.models.source import AssignmentType
 from course_supporter.security.exceptions import ErrorCategory, SecurityRejectedError
 from course_supporter.security.policies import HOMEWORK_POLICY
 from course_supporter.security.stage1 import archive_kind_for_filename
@@ -186,6 +187,14 @@ def _door_refusal(code: ErrorCategory, details: str) -> dict[str, str]:
     the code yet; it never carries a library message.
     """
     return {"code": code.value, "details": details}
+
+
+def max_upload_bytes_for(task_type: str | None) -> int:
+    """The size cap of a file sent to a task of this type: a project's own, or
+    the one of every other type (``None`` too: no such task)."""
+    if task_type == AssignmentType.PROJECT.value:
+        return PROJECT_SUBMISSION_MAX_UPLOAD_BYTES
+    return MAX_HOMEWORK_SIZE
 
 
 def _too_large_details(max_upload_bytes: int) -> str:

@@ -246,8 +246,13 @@ async def read_for_quote(
     *,
     filename: str,
     data: bytes,
+    response_language: str | None = None,
 ) -> Any:
     """The doors' reading of a file about to be sent, as the path will read it.
+
+    In the languages the path will read it in, the one the form names among
+    them (``response_language``): a text in an old encoding is read only in its
+    own language, and a price read without it refused a work the path takes.
 
     Only a file-answered type that is not a project is read (a test is answered
     with its answers; a project has its typical price, its archive never opened
@@ -260,7 +265,9 @@ async def read_for_quote(
     if task.task_type in (AssignmentType.TEST.value, AssignmentType.PROJECT.value):
         return None
     probe = HomeworkSubmission(
-        student_id=student_id, authored_document_id=task.id, response_language=None
+        student_id=student_id,
+        authored_document_id=task.id,
+        response_language=response_language,
     )
     languages = await door_languages(session, probe)
     # On the loop, not in a thread: a PDF is read by PyMuPDF, which must not run
@@ -291,6 +298,7 @@ async def file_for_quote(
     filename: str,
     data: bytes,
     base_id: uuid.UUID | None = None,
+    response_language: str | None = None,
 ) -> FileForQuote:
     """:func:`read_for_quote`, any failure but the doors' own kept as an error.
 
@@ -309,7 +317,12 @@ async def file_for_quote(
     try:
         async with session.begin_nested():
             reading = await read_for_quote(
-                session, task, student_id, filename=filename, data=data
+                session,
+                task,
+                student_id,
+                filename=filename,
+                data=data,
+                response_language=response_language,
             )
     except SecurityRejectedError:
         raise
@@ -372,6 +385,7 @@ async def estimate_portal_review(
                 filename=file.filename or "work",
                 data=data,
                 base_id=base.id if base is not None else None,
+                response_language=response_language,
             )
         except SecurityRejectedError as exc:
             raise HTTPException(

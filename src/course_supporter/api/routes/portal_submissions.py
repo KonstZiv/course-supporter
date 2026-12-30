@@ -479,6 +479,7 @@ async def _require_units(
                 filename=file.filename or "work",
                 data=data,
                 base_id=base_id,
+                response_language=response_language,
             )
         except SecurityRejectedError:
             return None

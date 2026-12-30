@@ -407,6 +407,36 @@ class TestTheDoors:
 
         assert sent.status_code == 202, sent.text
 
+    async def test_the_file_is_read_in_the_language_the_form_names(
+        self,
+        session_factory: Sessions,
+        world: World,  # noqa: F811
+    ) -> None:
+        """A text in an old encoding is read only in its own language. The run
+        reads it in the one the form names, and so must the price: read without
+        it, the work was refused by the price, taken by the doors, and reviewed
+        with no C and no 402."""
+        work = (
+            "Die Lösung prüft, ob die Größe der Liste größer als null ist, und "
+            "gibt dann die Summe für alle Schüler zurück. Für die Übung habe ich "
+            "außerdem die Fälle geprüft, in denen die Liste leer ist.\n" * 4
+        ).encode("cp1252")
+        form = {"response_language": "deu"}
+        file = {"file": ("work.txt", work, "text/plain")}
+        task = f"/api/v1/portal/tasks/{world.task_id}"
+
+        async with _client() as client:
+            shown = await client.post(f"{task}/estimate", files=file, data=form)
+            assert shown.status_code == 200, shown.text
+            short = await client.post(f"{task}/submissions", files=file, data=form)
+            assert short.status_code == 402, short.text
+            await buy(session_factory, world.student, 500)
+            taken = await client.post(f"{task}/submissions", files=file, data=form)
+
+        assert taken.status_code == 202, taken.text
+        kept = await _stored(session_factory, uuid.UUID(taken.json()["submission_id"]))
+        assert kept.price_cap_units == shown.json()["price_units"] > 0
+
     async def test_a_number_above_the_price_is_not_the_one_kept(
         self,
         session_factory: Sessions,

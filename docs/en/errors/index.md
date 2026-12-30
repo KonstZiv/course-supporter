@@ -52,6 +52,7 @@ error_codes:
   - CHECK_METHOD_NOT_ADMITTED
   - UNKNOWN_CONCEPT
   - MUST_BY_AUTHOR_WITHOUT_MUST
+  - NOTHING_TO_KEEP
 keywords:
   - errors
   - error codes
@@ -196,3 +197,4 @@ refused request is saved.
 | [`CHECK_METHOD_NOT_ADMITTED`](../authors/api.md#CHECK_METHOD_NOT_ADMITTED) | 422 | `code_test` not in a project | choose `model_verdict` or `mandatory_points` |
 | [`UNKNOWN_CONCEPT`](../authors/api.md#UNKNOWN_CONCEPT) | 422 | a concept not from the `concepts` of reading | choose a concept from `concepts` or remove it |
 | [`MUST_BY_AUTHOR_WITHOUT_MUST`](../authors/api.md#MUST_BY_AUTHOR_WITHOUT_MUST) | 422 | `must_by_author: true` in a criterion whose weight is not `must` | set the weight to `must` or remove `must_by_author` |
+| [`NOTHING_TO_KEEP`](../authors/api.md#NOTHING_TO_KEEP) | 422 | nothing to keep: there are no earlier criteria, the present text already has its own, or the assignment type has changed | read the list; if there are no criteria, put them together |

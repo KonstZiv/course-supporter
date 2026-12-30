@@ -191,3 +191,79 @@ def test_the_key_goes_only_over_https_or_to_this_machine(
     else:
         with pytest.raises(course_upload.ListError):
             course_upload.api_base(url)
+
+
+def nested(**section: Any) -> dict[str, Any]:
+    """A list of one section, ``s``, described by the given fields."""
+    return {
+        "title": "Python Starter",
+        "language": "uk",
+        "sections": [{"key": "s", "title": "Тема", **section}],
+    }
+
+
+def inside(key: str, **fields: Any) -> dict[str, Any]:
+    note = {"key": f"{key}.n", "purpose": "notes", "file": "a.md", "title": "x"}
+    return {"key": key, "title": "Проєкт", "materials": [note], **fields}
+
+
+@pytest.mark.parametrize("description", ["", "  \n ", None, "я" * 5001])
+@pytest.mark.parametrize("key", ["перелік", "s", "s.1"])
+async def test_an_empty_or_endless_description_is_a_fault_with_its_key(
+    tmp_path: Path, key: str, description: str | None
+) -> None:
+    (tmp_path / "a.md").write_text("# a\n", encoding="utf-8")
+    data = nested(sections=[inside("s.1")])
+    holder = {"перелік": data, "s": data["sections"][0]}
+    holder.get(key, data["sections"][0]["sections"][0])["description"] = description
+
+    code, out = await check(tmp_path, data)
+
+    assert code == 2, out
+    assert f"«{key}»: description: опис має бути 1–5000 знаків" in out, out
+
+
+async def test_a_description_of_the_full_length_passes(tmp_path: Path) -> None:
+    (tmp_path / "a.md").write_text("# a\n", encoding="utf-8")
+    text = f"  {'я' * 4998}\nя  "
+    data = nested(sections=[inside("s.1", description=text)], description=text)
+
+    code, out = await check(tmp_path, data | {"description": text})
+
+    assert code == 0, out
+
+
+@pytest.mark.parametrize(
+    ("section", "fault"),
+    [
+        ({}, "потрібні materials чи sections"),
+        ({"materials": []}, "потрібні materials чи sections"),
+        ({"sections": []}, "потрібні materials чи sections"),
+        (
+            {"sections": [inside("s.1", sections=[inside("s.1.1")])]},
+            "«s.1»: глибше одного вкладеного рівня не можна",
+        ),
+        ({"sections": [{"key": "s.1", "title": "x"}]}, "потрібні materials чи"),
+        ({"sections": [inside("s")]}, "ключ повторюється"),
+    ],
+)
+async def test_the_shape_of_the_sections_is_checked(
+    tmp_path: Path, section: dict[str, Any], fault: str
+) -> None:
+    (tmp_path / "a.md").write_text("# a\n", encoding="utf-8")
+
+    code, out = await check(tmp_path, nested(**section))
+
+    assert code == 2, out
+    assert fault in out, out
+
+
+async def test_check_reads_the_files_of_every_level(tmp_path: Path) -> None:
+    (tmp_path / "a.md").write_text("# a\n", encoding="utf-8")
+    gone = {"key": "gone", "purpose": "notes", "file": "no.md", "title": "x"}
+    data = nested(sections=[inside("s.1", materials=[gone]), inside("s.2")])
+
+    code, out = await check(tmp_path, data)
+
+    assert code == 2, out
+    assert "«gone»" in out, out

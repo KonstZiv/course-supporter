@@ -409,6 +409,43 @@ class HomeworkRepository:
         result = await self._session.execute(stmt)
         return result.scalar_one_or_none()
 
+    async def fingerprint_of_file(
+        self,
+        *,
+        tenant_id: uuid.UUID,
+        student_id: uuid.UUID,
+        authored_document_id: uuid.UUID,
+        file_hash: str,
+        base_id: uuid.UUID | None,
+    ) -> str | None:
+        """The fingerprint of the student's latest reviewed attempt with this file.
+
+        For the price of a project before it is sent (``billing/quotes.py``):
+        the same bytes (``file_hash``) on the same version of the base
+        (``base_id``, ``None`` — no base) are the same work, so its fingerprint
+        is known without opening the archive. Attempts as in
+        :meth:`latest_unchanged_attempt`: the student's own, live, reviewed.
+        ``None`` — no such attempt.
+        """
+        stmt = (
+            select(HomeworkSubmission.fingerprint)
+            .where(
+                HomeworkSubmission.tenant_id == tenant_id,
+                HomeworkSubmission.student_id == student_id,
+                HomeworkSubmission.authored_document_id == authored_document_id,
+                HomeworkSubmission.file_hash == file_hash,
+                HomeworkSubmission.base_id == base_id,
+                HomeworkSubmission.status.in_(ATTEMPT_STATUSES),
+                HomeworkSubmission.deleted_at.is_(None),
+                HomeworkSubmission.review_result.is_not(None),
+            )
+            .order_by(
+                HomeworkSubmission.created_at.desc(), HomeworkSubmission.id.desc()
+            )
+            .limit(1)
+        )
+        return (await self._session.execute(stmt)).scalar_one_or_none()
+
     async def store_dedup_of(
         self,
         submission_id: uuid.UUID,

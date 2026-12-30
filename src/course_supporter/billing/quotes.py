@@ -16,7 +16,8 @@ Purpose:
       typical size, ``typical_submission.chars`` of
       ``config/cost_estimate.yaml``). 0 for a test, always enough, and 0 for
       the same work again (the fingerprint of the file matches an
-      earlier attempt that was reviewed). An author paying under a rule: no
+      earlier attempt that was reviewed; a project's archive is not opened and
+      is known by its bytes, :class:`SentArchive`). An author paying under a rule: no
       numbers at all, ``enough`` always — the submission is taken; whether
       its review starts is decided by its run (operator 2026-11-15, 5a, item 1).
     * :func:`review_price` — P of a review whoever pays it, the number behind
@@ -216,13 +217,31 @@ async def _typical_chars(session: AsyncSession, task_id: uuid.UUID) -> int:
     return int(statistics.median(known)) if known else typical_submission_chars()
 
 
+@dataclass(frozen=True, slots=True)
+class SentArchive:
+    """A project about to be sent, as the price knows it: never opened.
+
+    The bytes and the base are enough to know the same work: the same archive
+    on the same version of the base gives the same fingerprint. The stated
+    limit: the same files packed another way are other bytes, so the price is
+    the usual one, while the run — it compares the files — still makes the copy
+    and charges nothing. The error is never towards "free".
+    """
+
+    file_hash: str
+    """SHA-256 of the bytes, as ``homework_submissions.file_hash``."""
+    base_id: uuid.UUID | None
+    """The version of the task's base the project is sent on; ``None`` — no base."""
+
+
 async def _same_work(
     session: AsyncSession,
     *,
     task: AuthoredDocument,
     student_id: uuid.UUID,
     tenant_id: uuid.UUID,
-    reading: Any,
+    reading: Any | None,
+    archive: SentArchive | None,
     config: PathConfig,
     response_language: str | None,
 ) -> bool:
@@ -236,7 +255,12 @@ async def _same_work(
     (:func:`~course_supporter.homework.review_language.review_language_of`)
     over a probe made of the student, the task and ``response_language``, the
     language the form names (``None``: none named). No language at all is no
-    copy.
+    copy, and neither is an earlier review the dedup could not read.
+
+    The fingerprint is that of ``reading``; of a project — the one its earlier
+    attempt with the same ``archive`` left. Rules of the normalizer that changed
+    since that attempt give the run another fingerprint: the price stays 0 and
+    the review is the platform's (``billing_review_free_by_cap``).
 
     The replies are the dedup's own read
     (:func:`~course_supporter.homework.remark_comments.pending_replies`), for
@@ -252,7 +276,10 @@ async def _same_work(
     Any error reads as "no": the price is then the usual one. Its reads run in
     a savepoint, so a failed one leaves the session usable.
     """
-    from course_supporter.homework.attempt_dedup import _JUDGED_AGAINST_A_LIST
+    from course_supporter.homework.attempt_dedup import (
+        _JUDGED_AGAINST_A_LIST,
+        _version_1_review,
+    )
     from course_supporter.homework.attempt_ledger import task_version_of
     from course_supporter.homework.attempts import (
         AttemptWork,
@@ -270,13 +297,28 @@ async def _same_work(
         snapshotter = attempt_snapshotter_for(task_type)
         if not snapshotter.dedup_enabled:
             return False
-        work = AttemptWork(reading=reading, snapshot_hash=None, manifest=None)
-        fingerprint = snapshotter.snapshot(work).fingerprint
-        version = task_version_of(task_type, task.content_hash, reading)
+        # Without a reading — a project, whose version task_version_of answers
+        # with content_hash too.
+        version = task.content_hash
+        if reading is not None:
+            version = task_version_of(task_type, task.content_hash, reading)
         evaluator = evaluator_version(AssignmentType(task_type), config)
-        if fingerprint is None or version is None or evaluator is None:
-            return False
         async with session.begin_nested():
+            attempts = HomeworkRepository(session)
+            fingerprint: str | None = None
+            if archive is not None:
+                fingerprint = await attempts.fingerprint_of_file(
+                    tenant_id=tenant_id,
+                    student_id=student_id,
+                    authored_document_id=task.id,
+                    file_hash=archive.file_hash,
+                    base_id=archive.base_id,
+                )
+            elif reading is not None:
+                work = AttemptWork(reading=reading, snapshot_hash=None, manifest=None)
+                fingerprint = snapshotter.snapshot(work).fingerprint
+            if fingerprint is None or version is None or evaluator is None:
+                return False
             criteria_list: tuple[str, uuid.UUID] | None = None
             if task_type in _JUDGED_AGAINST_A_LIST:
                 in_force = await load_in_force(session, task.id)
@@ -292,7 +334,7 @@ async def _same_work(
             review_language = await review_language_of(session, probe)
             if review_language is None:
                 return False
-            source = await HomeworkRepository(session).latest_unchanged_attempt(
+            source = await attempts.latest_unchanged_attempt(
                 tenant_id=tenant_id,
                 student_id=student_id,
                 authored_document_id=task.id,
@@ -304,6 +346,8 @@ async def _same_work(
                 review_language=review_language,
             )
             if source is None or source.attempt_no is None:
+                return False
+            if _version_1_review(source.review_result, submission_id=source.id) is None:
                 return False
             replies = await pending_replies(
                 session,
@@ -368,6 +412,7 @@ async def review_price(
     student_id: uuid.UUID,
     tenant_id: uuid.UUID,
     reading: Any | None = None,
+    archive: SentArchive | None = None,
     read_error: str | None = None,
     config: PathConfig | None = None,
     response_language: str | None = None,
@@ -375,7 +420,9 @@ async def review_price(
     """P of a review of ``task`` (not a test), whoever pays it (module docstring).
 
     ``reading`` — the doors' reading of the file about to be sent, ``None``
-    for the typical size; ``read_error`` — the class of the error that broke
+    for the typical size; ``archive`` — a project about to be sent, known by
+    its bytes (:class:`SentArchive`): 0 if it is the same work, the typical
+    size otherwise; ``read_error`` — the class of the error that broke
     the reading of the file sent: the price is the ceiling. 0 for a type
     today's Mentor serves (S2) and for the same work again — in the language
     its review will be written in; asked in another, the work is a new review
@@ -424,17 +471,18 @@ async def review_price(
     if charging.units_per_usd() is None:
         return _at_ceiling(ceiling, task=task, reason="rate_not_set", error=None)
     basis: Basis
+    if (reading is not None or archive is not None) and await _same_work(
+        session,
+        task=task,
+        student_id=student_id,
+        tenant_id=tenant_id,
+        reading=reading,
+        archive=archive,
+        config=config,
+        response_language=response_language,
+    ):
+        return ReviewPrice(0, "file")
     if reading is not None:
-        if await _same_work(
-            session,
-            task=task,
-            student_id=student_id,
-            tenant_id=tenant_id,
-            reading=reading,
-            config=config,
-            response_language=response_language,
-        ):
-            return ReviewPrice(0, "file")
         chars, basis = len(reading.text), "file"
     else:
         try:
@@ -510,6 +558,7 @@ async def review_quote(
     tenant_id: uuid.UUID,
     student_id: uuid.UUID,
     reading: Any | None = None,
+    archive: SentArchive | None = None,
     read_error: str | None = None,
     config: PathConfig | None = None,
     response_language: str | None = None,
@@ -522,7 +571,8 @@ async def review_quote(
 
     ``reading`` — the doors' reading of the file about to be sent
     (:class:`~course_supporter.homework.doors.DoorReading`), or ``None`` for
-    the typical price (:func:`_typical_chars`); ``read_error`` — reading the
+    the typical price (:func:`_typical_chars`); ``archive`` — a project about
+    to be sent (:class:`SentArchive`); ``read_error`` — reading the
     file sent failed (:func:`review_price`). The threshold is the run's own
     (:func:`.charging.threshold_applies`): ``available >= P``; at the ceiling
     the price shown is N and the threshold is :func:`ceiling_threshold`.
@@ -553,6 +603,7 @@ async def review_quote(
             student_id=student_id,
             tenant_id=tenant_id,
             reading=reading,
+            archive=archive,
             read_error=read_error,
             config=config,
             response_language=response_language,

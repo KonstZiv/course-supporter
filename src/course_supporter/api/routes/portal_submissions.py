@@ -313,6 +313,7 @@ async def submit_portal_homework(
         file=file,
         response_language=response_language,
         shown_price_units=shown_price_units,
+        base_id=base_id,
     )
 
     result = await create_and_dispatch_submission(
@@ -427,6 +428,7 @@ async def _require_units(
     file: UploadFile | None,
     response_language: str | None,
     shown_price_units: int | None = None,
+    base_id: uuid.UUID | None = None,
 ) -> int | None:
     """The price this work is taken at (``billing.quotes.accepted_price``), or a
     refusal: 402 ``{"detail": {"code": "insufficient_units", "details": {...}}}``
@@ -438,7 +440,8 @@ async def _require_units(
     estimate route (``billing.quotes.review_quote``), with the language the
     form names (``response_language``, ``None``: none): the same work asked for
     in another language than its earlier review's is a new, paid review and is
-    priced as one, so the price here is the one the copy rule will follow; a
+    priced as one, so the price here is the one the copy rule will follow
+    (a project is the same work on the same ``base_id``); a
     file the doors refuse
     is left to them (it is refused for free); a price that could not be
     estimated is the ceiling N (BIL-E2, 4a). The test route does not ask: a
@@ -473,6 +476,7 @@ async def _require_units(
                 student.student_id,
                 filename=file.filename or "work",
                 data=data,
+                base_id=base_id,
             )
         except SecurityRejectedError:
             return None
@@ -482,6 +486,7 @@ async def _require_units(
         tenant_id=student.tenant_id,
         student_id=student.student_id,
         reading=sent.reading,
+        archive=sent.archive,
         read_error=sent.error,
         response_language=response_language,
     )

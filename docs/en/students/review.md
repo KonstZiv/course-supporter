@@ -34,7 +34,7 @@ The review is only the start of a conversation. Ask the Mentor about anything th
 - **You would like advice.** "How can I do this better? Would it be good to move this into a separate function?"
 - **You disagree, or did it on purpose.** "I chose this way because…" The Mentor is a program, and it can be wrong.
 
-Below the review, in "Replies to remarks", press "Reply" next to a remark and write in your own words, just as it is. Questions do not affect the score, so do not hesitate to ask.
+Below the review, in "Replies to remarks", press "Write to the Mentor" under a remark and write in your own words, just as it is. Questions do not affect the score, so do not hesitate to ask.
 
 The answers will come together with the next review. Ask all your questions and send the work again — revised or unchanged. This is a new review: the form will show beforehand roughly how much it costs. The Mentor will explain and point the way, and leave the solution to you.
 

@@ -71,7 +71,7 @@ A package of units pays for the review of homework. You can buy it in the studen
 
 Before you submit work, the portal shows the estimated cost of the review and how many units you have available. No more than the cost shown will be deducted from your package. Tests are free: they do not use up units, and you do not need a package for them. If you submit the same work again and ask for the review in the same language, and neither the assignment nor the Mentor has changed in the meantime, there is no new review: you get a copy of the previous review, and no units are used up. If you ask for the review in another language, or the Mentor has been updated in the meantime, the same work is reviewed again, as a new one, and units are used up. Reviewing a project uses up units too. A project is usually bigger than ordinary work, so its review costs more.
 
-If you do not have enough units, instead of the submit button the portal shows "Not enough units (Не вистачає юнітів)" and the link "Buy units (Купити юніти)". The chosen file stays on the page: after buying, go back to this tab — the portal notices by itself that you have enough units. If the work has already been accepted but its review has not started because of a shortage of units, it is marked "Paused (Призупинено)": after you buy a package the review continues by itself, and you do not have to submit the work again.
+If you do not have enough units, instead of the submit button the portal shows "Not enough units (Не вистачає юнітів)" and the link "Buy units (Купити юніти)". The chosen files stay on the page: after buying, go back to this tab — the portal notices by itself that you have enough units. If the work has already been accepted but its review has not started because of a shortage of units, it is marked "Paused (Призупинено)": after you buy a package the review continues by itself, and you do not have to submit the work again.
 
 If the author of the course pays for the review of your work, the portal says "The course author pays for the review of this work (Перевірку цієї роботи оплачує автор курсу)", and there is no "Units" item in the menu. If the author does not have enough units, the work is still accepted but it waits: "Waiting for review (Чекає перевірки)" — the review starts when the author buys units. You do not have to submit the work again.
 
@@ -87,7 +87,8 @@ every reply in the review of your next submission.
 
 - **The answer comes with your next submission.** Send your work again — corrected or the same: the
   review of it will answer your replies. If the replies concern the work, the same work is reviewed
-  anew; for replies not about the work, the answer is short, without a new review.
+  again, at the usual price of a review; replies that are not about the work get a short answer,
+  without a new review.
 - **You can write only to the latest review.** While a new submission is being reviewed, replies to
   the previous review are not accepted — wait for the new one and write to it. If the author changed
   the assignment after the review, replies to it are not accepted either.

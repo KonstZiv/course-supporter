@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import uuid
 import zipfile
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -44,10 +45,12 @@ from course_supporter.storage.database import get_session
 from course_supporter.storage.orm import (
     AuthoredDocument,
     CourseNode,
+    Job,
     ProjectBase,
 )
 from tests._helpers.open_courses import FakeArq, World, drop_world, make_world
 from tests._helpers.work_cleanup import drop_work_of_tenant
+from tests.integration.test_criteria_routes_db import _processed as summary_of_a_task
 
 pytestmark = pytest.mark.requires_db
 
@@ -1518,3 +1521,58 @@ async def test_a_long_wait_is_cut_to_a_minute_and_said(bench: Bench) -> None:
 
     assert bench.slept == [60.0, 60.0]
     assert done.text.count("чекаю 60 с") == 2
+
+
+# ── criteria ───────────────────────────────────────────────────────
+
+
+async def test_criteria_prints_the_reading_and_composes_on_execute(
+    bench: Bench,
+) -> None:
+    await bench.create()
+    await bench.processed()
+    for key in ("01.5", "01.6"):
+        task_id = uuid.UUID(bench.state["materials"][key]["id"])
+        await summary_of_a_task(bench.sessions, task_id)
+        async with bench.sessions() as session:
+            await session.execute(
+                update(Job).where(Job.subject_id == task_id).values(status="complete")
+            )
+            await session.commit()
+    before = len(bench.wire.writes)
+
+    shown = await bench.run("criteria", "--section", "01")
+
+    assert shown.code == 0, shown.text
+    assert len(bench.wire.writes) == before, "without --execute nothing is asked"
+    # The section's text tasks alone: neither the test nor the materials.
+    assert "завдань 2" in shown.lines[0]
+    assert [line.split(":")[0] for line in shown.lines[1:3]] == [
+        "  «Позивний»",
+        "  «Проєкт»",
+    ]
+    assert "Без критеріїв: 2, " in shown.text
+    assert "Застаріли: 0, 0 юнітів" in shown.text
+    assert "З рахунка не списується" in shown.text
+
+    nothing = await bench.run(
+        "criteria", "--section", "01", "--scope", "changed", "--execute"
+    )
+    assert "+ у черзі: 0, 0 юнітів" in nothing.text
+
+    asked = await bench.run("criteria", "--section", "01", "--execute")
+    assert "+ у черзі: 2, " in asked.text
+
+    again = await bench.run("criteria", "--section", "01", "--execute")
+    assert "Складається зараз: 2" in again.text
+    assert "+ у черзі: 0, 0 юнітів" in again.text
+    assert "! «Позивний» пропущено: уже складається" in again.text
+
+
+async def test_criteria_of_a_section_not_uploaded_yet_stops(bench: Bench) -> None:
+    done = await bench.run(
+        "criteria", "--section", "01", "--course", str(bench.world.course)
+    )
+
+    assert done.code == course_upload.EXIT_STOPPED
+    assert "ще не завантажено" in done.text

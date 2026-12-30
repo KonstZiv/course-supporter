@@ -1076,7 +1076,8 @@ class StageRouter:
         validator propagates so :meth:`_attempt_entry` can route it
         through :meth:`_structural_retry`. The ESC row for this
         attempt records ``success=True`` (transport-level success)
-        with ``error_message`` carrying the validator feedback —
+        with ``error_message`` carrying the validator feedback, or what the
+        error records in its place —
         truthful telemetry for "API call succeeded but content
         failed router policy". An empty body takes the same shape:
         ``success=True`` with ``error_message`` naming the SEMANTIC
@@ -1130,6 +1131,8 @@ class StageRouter:
                 error_message = f"{ErrorCategory.SEMANTIC.value}: empty response"
         except Exception as exc:
             raised = exc
+            if isinstance(exc, StructuralRetryError):
+                exc.answered_by = (entry.provider, entry.model)
             # Guard against exception types whose ``str(exc)`` is empty
             # (no args). Without this, ESC row degrades to "success=False,
             # error_message=NULL" — zero diagnostic surface (TASK-2.4.18).

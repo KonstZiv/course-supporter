@@ -3,12 +3,13 @@
 A fake router hands the agent's own validator a canned answer and records how
 the stage was run — the agent walks its stage through ``execute_stage`` with
 the stop at the output ceiling on (K3). The render context it captures is
-rendered through the real ``prompts/criteria_decomposition/v4.md`` — the
-ladder's prompt since task 13b, step 2 (addendum 3), which a test below locks —
-so the variables the agent passes and the variables the template reads cannot
-drift apart unseen. v3 is v2 with one marked block (the ``scope`` mark) and the
-answer's shape; v4 is v3 with one marked block of examples of ``scope`` — the
-same block as ``prompts/criteria_scope_marking/v2.md``. Tests below lock both.
+rendered through the real ``prompts/criteria_decomposition/v5.md`` — the
+ladder's prompt since M-66, which a test below locks — so the variables the
+agent passes and the variables the template reads cannot drift apart unseen. v5
+is v4 with what the author gives (``test_author_guide_prompts.py``); v3 is v2
+with one marked block (the ``scope`` mark) and the answer's shape; v4 is v3 with
+one marked block of examples of ``scope`` — the same block as
+``prompts/criteria_scope_marking/v2.md``. Tests below lock both.
 """
 
 from __future__ import annotations
@@ -43,6 +44,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 _V2 = "prompts/criteria_decomposition/v2.md"
 _V3 = "prompts/criteria_decomposition/v3.md"
 _V4 = "prompts/criteria_decomposition/v4.md"
+_V5 = "prompts/criteria_decomposition/v5.md"
 _MARKING_V2 = "prompts/criteria_scope_marking/v2.md"
 _EXAMPLES_BEGIN = "{# ── 13b addendum 3: examples of scope — begin ── #}"
 _EXAMPLES_END = "{# ── 13b addendum 3: examples of scope — end ── #}"
@@ -189,10 +191,14 @@ class TestHappyPath:
             "node_description": "Recursion in Python.",
             "node_concepts": ["Recursion", "Base Case"],
             "root_concepts": ["Functions"],
+            "author_guide": "",
+            "learning_objectives": [],
+            "success_criteria": [],
+            "common_mistakes": [],
         }
 
-    async def test_the_render_context_is_what_v4_reads(self) -> None:
-        # StrictUndefined: a variable v4 reads and the agent does not pass
+    async def test_the_render_context_is_what_v5_reads(self) -> None:
+        # StrictUndefined: a variable v5 reads and the agent does not pass
         # fails the render right here instead of on the first paid rung.
         _, router = await _compose(_VALID)
         assert router.last_kwargs is not None
@@ -220,7 +226,7 @@ class TestHappyPath:
         ladder = load_ladder_config(_REPO_ROOT / "config").get_stage(STAGE_NAME)
         own = ladder.model_copy(update={"prompt_ref": _V2})
         # Any prompt the stage names is the one hashed — v2 here, not the
-        # ladder's v4.
+        # ladder's v5.
         router = _FakeStageRouter(canned_response=_VALID)
         agent = CriteriaDecomposerAgent(router, stage=own)  # type: ignore[arg-type]
 
@@ -397,7 +403,7 @@ class TestPromptAgreesWithCode:
         offered = "`code_test`" in system
         assert offered == (CheckMethod.CODE_TEST in check_methods_for(task_type))
 
-    def test_the_stage_answers_v4(self) -> None:
+    def test_the_stage_answers_v5(self) -> None:
         """The ladder's prompt is the one ``compose`` checks answers against.
 
         Task 13b switched it to form 3; a ladder pointing back at v2 would
@@ -405,7 +411,7 @@ class TestPromptAgreesWithCode:
         each one paid, each one refused.
         """
         stage = load_ladder_config(_REPO_ROOT / "config").get_stage(STAGE_NAME)
-        assert stage.prompt_ref == _V4
+        assert stage.prompt_ref == _V5
 
     def test_v3_is_v2_with_one_marked_block_and_the_answers_shape(self) -> None:
         """v3 renders v2's text, the scope block and the new example — no more.

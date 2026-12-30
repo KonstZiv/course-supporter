@@ -45,6 +45,7 @@ from course_supporter.criteria_kinds import (
     VerdictValue,
     WeightCategory,
 )
+from course_supporter.homework.composition_measure import composition_of
 from course_supporter.homework.course_links import (
     CriterionLinks,
     FoundCourseLinks,
@@ -123,11 +124,13 @@ from course_supporter.storage.task_criteria_list_repository import (
 from course_supporter.storage.task_criteria_override_repository import (
     TaskCriteriaOverrideRepository,
 )
+from tests._helpers.author_guide import GUIDE_MARK, GUIDE_TEXT, add_material
 from tests._helpers.course_node_factory import make_root_course_node
 
 pytestmark = pytest.mark.requires_db
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
+_PROMPT_V7 = "prompts/review_explanation/v7.md"
 _WORK = "--- solution.py ---\ndef fibonacci(n):\n    return n\n"
 
 
@@ -430,7 +433,7 @@ class TestTheExplanationIsKept:
             ("dashscope", "qwen3.7-max"),
             ("deepseek", "deepseek-flash"),
         ]
-        assert request["money_ceiling_usd"] == 0.24
+        assert request["money_ceiling_usd"] == 0.26
         assert request["stop_on_output_ceiling"] is True
         render = request["render"]
         # Two criteria: 2 // 2 — one may be covered by an example (task 13).
@@ -598,11 +601,16 @@ def _response(content: str) -> LLMResponse:
     return LLMResponse(content=content, provider="p", model_id="m")
 
 
-def _real_router(qwen: Any, deepseek: Any) -> StageRouter:
+def _real_router(
+    qwen: Any,
+    deepseek: Any,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
+) -> StageRouter:
     return StageRouter(
         LadderConfig(),
         {"dashscope": qwen, "deepseek": deepseek},
         registry=load_registry(_REPO_ROOT / "config" / "external_services.yaml"),
+        session_factory=session_factory,
         prompt_base_path=_REPO_ROOT,
     )
 
@@ -650,6 +658,55 @@ class TestAnExplanationAgainstTheFacts:
             await _explain(db_session, _real_router(qwen, deepseek), submission)
 
         assert await _kept(db_session, submission) is None
+
+
+# ── The texts of the answer: asked for again once, never lost (M-66) ──
+
+
+class TestCodeOfTheGuideInTheAnswer:
+    async def test_the_first_answer_is_kept_when_none_comes_after_it(
+        self,
+        db_session: AsyncSession,
+        session_factory: async_sessionmaker[AsyncSession],
+        register_job: uuid.UUID,
+        submission: HomeworkSubmission,
+        doc: AuthoredDocument,
+        root: CourseNode,
+    ) -> None:
+        """Its model is the row's, and the register names the fault, not the code."""
+        line = 'if ref in ("S", "W")'
+        await add_material(
+            db_session, node_id=root.id, root_id=root.id, text=f"Готове: `{line}`"
+        )
+        source_id = await _authors_list(db_session, doc)
+        await _verdicts(
+            db_session, submission, layer=CriteriaLayer.AUTHOR, source_id=source_id
+        )
+        answer = json.loads(_answer())
+        answer["remarks"][0]["todo"] = f"Напиши `{line}`."
+        qwen = _provider(
+            _response(json.dumps(answer, ensure_ascii=False)),
+            _response(_answer(passed=True)),
+        )
+        deepseek = _provider(*[_response(_answer(passed=True))] * 2)
+        router = _real_router(qwen, deepseek, session_factory)
+
+        with capture_logs() as logs, job_scope(register_job):
+            outcome = await _explain(
+                db_session, router, submission, session_factory=session_factory
+            )
+
+        assert outcome == StageOutcome.ok()
+        kept = await _kept(db_session, submission)
+        assert kept is not None
+        assert kept[1]["remarks"][0]["todo"] == f"Напиши `{line}`."
+        (written,) = [e for e in logs if e["event"] == "review_explanation_written"]
+        assert (written["provider"], written["model"]) == ("dashscope", "qwen3.7-max")
+        rows = await _traces(session_factory, register_job)
+        assert rows[0].error_message == "text faults: {'guide_code': 1}"
+        assert sum(row.success is not None for row in rows) == 4
+        for place in (*(row.error_message for row in rows), *map(str, logs)):
+            assert "ref in" not in (place or "")
 
 
 # ── Course links: shown, chosen, and only the shown ones kept (task 10, K5) ──
@@ -1051,7 +1108,8 @@ _EMPTY_CHANGES_SLOT = (
 
 class TestTheStageSendsPromptV6:
     """Prompt v6 (task 13b, step 2), through the real router: the request is
-    v6's, rendered from the input the stage builds. On a first attempt its
+    v6's, rendered from the input the stage builds — by v7 since M-66, which is
+    v6 byte for byte in a section without a guide. On a first attempt its
     user message is v5's with the empty list of the work's changed blocks; on
     rows without a rung v5's is v4's — v3's with the limit of examples alone
     (task 13) — and each system message is another."""
@@ -1616,6 +1674,7 @@ class TestTheInputIsRebuiltFromWhatTheStageLeft:
         )
         return review_explainer.render_context(shown)
 
+    @pytest.mark.parametrize("guide", [False, True])
     async def test_the_rebuilt_request_is_the_one_the_register_holds(
         self,
         db_session: AsyncSession,
@@ -1623,7 +1682,12 @@ class TestTheInputIsRebuiltFromWhatTheStageLeft:
         submission_job: uuid.UUID,
         submission: HomeworkSubmission,
         doc: AuthoredDocument,
+        guide: bool,
     ) -> None:
+        if guide:
+            await add_material(
+                db_session, node_id=doc.course_node_id, root_id=doc.course_root_id
+            )
         sent = await self._run_the_stage(
             db_session, session_factory, submission_job, submission, doc
         )
@@ -1642,12 +1706,19 @@ class TestTheInputIsRebuiltFromWhatTheStageLeft:
         )
 
         assert verification["matched"] is True
-        assert verification["prompts"]["prompts/review_explanation/v6.md"]["rows"] == 1
+        assert verification["prompts"][_PROMPT_V7]["rows"] == 1
         assert review_explainer.render_context(rebuilt.shown) == sent
         assert rebuilt.stored_explanation is not None
         assert rebuilt.task_type == "task"
         # The record carries the input whole, and reads back to it.
         assert input_of(record_of(rebuilt.shown)) == rebuilt.shown
+        assert (GUIDE_MARK in rebuilt.shown.author_guide) is guide
+        # Beside it, what the task's criteria would be composed from (M-66).
+        assert rebuilt.composition.author_guide == rebuilt.shown.author_guide
+        assert rebuilt.composition.task_title == rebuilt.shown.task_title
+        whole = {"composition": dataclasses.asdict(rebuilt.composition)}
+        kept = json.loads(json.dumps(whole))
+        assert composition_of(kept) == rebuilt.composition
 
     async def test_a_file_changed_since_is_not_confirmed(
         self,
@@ -2025,3 +2096,51 @@ class TestAReadOfTheEarlierWorkThatFailsInTheDatabase:
         assert outcome == StageOutcome.ok()
         (request,) = router.requests
         assert request["render"]["work_changes"] == []
+
+
+class TestTheAuthorsGuide:
+    """The guide of the task's section, in the request that writes the review (M-66)."""
+
+    async def test_the_request_carries_the_guide(
+        self,
+        db_session: AsyncSession,
+        submission: HomeworkSubmission,
+        doc: AuthoredDocument,
+    ) -> None:
+        source_id = await _authors_list(db_session, doc)
+        await _verdicts(
+            db_session, submission, layer=CriteriaLayer.AUTHOR, source_id=source_id
+        )
+        await add_material(
+            db_session, node_id=doc.course_node_id, root_id=doc.course_root_id
+        )
+        router = _Router(_answer())
+        context = _context(db_session, router, submission)
+
+        assert await explain_verdicts(context, execution=_execution(context)) == (
+            StageOutcome.ok()
+        )
+
+        (request,) = router.requests
+        shown = f"Методичка\n\n{GUIDE_TEXT}"
+        assert request["render"]["author_guide"] == shown
+        rendered = load_prompt(_PROMPT_V7).render(**request["render"])
+        assert f"<author_guide>\n{shown}\n</author_guide>" in (rendered.user or "")
+
+    async def test_a_section_without_one_leaves_the_request_as_it_was(
+        self,
+        db_session: AsyncSession,
+        submission: HomeworkSubmission,
+        doc: AuthoredDocument,
+    ) -> None:
+        source_id = await _authors_list(db_session, doc)
+        await _verdicts(
+            db_session, submission, layer=CriteriaLayer.AUTHOR, source_id=source_id
+        )
+        router = _Router(_answer())
+        context = _context(db_session, router, submission)
+
+        await explain_verdicts(context, execution=_execution(context))
+
+        (request,) = router.requests
+        assert "author_guide" not in request["render"]

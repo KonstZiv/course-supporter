@@ -46,6 +46,16 @@ from course_supporter.cost_estimate.settings import EstimateSettings, StepSettin
 from course_supporter.llm.registry import ModelConfig
 from course_supporter.llm.token_budget import tokens_for_chars
 
+STAGES_SHOWN_THE_GUIDE: Final = frozenset(
+    {
+        "review_explanation",
+        "review_explanation_with_replies",
+        "project_review_explanation",
+    }
+)
+"""The review stages whose request holds the author's guide (M-66), and so the
+only ones it is priced on (``homework/review_explanation.py``)."""
+
 STT_ACTION = "transcribe"
 """The registry action whose chain the speech-to-text router walks."""
 
@@ -191,18 +201,23 @@ def estimate_review(
     catalog: Catalog,
     submission_chars: int,
     at: datetime,
+    author_guide_chars: int = 0,
     inputs: Mapping[str, Any] | None = None,
 ) -> ActionEstimate:
     """E of one submission on the new path: every stage of its path once.
 
     Each stage reads the whole submission text (its doors already held it to
-    the text budget) beside its prompt. A path without stages — a test — costs
-    nothing: E = 0.
+    the text budget) beside its prompt; the stages of
+    :data:`STAGES_SHOWN_THE_GUIDE` read the author's guide too. A path without
+    stages — a test — costs nothing: E = 0. ``author_guide_chars`` is the size
+    of the guide of the task's section
+    (``homework.author_guide.load_author_guide``); it is in ``inputs`` under
+    its name when there is a guide, and without one the estimate is what it was.
     """
-    material = tokens_for_chars(submission_chars)
     steps: list[StepEstimate] = []
     flags: list[bool] = []
     for name in stage_names:
+        guide_chars = author_guide_chars if name in STAGES_SHOWN_THE_GUIDE else 0
         step = _setting(settings.review, name)
         flags.append(step.calibrated)
         steps.append(
@@ -211,17 +226,19 @@ def estimate_review(
                 _stage(path_stages, name),
                 step,
                 catalog=catalog,
-                material_tokens=material,
+                material_tokens=tokens_for_chars(submission_chars + guide_chars),
                 at=at,
                 guard_minutes=settings.guard_minutes,
             )
         )
+    guide = {"author_guide_chars": author_guide_chars} if author_guide_chars else {}
     return ActionEstimate.of(
         ActionKind.REVIEW,
         steps,
         catalog_version=catalog.version,
         inputs={
             **(inputs or {}),
+            **guide,
             "stages": list(stage_names),
             "submission_chars": submission_chars,
             "at": at.isoformat(),

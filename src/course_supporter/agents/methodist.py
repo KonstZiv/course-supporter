@@ -54,11 +54,11 @@ from course_supporter.llm.error_categories import (
     LadderExhaustedError,
     StructuralRetryError,
 )
-from course_supporter.models.source import MaterialRole, SourceType
+from course_supporter.models.source import MaterialRole
+from course_supporter.storage.document_text import READY_DOCUMENT, load_full_texts
 from course_supporter.storage.orm import (
     AuthoredDocument,
     CourseNode,
-    DocumentSegment,
     DocumentSummary,
     NodeSummaryRaw,
 )
@@ -80,16 +80,6 @@ while a typical lesson (a few methodological notes and one or two tasks)
 carries 10-40k characters. Filled in priority order — methodological
 documents, then tasks; what does not fit goes in as its summary and is named
 in ``methodist_observations`` (enforced by the response validator).
-"""
-
-_CONTIGUOUS_SLICE_SOURCES: Final[frozenset[str]] = frozenset(
-    {SourceType.TEXT.value, SourceType.WEB.value}
-)
-"""Source types whose segments are contiguous slices of one reference text.
-
-Their segments join back with nothing between (``homework/task_context.py``
-``load_task_source_text``); every other source type's segments are separate
-pieces of text and are joined with a blank line.
 """
 
 
@@ -133,12 +123,6 @@ class DocumentBlocks:
     tasks: list[dict[str, Any]]
     educational: list[dict[str, Any]]
     summarised_titles: list[str]
-
-
-def join_segment_texts(contents: list[str], source_type: str) -> str:
-    """Rebuild a document's text from its active segments in position order."""
-    separator = "" if source_type in _CONTIGUOUS_SLICE_SOURCES else "\n\n"
-    return separator.join(contents)
 
 
 def build_document_blocks(
@@ -792,14 +776,14 @@ class MethodistAgent:
     async def _fetch_own_documents(self, course_node_id: Any) -> list[OwnDocument]:
         """READY own AuthoredDocuments with their summary, role and task type.
 
-        READY ≡ ``error_message IS NULL AND job_id IS NULL`` (mirrors
-        the live ``MaterialState.READY`` property on ORM). Soft-deleted
-        rows are excluded on both joins. A test written in the system is
+        READY is :data:`~course_supporter.storage.document_text.READY_DOCUMENT`;
+        soft-deleted rows are excluded on both joins. A test written in the system is
         never processed, has no DocumentSummary and so is not read here.
         Ordered by the author's document order for a stable prompt.
 
         Methodological documents and tasks carry ``full_text`` — their
-        active segments in position order (:func:`join_segment_texts`).
+        active segments in position order
+        (:func:`~course_supporter.storage.document_text.load_full_texts`).
         """
         result = await self._session.execute(
             select(
@@ -812,11 +796,7 @@ class MethodistAgent:
                 AuthoredDocument,
                 AuthoredDocument.id == DocumentSummary.authored_document_id,
             )
-            .where(AuthoredDocument.course_node_id == course_node_id)
-            .where(AuthoredDocument.deleted_at.is_(None))
-            .where(AuthoredDocument.error_message.is_(None))
-            .where(AuthoredDocument.job_id.is_(None))
-            .where(DocumentSummary.deleted_at.is_(None))
+            .where(AuthoredDocument.course_node_id == course_node_id, *READY_DOCUMENT)
             .order_by(AuthoredDocument.order, AuthoredDocument.id)
         )
         rows = list(result.all())
@@ -825,7 +805,7 @@ class MethodistAgent:
             for summary, role, task_type, source_type in rows
             if role == MaterialRole.METHODOLOGICAL.value or task_type is not None
         }
-        texts = await self._fetch_full_texts(full_text_sources)
+        texts = await load_full_texts(self._session, full_text_sources)
         return [
             OwnDocument(
                 title=summary.title or "",
@@ -839,24 +819,6 @@ class MethodistAgent:
             )
             for summary, role, task_type, _source_type in rows
         ]
-
-    async def _fetch_full_texts(self, source_types: dict[Any, str]) -> dict[Any, str]:
-        """Full text per DocumentSummary id, rebuilt from active segments."""
-        if not source_types:
-            return {}
-        result = await self._session.execute(
-            select(DocumentSegment.document_summary_id, DocumentSegment.content)
-            .where(DocumentSegment.document_summary_id.in_(list(source_types)))
-            .where(DocumentSegment.deleted_at.is_(None))
-            .order_by(DocumentSegment.document_summary_id, DocumentSegment.start_pos)
-        )
-        contents: dict[Any, list[str]] = {}
-        for summary_id, content in result.all():
-            contents.setdefault(summary_id, []).append(content or "")
-        return {
-            summary_id: join_segment_texts(parts, source_types[summary_id])
-            for summary_id, parts in contents.items()
-        }
 
     async def _fetch_children_raws(self, course_node_id: Any) -> list[dict[str, Any]]:
         """Children CourseNode + their NodeSummaryRaw row, ordered by id.

@@ -193,11 +193,11 @@ def test_v5_moved_the_system_message_alone() -> None:
 
 
 def test_v6_moved_the_user_message_by_the_empty_list_alone() -> None:
-    """v5 still renders the request pinned for it; v6, the stage's, renders
-    v5's user message with the empty list of the work's changed blocks before
-    the submission, the links as they were (task 13b, step 2)."""
+    """v5 still renders the request pinned for it; v6 renders v5's user message
+    with the empty list of the work's changed blocks before the submission, the
+    links as they were (task 13b, step 2). The stage's own prompt since M-66,
+    v7, renders v6's request byte for byte: this section has no guide."""
     v5, v6 = "review_explanation/v5.md", "review_explanation/v6.md"
-    assert _the_stages_prompt() == v6
     slot = "<work_changes>\n[]\n</work_changes>\n\n"
     for found in (_WITHOUT_WEAK, _WITH_WEAK):
         assert _digest(v5, _context(found)) == _V5_REQUEST_DIGEST
@@ -205,3 +205,6 @@ def test_v6_moved_the_user_message_by_the_empty_list_alone() -> None:
         _, v5_user = _rendered(v5, _context(found))
         head, tail = user.split("### The blocks of the work changed", 1)
         assert head + tail.split(slot, 1)[1] == v5_user
+        assert _rendered(_the_stages_prompt(), _context(found)) == (
+            _rendered(v6, _context(found))
+        )

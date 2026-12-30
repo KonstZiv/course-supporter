@@ -16,8 +16,9 @@ When the payer can pay:
     author pays for waits for the author's units like a student's for theirs).
     Its available units cover the review's price P — the one its run was
     refused with, from the review's estimate row (``action_cost_estimates``,
-    key: the submission); without a row, the threshold of a review priced at
-    its ceiling — the task's typical price, else ``available > 0``
+    key: the submission), priced again when the author's guide has changed
+    since, as the next run will price it (M-66); without a row, the threshold
+    of a review priced at its ceiling — the task's typical price, else ``available > 0``
     (:func:`.held.price_of_held`, :func:`.quotes.ceiling_threshold`). A test
     needs no units: one held earlier is continued at once. An author with credit
     is never waited for: their reviews are continued at once. Neither is a payer

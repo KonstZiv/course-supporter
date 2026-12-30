@@ -223,14 +223,12 @@ class TestTheRequestOfTheStage:
         assert _context(())["work_changes"] == []
         assert "work_changes" not in _context(None)
 
-    def test_the_stages_read_v6(self) -> None:
-        """The plain stage reads v6 still. The stage with replies read
+    def test_the_stages_read_v6_until_v7(self) -> None:
+        """The plain stage read v6 until M-66 (2026-12-28), which moved it to v7
+        (``test_author_guide_prompts.py``); the stage with replies read
         v6_with_replies until Z-5 (2026-12-19), which moved it to
-        v7_with_replies (``test_explanation_prompt_v7_with_replies.py``);
-        v6_with_replies stays beside it as history."""
-        assert _the_stages_prompt() == "review_explanation/v6.md"
-        assert (
-            _the_stages_prompt("review_explanation_with_replies")
-            == "review_explanation/v7_with_replies.md"
-        )
+        v7_with_replies (``test_explanation_prompt_v7_with_replies.py``). Both
+        stay beside them as history."""
+        assert _the_stages_prompt() == "review_explanation/v7.md"
+        assert (_DIR / "v6.md").is_file()
         assert (_DIR / "v6_with_replies.md").is_file()

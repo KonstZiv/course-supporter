@@ -63,11 +63,9 @@ summary that later disappears does not trigger another.
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import json
 import uuid
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import TYPE_CHECKING, Final, Protocol
@@ -86,6 +84,11 @@ from course_supporter.billing.funds import (
 from course_supporter.cost_estimate.hooks import shadow_task_preparation
 from course_supporter.criteria_kinds import CriteriaLayer
 from course_supporter.criteria_list_state import CriteriaListState
+from course_supporter.homework.composition_input import (
+    input_fingerprint,
+    load_composition_input,
+    load_finals,
+)
 from course_supporter.homework.criteria_form import (
     CRITERIA_FORM_VERSION,
     CriteriaComposition,
@@ -94,13 +97,8 @@ from course_supporter.homework.criteria_form import (
     criteria_from_document,
     criteria_to_document,
 )
-from course_supporter.homework.task_context import load_task_context
-from course_supporter.language import display_name
 from course_supporter.llm.error_categories import LadderExhaustedError, LadderStop
 from course_supporter.service_logging import get_current_job_id
-from course_supporter.storage.node_summary_final_repository import (
-    NodeSummaryFinalRepository,
-)
 from course_supporter.storage.orm import (
     AuthoredDocument,
     DocumentSummary,
@@ -233,6 +231,10 @@ class CriteriaComposer(Protocol):
         node_description: str,
         node_concepts: Sequence[str],
         root_concepts: Sequence[str],
+        author_guide: str,
+        learning_objectives: Sequence[str],
+        success_criteria: Sequence[str],
+        common_mistakes: Sequence[str],
     ) -> CriteriaComposition: ...
 
     def prompt_hash(self) -> str: ...
@@ -315,35 +317,6 @@ async def load_in_force(
     )
 
 
-def input_fingerprint(
-    *,
-    content_hash: str,
-    node_description: str,
-    node_concepts: Sequence[str],
-    root_concepts: Sequence[str],
-    prompt_hash: str,
-) -> str:
-    """SHA-256 of what a composition was given (decision 13) — diagnostics only.
-
-    Never a version key: a list is current by its task version alone, so a new
-    node description does not recompose it. The fingerprint says whether two
-    lists of one version were composed from the same input.
-    """
-    canonical = json.dumps(
-        {
-            "content_hash": content_hash,
-            "node_description": node_description,
-            "node_concepts": list(node_concepts),
-            "root_concepts": list(root_concepts),
-            "prompt_hash": prompt_hash,
-        },
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-    )
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
-
 async def has_ready_summary(
     session: AsyncSession, authored_document_id: uuid.UUID
 ) -> bool:
@@ -389,17 +362,6 @@ def _is_current(
         row.source_content_hash == document.content_hash
         and row.source_task_type == document.task_type
     )
-
-
-def node_description_of(final: NodeSummaryFinal | None) -> str:
-    """The description the review reads; an author's empty module has its own."""
-    if final is None:
-        return ""
-    return (final.manual_description if final.is_manual else final.description) or ""
-
-
-def _main_concepts(final: NodeSummaryFinal | None) -> list[str]:
-    return list(final.main_concepts or []) if final is not None else []
 
 
 @dataclass(frozen=True, slots=True)
@@ -532,14 +494,7 @@ class CriteriaListService:
             return None
         if not await has_ready_summary(session, authored_document_id):
             return None
-        finals = NodeSummaryFinalRepository(session)
-        node_final = await finals.get_by_course_node_id(document.course_node_id)
-        # A task attached to the root has one summary, not two.
-        root_final = (
-            None
-            if document.course_root_id == document.course_node_id
-            else await finals.get_by_course_node_id(document.course_root_id)
-        )
+        node_final, root_final = await load_finals(session, document)
         return _Snapshot(
             document=document,
             content_hash=content_hash,
@@ -629,29 +584,21 @@ class CriteriaListService:
     ) -> CriteriaInForce | CriteriaUnavailable:
         document = snapshot.document
         claim = _Claim(list_id, claimed_at)
-        node_description = node_description_of(snapshot.node_final)
-        node_concepts = _main_concepts(snapshot.node_final)
-        root_concepts = _main_concepts(snapshot.root_final)
         stop = asyncio.Event()
         heartbeat = asyncio.create_task(self._heartbeat(claim, stop))
         charge: PreparationCharge | None = None
         try:
             try:
                 async with self._session_factory() as session:
-                    title, description, text = await load_task_context(
-                        session, document.id
+                    given = await load_composition_input(
+                        session,
+                        document,
+                        node_final=snapshot.node_final,
+                        root_final=snapshot.root_final,
                     )
-                fingerprint = input_fingerprint(
-                    content_hash=snapshot.content_hash,
-                    node_description=node_description,
-                    node_concepts=node_concepts,
-                    root_concepts=root_concepts,
-                    prompt_hash=self._composer.prompt_hash(),
-                )
+                prompt_hash = self._composer.prompt_hash()
                 if self._shadow_estimate:
-                    task_chars = criteria_decomposition_task_chars(
-                        title, description, text, node_description
-                    )
+                    task_chars = criteria_decomposition_task_chars(given)
                     # Never raises; its own transaction (cost_estimate/shadow.py).
                     await shadow_task_preparation(
                         kind="criteria_decomposition",
@@ -669,21 +616,7 @@ class CriteriaListService:
                         version=snapshot.content_hash,
                         task_chars=task_chars,
                     )
-                composition = await self._composer.compose(
-                    task_title=title,
-                    task_description=description,
-                    task_text=text,
-                    task_type=snapshot.task_type,
-                    # The course language, by name: criteria are shared by every
-                    # student, so no one student's preference decides
-                    # (decision 18).
-                    language=display_name(document.language)
-                    if document.language
-                    else None,
-                    node_description=node_description,
-                    node_concepts=node_concepts,
-                    root_concepts=root_concepts,
-                )
+                composition = await self._composer.compose(**asdict(given))
             finally:
                 # Every way out stops the heartbeat, a cancelled job included,
                 # and before the final write: the write must hold the claim time
@@ -712,7 +645,7 @@ class CriteriaListService:
                 contradictions=list(composition.contradictions),
                 concepts_in_input=snapshot.concepts_available,
                 dropped_concept_count=composition.dropped_concept_count,
-                input_fingerprint=fingerprint,
+                input_fingerprint=input_fingerprint(given),
             )
             await session.commit()
         if not stored:
@@ -731,6 +664,8 @@ class CriteriaListService:
             criteria_count=len(composition.criteria),
             dropped_concept_count=composition.dropped_concept_count,
             concepts_in_input=snapshot.concepts_available,
+            author_guide_chars=len(given.author_guide),
+            prompt_hash=prompt_hash,
         )
         return CriteriaInForce(
             criteria=composition.criteria,

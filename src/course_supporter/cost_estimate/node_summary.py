@@ -38,13 +38,11 @@ from dataclasses import dataclass
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from course_supporter.agents.methodist import (
-    FULL_TEXT_BUDGET_CHARS,
-    join_segment_texts,
-)
+from course_supporter.agents.methodist import FULL_TEXT_BUDGET_CHARS
 from course_supporter.cost_estimate.actions import NodeSummaryFactors
 from course_supporter.cost_estimate.settings import get_estimate_settings
 from course_supporter.models.source import MaterialRole
+from course_supporter.storage.document_text import join_segment_texts
 from course_supporter.storage.enclosing_context_hash import (
     EnclosingContextHashService,
 )

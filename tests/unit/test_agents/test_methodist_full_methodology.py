@@ -33,11 +33,14 @@ from course_supporter.agents.methodist import (
     MethodistAgent,
     OwnDocument,
     build_document_blocks,
-    join_segment_texts,
 )
 from course_supporter.llm.error_categories import StructuralRetryError
 from course_supporter.llm.ladder_config import load_ladder_config
 from course_supporter.llm.prompt_loader_md import load_prompt
+from course_supporter.storage.document_text import (
+    join_segment_texts,
+    load_full_texts,
+)
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -433,9 +436,8 @@ class TestFullTextFromSegments:
         ]
         session = AsyncMock()
         session.execute.return_value = result
-        agent = MethodistAgent(session=session, stage_router=MagicMock())
 
-        texts = await agent._fetch_full_texts({guide_id: "text", task_id: "audio"})
+        texts = await load_full_texts(session, {guide_id: "text", task_id: "audio"})
 
         assert texts == {guide_id: "Перша друга.", task_id: "Умова\n\nздачі"}
         [call] = session.execute.await_args_list
@@ -446,9 +448,8 @@ class TestFullTextFromSegments:
 
     async def test_no_full_text_documents_skips_the_query(self) -> None:
         session = AsyncMock()
-        agent = MethodistAgent(session=session, stage_router=MagicMock())
 
-        assert await agent._fetch_full_texts({}) == {}
+        assert await load_full_texts(session, {}) == {}
         session.execute.assert_not_awaited()
 
 

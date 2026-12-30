@@ -9,7 +9,7 @@ keywords:
   - units
   - paying for processing
   - materials history
-last_updated: 2026-12-15
+last_updated: 2026-12-30
 ---
 
 # Costs and history
@@ -26,7 +26,7 @@ An author pays with units from their package for three things:
 - **The Methodist's work.** Writing section descriptions also uses units; before the run, the app shows the estimated cost and how many units you have available. Run the Methodist when the course has been uploaded ([Section descriptions: the Methodist](methodist.md#when)).
 - **Preparing an assignment for review.** The platform does this before the first review of an assignment and again after the assignment is changed. In the costs it is a separate column, "Task preparation (Підготовка завдань)"; it does not concern the student. A preparation started by a student's submission is not stopped when you are short of units.
 
-A student pays for the review of their own work. Tests are checked without using units as long as the student has something left in a package.
+A student pays for the review of their own work. Tests are free for the student.
 
 If you want to pay for the reviews of the students of your course, or of one student, yourself, arrange it with the platform administrator: for now, only they can set this up ([how to contact them](../index.md#authors)).
 

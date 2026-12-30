@@ -9,7 +9,7 @@ keywords:
   - assignments
   - project
   - test
-last_updated: 2026-12-29
+last_updated: 2026-12-30
 ---
 
 # The course in the portal

@@ -74,7 +74,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from sqlalchemy import func, select
 
@@ -114,6 +114,7 @@ from course_supporter.homework.criteria_form import (
 )
 from course_supporter.homework.criteria_list_service import (
     CriteriaInForce,
+    UnavailableReason,
     choose_in_force,
     claim_is_abandoned,
     recorded_stop,
@@ -129,7 +130,7 @@ from course_supporter.llm.error_categories import LadderStop
 from course_supporter.models.source import AssignmentType
 from course_supporter.storage.course_node_repository import CourseNodeRepository
 from course_supporter.storage.homework_repository import HomeworkRepository
-from course_supporter.storage.job_repository import JobRepository
+from course_supporter.storage.job_repository import IN_FLIGHT_STATUSES, JobRepository
 from course_supporter.storage.orm import (
     AuthoredDocument,
     CourseNode,
@@ -208,6 +209,32 @@ class CriteriaRefusedError(Exception):
         super().__init__(f"{code.value}: {details}")
         self.code = code
         self.details = details
+
+
+PRICE_CHANGED: Final = "price_changed"
+"""The code of a refusal to start a work that now costs more than was shown."""
+
+
+class PriceChangedError(Exception):
+    """The present price is above the one the author saw on the button (409)."""
+
+    def __init__(self, quote: Quote, shown_price_units: int) -> None:
+        super().__init__(
+            f"the price is {quote.price_units} units now, {shown_price_units} was shown"
+        )
+        self.quote = quote
+        self.shown_price_units = shown_price_units
+
+    def detail_body(self) -> dict[str, Any]:
+        """The ``detail`` of the 409, in the form of ``UnitsRefusedError``'s."""
+        return {
+            "code": PRICE_CHANGED,
+            "details": {
+                "price_units": self.quote.price_units,
+                "shown_price_units": self.shown_price_units,
+                "available_units": self.quote.available_units,
+            },
+        }
 
 
 class CriteriaStatus(StrEnum):
@@ -365,13 +392,17 @@ class CriteriaView:
             kept (:meth:`CriteriaEditService.keep`).
         reviewed_submissions: How many live revisions the list in force has
             reviewed.
-        compose_price_units: P of a composition, in units (:func:`_price_units`);
-            None when it cannot be priced — a task not processed yet or a guide
-            that could not be read included.
+        compose_price_units: P of a composition, in units (:func:`_price_units`):
+            the price shown, the threshold of the button and the most that is
+            charged for a composition asked for now — an author with credit is
+            charged the fact. None when it cannot be priced — a task not
+            processed yet or a guide that could not be read included.
         charging_enabled: Will that be charged to the author's account.
         submissions_closed: Is the task closed to students for want of criteria.
             Never yet: the door is M-71's.
         composing_again: A new list is being composed while this one is in force.
+        again_reason_code: Why the last request for a new list brought none
+            (:func:`_why_not_again`); None when there is nothing to explain.
         author_guide_cut: The guide is longer than the Mentor reads
             (``author_guide.MAX_GUIDE_CHARS``).
     """
@@ -392,6 +423,7 @@ class CriteriaView:
     charging_enabled: bool = False
     submissions_closed: bool = False
     composing_again: bool = False
+    again_reason_code: CriteriaReasonCode | None = None
     author_guide_cut: bool = False
 
 
@@ -411,12 +443,15 @@ class _Facts:
 
     ``context`` is None while the task has no ready summary: there is nothing
     to compose from. ``earlier`` is read only when nothing is in force.
+    ``job`` is the one in flight; ``again`` — the last request for a new list,
+    in flight or long over.
     """
 
     live: TaskCriteriaList | None
     edit: TaskCriteriaOverride | None
     attempt: TaskCriteriaList | None
     job: Job | None
+    again: Job | None
     waiting: int
     context: tuple[str, str, str] | None
     guide: AuthorGuide
@@ -731,7 +766,11 @@ class CriteriaEditService:
         return ComposeAsk(action, view)
 
     async def require_units_to_compose(
-        self, authored_document_id: uuid.UUID, view: CriteriaView
+        self,
+        authored_document_id: uuid.UUID,
+        view: CriteriaView,
+        *,
+        shown_price_units: int | None = None,
     ) -> None:
         """The threshold of the author's own action, before the work is queued.
 
@@ -742,9 +781,14 @@ class CriteriaEditService:
         never stopped; with charging off, nothing is checked. The work itself
         is unchanged — a composition a submission starts has no threshold.
 
+        ``shown_price_units`` is the price the author saw on the button, if the
+        surface sends it. The price depends on the hour, and a dearer work is
+        not started without the author's word.
+
         Raises:
             UnitsRefusedError: the author cannot cover P (the route answers
                 **402** ``insufficient_units``, as a submission's refusal).
+            PriceChangedError: P is above the price shown (**409**).
         """
         if not view.charging_enabled:
             return
@@ -753,6 +797,7 @@ class CriteriaEditService:
             task.tenant_id, task.document.course_root_id, view.compose_price_units
         )
         require_enough(quote, "the criteria list cannot be composed")
+        _require_price_shown(quote, shown_price_units)
 
     async def read_section(self, node: CourseNode) -> CriteriaSection:
         """The criteria of ``node``'s text tasks and of all nested in it (M-67).
@@ -918,6 +963,9 @@ class CriteriaEditService:
         jobs = await JobRepository(session).inflight_among(
             JOB_SUBJECT_TYPE[JobType.CRITERIA_COMPOSITION], ids
         )
+        again = await JobRepository(session).latest_compositions_again(
+            tenant_id=tenant_id, authored_document_ids=ids
+        )
         waiting = await HomeworkRepository(session).count_held_for_criteria(
             tenant_id=tenant_id, authored_document_ids=ids
         )
@@ -950,6 +998,7 @@ class CriteriaEditService:
                 edit=edits.get(document.id),
                 attempt=attempts.get(document.id),
                 job=jobs.get(document.id),
+                again=again.get(document.id),
                 waiting=waiting.get(document.id, 0),
                 context=contexts.get(document.id),
                 guide=guides.get(document.course_node_id, AuthorGuide()),
@@ -1011,6 +1060,7 @@ def _view_of(task: _Task, facts: _Facts) -> CriteriaView:
         ),
         charging_enabled=facts.charging_enabled,
         composing_again=in_force is not None and facts.under_way(beside_a_list=True),
+        again_reason_code=_why_not_again(task, facts),
         author_guide_cut=facts.guide.cut,
     )
 
@@ -1045,18 +1095,77 @@ def _compose_action(view: CriteriaView, facts: _Facts, *, again: bool) -> Compos
 
 
 def _price_units(given: CompositionInput) -> int | None:
-    """P of composing from ``given``: the price shown and the button's threshold.
+    """P of composing from ``given``: the price shown, the threshold, the cap.
 
-    Of the E the composition itself reserves on — the same function of the same
-    characters (``criteria_list_service``, ``funds.preparation_started``) — so
-    the two cannot part. The reserve is 2E, as of every action
-    (``charging.reserve_for``), and not P.
+    One number for the three: what the author reads beside the button, what
+    they need to press it, and the most they are charged. The route puts the P
+    of the moment of the press into the job, and the composition reserves no
+    more than that (``funds.preparation_started``), though P depends on the
+    hour — in the peak hours of the models it is higher — and the work may
+    wait in the queue. An author with credit has neither threshold nor cap:
+    they are charged the fact (``charging.finish``).
     """
     e_usd = preparation_e_usd(
         kind="criteria_decomposition",
         task_chars=criteria_decomposition_task_chars(given),
     )
     return price_of(e_usd) if e_usd is not None else None
+
+
+def _require_price_shown(quote: Quote, shown_price_units: int | None) -> None:
+    """Raise :class:`PriceChangedError` when the work costs more than was shown.
+
+    Nothing to compare — no price was sent, the present one is unknown, or the
+    account is not charged — refuses nothing.
+    """
+    if shown_price_units is None or quote.price_units is None:
+        return
+    if not quote.charging_enabled:
+        return
+    if quote.price_units > shown_price_units:
+        raise PriceChangedError(quote, shown_price_units)
+
+
+def _reason_of(stop: LadderStop | None) -> CriteriaReasonCode:
+    """The author's reason for a composition's ending; None is a defect's."""
+    if stop is None:
+        return CriteriaReasonCode.COMPOSITION_ERROR
+    return _REASON_FOR_STOP[stop]
+
+
+def _why_not_again(task: _Task, facts: _Facts) -> CriteriaReasonCode | None:
+    """Why the author's last request for a new list left the old one in force.
+
+    From the last job with ``again`` (``workers/criteria_compose.py``): a
+    failed job broke on a defect, a finished one says in its result how the
+    model gave up. None — nothing to explain: no such request, one in flight,
+    cancelled or made for another version of the task; or a model's list stored
+    since the request, by it or after it. The author's edit is not that list:
+    it does not say that the request succeeded.
+    """
+    job, live = facts.again, facts.live
+    if job is None or job.status in IN_FLIGHT_STATUSES:
+        return None
+    asked = job.input_params or {}
+    if (asked.get("content_hash"), asked.get("task_type")) != (
+        task.content_hash,
+        task.task_type,
+    ):
+        return None
+    if (
+        live is not None
+        and live.state == CriteriaListState.READY
+        and live.created_at > job.queued_at
+    ):
+        return None
+    if job.status == "failed":
+        return CriteriaReasonCode.COMPOSITION_ERROR
+    result = job.result_data or {}
+    if result.get("reason") == UnavailableReason.WAIT_EXHAUSTED:
+        return CriteriaReasonCode.MODELS_UNAVAILABLE
+    if result.get("reason") == UnavailableReason.COMPOSITION_FAILED:
+        return _reason_of(recorded_stop(result.get("stop")))
+    return None
 
 
 def _why_none(facts: _Facts) -> tuple[CriteriaStatus, CriteriaReasonCode | None]:
@@ -1072,11 +1181,8 @@ def _why_none(facts: _Facts) -> tuple[CriteriaStatus, CriteriaReasonCode | None]
         return CriteriaStatus.COMPOSING, None
     attempt = facts.attempt
     if attempt is not None and attempt.state == CriteriaListState.FAILED:
-        stop = recorded_stop(attempt.failure_reason)
-        return CriteriaStatus.NOT_COMPOSED, (
-            _REASON_FOR_STOP[stop]
-            if stop is not None
-            else CriteriaReasonCode.COMPOSITION_ERROR
+        return CriteriaStatus.NOT_COMPOSED, _reason_of(
+            recorded_stop(attempt.failure_reason)
         )
     if facts.waiting:
         return CriteriaStatus.NOT_COMPOSED, (

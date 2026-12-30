@@ -438,7 +438,9 @@ class TestFailure:
 
         result = await service.get_or_compose(course["task"])
 
-        assert result == CriteriaUnavailable(UnavailableReason.COMPOSITION_FAILED)
+        assert result == CriteriaUnavailable(
+            UnavailableReason.COMPOSITION_FAILED, LadderStop.OUTPUT_CEILING
+        )
         empty.complete.assert_awaited_once()
         answering.complete.assert_not_awaited()
         [row] = await _rows(session_factory, course["task"])
@@ -465,10 +467,16 @@ class TestFailure:
         )
 
         assert composer.calls == 1
-        assert results == [
-            CriteriaUnavailable(UnavailableReason.COMPOSITION_FAILED),
-            CriteriaUnavailable(UnavailableReason.COMPOSITION_FAILED),
-        ]
+        # The one that waited knows how the other's composition ended, too.
+        assert (
+            results
+            == [
+                CriteriaUnavailable(
+                    UnavailableReason.COMPOSITION_FAILED, LadderStop.EXHAUSTED
+                )
+            ]
+            * 2
+        )
         [row] = await _rows(session_factory, course["task"])
         assert row.state == CriteriaListState.FAILED.value
         assert row.failure_reason is not None

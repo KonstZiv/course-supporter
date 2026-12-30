@@ -18,7 +18,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
-from httpx import AsyncClient
+from httpx import AsyncClient, Response
 from sqlalchemy import delete, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -64,6 +64,7 @@ World = dict[str, uuid.UUID]
 
 _AGAIN = {"again": "true"}
 _SECOND = "Names the base case"
+_PRICE = 54  # P of an E of $0.05
 
 
 class _SecondComposer(routes._Composer):
@@ -77,6 +78,13 @@ class _SecondComposer(routes._Composer):
             contradictions=(),
             dropped_concept_count=0,
         )
+
+
+def _gave_up(stop: LadderStop) -> routes._Composer:
+    """A model that does not answer: its ladder ends in ``stop``."""
+    return routes._Composer(
+        error=LadderExhaustedError("criteria_decomposition", [], stop=stop)
+    )
 
 
 def _keep_path(document_id: uuid.UUID) -> str:
@@ -611,17 +619,21 @@ class TestComposeAgain:
         old_id = await _composed(session_factory, task_id)
         before = await _get(client, task_id)
         await _ask_again(client, task_id)
-        stop = LadderExhaustedError(
-            "criteria_decomposition", [], stop=LadderStop.EXHAUSTED
-        )
 
         job = await routes._run_the_work(
-            session_factory, queue, task_id, routes._Composer(error=stop)
+            session_factory, queue, task_id, _gave_up(LadderStop.EXHAUSTED)
         )
 
         assert job.status == "complete"
-        assert (job.result_data or {})["reason"] == "composition_failed"
-        assert await _get(client, task_id) == before
+        assert job.result_data == {
+            "state": "unavailable",
+            "reason": "composition_failed",
+            "stop": "exhausted",
+        }
+        assert await _get(client, task_id) == {
+            **before,
+            "again_reason_code": "models_unavailable",
+        }
         [row] = await _lists(session_factory, task_id)
         assert (row.id, row.deleted_at) == (old_id, None)
 
@@ -642,6 +654,319 @@ class TestComposeAgain:
             )
             assert foreign.status_code == missing.status_code == 404
             assert foreign.json() == missing.json()
+
+
+class TestWhyNotAgain:
+    """``again_reason_code``: why the last "compose again" changed nothing."""
+
+    @pytest.fixture()
+    async def pressed(
+        self, client: Client, world: World, session_factory: Factory, queue: MagicMock
+    ) -> Callable[[routes._Composer], Awaitable[Job]]:
+        """A task with a list; the button is pressed and the work runs."""
+        task_id = world["text_task"]
+        await _composed(session_factory, task_id)
+
+        async def press(composer: routes._Composer) -> Job:
+            await _ask_again(client, task_id)
+            return await routes._run_the_work(session_factory, queue, task_id, composer)
+
+        return press
+
+    @pytest.mark.parametrize(
+        ("error", "status", "reason"),
+        [
+            (LadderStop.EXHAUSTED, "complete", "models_unavailable"),
+            (LadderStop.OUTPUT_CEILING, "complete", "limit_reached"),
+            (LadderStop.MONEY_CEILING, "complete", "limit_reached"),
+            (RuntimeError("a defect"), "failed", "composition_error"),
+        ],
+    )
+    async def test_the_reason_is_said_beside_the_list_that_stayed(
+        self,
+        client: Client,
+        world: World,
+        pressed: Callable[[routes._Composer], Awaitable[Job]],
+        error: LadderStop | Exception,
+        status: str,
+        reason: str,
+    ) -> None:
+        composer = (
+            _gave_up(error)
+            if isinstance(error, LadderStop)
+            else routes._Composer(error=error)
+        )
+
+        job = await pressed(composer)
+
+        assert job.status == status
+        body = await _get(client, world["text_task"])
+        assert body["again_reason_code"] == reason
+        assert (body["status"], body["reason_code"]) == ("ready", None)
+        assert _texts(body["in_force"]["criteria"]) == ["Has a base case"]
+
+    async def test_the_next_request_takes_the_reason_away_and_its_list_for_good(
+        self,
+        client: Client,
+        world: World,
+        session_factory: Factory,
+        queue: MagicMock,
+        pressed: Callable[[routes._Composer], Awaitable[Job]],
+    ) -> None:
+        task_id = world["text_task"]
+        await pressed(_gave_up(LadderStop.EXHAUSTED))
+
+        asked = await _ask_again(client, task_id)
+        await routes._run_the_work(session_factory, queue, task_id, _SecondComposer())
+        after = await _get(client, task_id)
+
+        assert (asked["composing_again"], asked["again_reason_code"]) == (True, None)
+        assert _texts(after["in_force"]["criteria"]) == [_SECOND]
+        assert after["again_reason_code"] is None
+
+    async def test_a_later_failure_is_the_one_that_is_said(
+        self,
+        client: Client,
+        world: World,
+        pressed: Callable[[routes._Composer], Awaitable[Job]],
+    ) -> None:
+        await pressed(_SecondComposer())
+        await pressed(_gave_up(LadderStop.EXHAUSTED))
+        await pressed(_gave_up(LadderStop.MONEY_CEILING))
+
+        body = await _get(client, world["text_task"])
+
+        assert body["again_reason_code"] == "limit_reached"
+
+    @pytest.mark.parametrize("change", ["text", "type"])
+    async def test_another_version_of_the_task_has_nothing_to_explain(
+        self,
+        client: Client,
+        world: World,
+        session_factory: Factory,
+        pressed: Callable[[routes._Composer], Awaitable[Job]],
+        change: str,
+    ) -> None:
+        await pressed(_gave_up(LadderStop.EXHAUSTED))
+
+        if change == "text":
+            await _new_text(session_factory, world["text_task"], "2")
+        else:
+            await _new_text(
+                session_factory, world["text_task"], "1", task_type="project"
+            )
+
+        assert (await _get(client, world["text_task"]))["again_reason_code"] is None
+
+    async def test_a_cancelled_request_has_nothing_to_explain(
+        self,
+        client: Client,
+        world: World,
+        session_factory: Factory,
+    ) -> None:
+        await _composed(session_factory, world["text_task"])
+        await _ask_again(client, world["text_task"])
+        async with session_factory() as session:
+            await session.execute(
+                update(Job)
+                .where(Job.subject_id == world["text_task"])
+                .values(status="cancelled")
+            )
+            await session.commit()
+
+        assert (await _get(client, world["text_task"]))["again_reason_code"] is None
+
+    async def test_the_first_compositions_failure_is_not_said_twice(
+        self,
+        client: Client,
+        world: World,
+        session_factory: Factory,
+        queue: MagicMock,
+    ) -> None:
+        """No list yet, so no "again": ``reason_code`` alone says why."""
+        task_id = world["text_task"]
+        await routes._processed(session_factory, task_id)
+        await _ask_again(client, task_id)
+        await routes._run_the_work(
+            session_factory, queue, task_id, _gave_up(LadderStop.EXHAUSTED)
+        )
+
+        body = await _get(client, task_id)
+
+        assert (body["status"], body["reason_code"]) == (
+            "not_composed",
+            "models_unavailable",
+        )
+        assert body["again_reason_code"] is None
+
+    @pytest.mark.parametrize(
+        ("composer", "reason"),
+        [
+            (lambda: _gave_up(LadderStop.OUTPUT_CEILING), "limit_reached"),
+            (lambda: routes._Composer(error=RuntimeError("x")), "composition_error"),
+        ],
+        ids=["ceiling", "defect"],
+    )
+    async def test_under_the_authors_edit_the_reason_waits_for_a_models_list(
+        self,
+        client: Client,
+        world: World,
+        session_factory: Factory,
+        queue: MagicMock,
+        composer: Callable[[], routes._Composer],
+        reason: str,
+    ) -> None:
+        """The criteria were kept, so the edit alone is in force and the list is
+        composed by a claim; saving the edit once more explains nothing away,
+        and a list a submission composes later does."""
+        task_id = world["text_task"]
+        await _composed(session_factory, task_id)
+        await _new_text(session_factory, task_id, "2")
+        await client[0].post(_keep_path(task_id))
+        await _ask_again(client, task_id)
+        await routes._run_the_work(session_factory, queue, task_id, composer())
+
+        failed = await _get(client, task_id)
+        put = await client[0].put(
+            routes._write(task_id), json={"criteria": [routes._new(text="Mine")]}
+        )
+        await client[0].delete(routes._write(task_id))
+        await CriteriaListService(session_factory, routes._Composer()).get_or_compose(
+            task_id
+        )
+        after = await _get(client, task_id)
+
+        assert (failed["status"], failed["again_reason_code"]) == ("ready", reason)
+        assert put.json()["again_reason_code"] == reason
+        assert after["in_force"]["layer"] == "model"
+        assert after["again_reason_code"] is None
+
+
+class TestAPriceThatGrew:
+    """``shown_price_units``: a dearer work is not started without a word."""
+
+    @pytest.fixture(autouse=True)
+    def _charged(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(charging, "charging_enabled", lambda settings=None: True)
+        monkeypatch.setattr(
+            "course_supporter.homework.criteria_edit_service.preparation_e_usd",
+            lambda **_: Decimal("0.05"),
+        )
+
+    async def _press(
+        self,
+        client: Client,
+        world: World,
+        session_factory: Factory,
+        *,
+        shown: int | None,
+        units: int = 500,
+    ) -> Response:
+        await _composed(session_factory, world["text_task"])
+        account = await routes._author_account(session_factory, world)
+        await routes._units(session_factory, account, units)
+        params = {**_AGAIN}
+        if shown is not None:
+            params["shown_price_units"] = str(shown)
+        return await client[0].post(
+            routes._compose_path(world["text_task"]), params=params
+        )
+
+    @pytest.mark.parametrize("shown", [None, _PRICE, _PRICE + 1])
+    async def test_a_price_that_did_not_grow_starts_the_work_and_is_its_cap(
+        self,
+        client: Client,
+        world: World,
+        session_factory: Factory,
+        shown: int | None,
+    ) -> None:
+        resp = await self._press(client, world, session_factory, shown=shown)
+
+        assert resp.status_code == 202, resp.text
+        assert resp.json()["compose_price_units"] == _PRICE
+        [job] = await routes._composition_jobs(session_factory, world["text_task"])
+        assert (job.input_params or {})["price_units"] == _PRICE
+
+    async def test_a_price_that_grew_is_a_409_and_starts_nothing(
+        self,
+        client: Client,
+        world: World,
+        session_factory: Factory,
+        queue: MagicMock,
+    ) -> None:
+        resp = await self._press(client, world, session_factory, shown=_PRICE - 1)
+
+        assert resp.status_code == 409, resp.text
+        assert resp.json() == {
+            "detail": {
+                "code": "price_changed",
+                "details": {
+                    "price_units": _PRICE,
+                    "shown_price_units": _PRICE - 1,
+                    "available_units": 500,
+                },
+            }
+        }
+        queue.enqueue_job.assert_not_awaited()
+        assert not await routes._composition_jobs(session_factory, world["text_task"])
+
+    async def test_the_want_of_units_is_said_first(
+        self, client: Client, world: World, session_factory: Factory
+    ) -> None:
+        resp = await self._press(
+            client, world, session_factory, shown=_PRICE - 1, units=_PRICE - 1
+        )
+
+        assert resp.status_code == 402, resp.text
+        assert resp.json()["detail"]["code"] == "insufficient_units"
+
+    async def test_an_author_with_credit_is_asked_too(
+        self, client: Client, world: World, session_factory: Factory
+    ) -> None:
+        """Credit lifts the threshold; the price on the button still grew."""
+        await routes._author_account(session_factory, world)
+        async with session_factory() as session:
+            await admin.update_author_settings(
+                session, world["owner_id"], actor="test-admin", credit_allowed=True
+            )
+            await session.commit()
+
+        resp = await self._press(
+            client, world, session_factory, shown=_PRICE - 1, units=1
+        )
+
+        assert resp.status_code == 409, resp.text
+        assert resp.json()["detail"]["code"] == "price_changed"
+
+    @pytest.mark.parametrize("why", ["not_charged", "not_priced"])
+    async def test_nothing_is_compared_without_a_charge_or_a_price(
+        self,
+        client: Client,
+        world: World,
+        session_factory: Factory,
+        monkeypatch: pytest.MonkeyPatch,
+        why: str,
+    ) -> None:
+        if why == "not_charged":
+            monkeypatch.setattr(
+                charging, "charging_enabled", lambda settings=None: False
+            )
+        else:
+            monkeypatch.setattr(
+                "course_supporter.homework.criteria_edit_service.preparation_e_usd",
+                lambda **_: None,
+            )
+
+        resp = await self._press(client, world, session_factory, shown=0)
+
+        assert resp.status_code == 202, resp.text
+
+    async def test_a_negative_price_is_no_price(
+        self, client: Client, world: World, session_factory: Factory
+    ) -> None:
+        resp = await self._press(client, world, session_factory, shown=-1)
+
+        assert resp.status_code == 422, resp.text
 
 
 class TestTheThresholdOfAgain:

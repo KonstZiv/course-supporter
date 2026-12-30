@@ -343,6 +343,32 @@ class JobRepository:
         )
         return {job.subject_id: job for job in jobs if job.subject_id is not None}
 
+    async def latest_compositions_again(
+        self, *, tenant_id: uuid.UUID, authored_document_ids: Collection[uuid.UUID]
+    ) -> dict[uuid.UUID, Job]:
+        """The last request for a new criteria list of each task, by task (M-67).
+
+        Only a request made while a list was in force (``again`` in its
+        ``input_params``), whatever became of it: how the first composition of
+        a version ended is on the list's own row. A task without one is absent.
+        No tasks, no query.
+        """
+        if not authored_document_ids:
+            return {}
+        jobs = await self._session.scalars(
+            select(Job)
+            .distinct(Job.subject_id)
+            .where(
+                Job.tenant_id == tenant_id,
+                Job.job_type == JobType.CRITERIA_COMPOSITION.value,
+                Job.subject_id.in_(authored_document_ids),
+                Job.input_params.contains({"again": True}),
+                Job.deleted_at.is_(None),
+            )
+            .order_by(Job.subject_id, Job.queued_at.desc(), Job.id.desc())
+        )
+        return {job.subject_id: job for job in jobs if job.subject_id is not None}
+
     async def get_inflight_job_for_subject(
         self, subject_type: str | None, subject_id: uuid.UUID | None
     ) -> Job | None:

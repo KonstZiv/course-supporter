@@ -568,6 +568,7 @@ A refusal carries the reason code and an explanation in the `detail` field:
 | `CHECK_METHOD_NOT_ADMITTED` {#CHECK_METHOD_NOT_ADMITTED} | 422 | the check method is not for this assignment type: `code_test` — only in a project | choose `model_verdict` or `mandatory_points` |
 | `UNKNOWN_CONCEPT` {#UNKNOWN_CONCEPT} | 422 | a concept that is not in the `concepts` of reading | choose a concept from `concepts` or remove it |
 | `MUST_BY_AUTHOR_WITHOUT_MUST` {#MUST_BY_AUTHOR_WITHOUT_MUST} | 422 | `must_by_author: true` in a criterion whose weight is not `must` | set the criterion's weight to `must` or remove `must_by_author` |
+| `NOTHING_TO_KEEP` {#NOTHING_TO_KEEP} | 422 | nothing to keep: there are no earlier criteria, the present text already has its own, or the assignment type has changed | read the list; if there are no criteria, put them together (see [Put the list together now](#criteria-compose)) |
 
 ## Course results by task and by student {#homework-overview}
 

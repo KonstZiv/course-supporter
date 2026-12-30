@@ -68,7 +68,6 @@ Find in the tables what you see on the screen: the next column says what to do, 
 | "The test was updated while you were answering…" | Mark your answers in the new version of the test and send them again | [A test in the portal](index.md#test) |
 | "The test is not ready to accept answers yet…" | Come back to the test a little later | [A test in the portal](index.md#test) |
 | A question is counted as wrong although the right option is marked | A question counts only when exactly all the right options are marked: an extra marked option also makes the answer wrong | [The test review](index.md#review) |
-| The test cannot be sent because you have no units | Tests do not charge units while something is left on a package, but with zero units a test cannot be sent. Buy a package | [Units and paying for a review](index.md#units) |
 
 ## The review and replies {#review}
 

@@ -348,26 +348,31 @@ class JobRepository:
     ) -> dict[uuid.UUID, Job]:
         """The last request for a new criteria list of each task, by task (M-67).
 
-        Only a request made while a list was in force (``again`` in its
-        ``input_params``), whatever became of it: how the first composition of
-        a version ended is on the list's own row. A task without one is absent.
-        No tasks, no query.
+        Only a request made while a list was in force (``again`` among its
+        parameters), whatever became of it: how the first composition of a
+        version ended is on the list's own row. A task without one is absent.
+
+        One query for all the tasks. It finds jobs by their typed subject (L1b)
+        and reads the mark here, so it brings every composition of the tasks: a
+        row for each press of the author's button.
         """
         if not authored_document_ids:
             return {}
         jobs = await self._session.scalars(
             select(Job)
-            .distinct(Job.subject_id)
             .where(
                 Job.tenant_id == tenant_id,
                 Job.job_type == JobType.CRITERIA_COMPOSITION.value,
                 Job.subject_id.in_(authored_document_ids),
-                Job.input_params.contains({"again": True}),
                 Job.deleted_at.is_(None),
             )
-            .order_by(Job.subject_id, Job.queued_at.desc(), Job.id.desc())
+            .order_by(Job.queued_at, Job.id)
         )
-        return {job.subject_id: job for job in jobs if job.subject_id is not None}
+        return {
+            job.subject_id: job  # the later one replaces the earlier
+            for job in jobs
+            if job.subject_id is not None and (job.input_params or {}).get("again")
+        }
 
     async def get_inflight_job_for_subject(
         self, subject_type: str | None, subject_id: uuid.UUID | None

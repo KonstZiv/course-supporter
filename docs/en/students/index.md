@@ -81,9 +81,9 @@ When you are running low on units, the portal reminds you on the "My courses" an
 
 Replies can be written to reviews of assignments. Reviews of projects do not take replies yet.
 
-You can disagree with a comment in the review, ask about it or add something: below the comment you
-write a reply — a **question**, an **objection** or a **comment**. The next review of your work will
-answer every reply.
+Under every remark of the review you can write to the Mentor: ask, request a fuller explanation or
+advice, disagree, or add something. Write in your own words, just as it is. The Mentor will answer
+every reply in the review of your next submission.
 
 - **The answer comes with your next submission.** Send your work again — corrected or the same: the
   review of it will answer your replies. If the replies concern the work, the same work is reviewed

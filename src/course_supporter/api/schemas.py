@@ -1534,6 +1534,7 @@ class SectionTaskCriteria(BaseModel):
     previous_criteria: bool
     author_edit: bool = Field(description="The author's edit is in force.")
     composing_again: bool
+    again_reason_code: CriteriaReasonCode | None
     submissions_closed: bool
     compose_price_units: int | None
 
@@ -1544,8 +1545,9 @@ class SectionCompositions(BaseModel):
     count: int = Field(ge=0)
     price_units: int | None = Field(
         description=(
-            "The sum of the tasks' prices, and the threshold of the button; "
-            "null when one of them cannot be priced."
+            "The sum of the tasks' prices: the threshold of the button and the "
+            "most that is charged for the lists asked for now; null when one "
+            "of them cannot be priced."
         )
     )
 

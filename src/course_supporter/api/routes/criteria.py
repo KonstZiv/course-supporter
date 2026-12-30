@@ -93,8 +93,9 @@ ShownPrice = Annotated[
     Query(
         ge=0,
         description=(
-            "The price the author saw on the button, in units. When the present "
-            "one is higher, nothing is started: 409 price_changed."
+            "The price the author saw on the button, in units — a section's is "
+            "the sum. When the present one is higher, nothing is started: 409 "
+            "price_changed."
         ),
     ),
 ]
@@ -461,6 +462,7 @@ async def compose_section_criteria(
     tenant: PrepDep,
     session: SessionDep,
     arq: ArqDep,
+    shown_price_units: ShownPrice = None,
 ) -> SectionComposeResponse:
     """Compose the lists of a section's tasks: those missing, or those outdated.
 
@@ -476,7 +478,13 @@ async def compose_section_criteria(
     * **402** ``insufficient_units`` when the author cannot cover the whole
       sum: nothing is queued. Where a price is unknown, the sum of the others
       is checked. An author with credit, or charging off, is not checked.
+    * **409** ``price_changed`` when ``shown_price_units`` — the sum the author
+      saw — is below the present one: nothing is queued, as by the task's own
+      button. Not checked where a price is unknown.
     * **404** ``Node not found``, as for the reading.
+
+    Each task's price at this moment is the most an author without credit is
+    charged for its composition, however long it waits for its turn.
     """
     node = await _require_tenant_node(session, node_id, tenant.tenant_id)
     service = CriteriaEditService(session)
@@ -485,9 +493,13 @@ async def compose_section_criteria(
     skipped = section.passed_over(scope)
     if chosen:
         try:
-            await service.require_units_for_section(node, chosen)
+            await service.require_units_for_section(
+                node, chosen, shown_price_units=shown_price_units
+            )
         except UnitsRefusedError as exc:
             raise HTTPException(status_code=402, detail=exc.detail_body()) from exc
+        except PriceChangedError as exc:
+            raise HTTPException(status_code=409, detail=exc.detail_body()) from exc
     # The ids before the first write: a refused insert rolls the session back,
     # and a document cannot be read from after that. A reading is plain values.
     wanted = [(task.document.id, task) for task in chosen]
@@ -500,6 +512,7 @@ async def compose_section_criteria(
                 tenant_id=tenant.tenant_id,
                 authored_document_id=document_id,
                 again=task.view.in_force is not None,
+                price_units=task.view.compose_price_units,
             )
         except IntegrityError:
             # Another job took the task's one slot since the reading.
@@ -569,6 +582,7 @@ def _section_task(task: SectionTask, summary_title: str | None) -> SectionTaskCr
         previous_criteria=view.previous_criteria,
         author_edit=view.author is not None,
         composing_again=view.composing_again,
+        again_reason_code=view.again_reason_code,
         submissions_closed=view.submissions_closed,
         compose_price_units=view.compose_price_units,
     )

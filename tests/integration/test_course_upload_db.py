@@ -1569,6 +1569,34 @@ async def test_criteria_prints_the_reading_and_composes_on_execute(
     assert "! «Позивний» пропущено: уже складається" in again.text
 
 
+@pytest.mark.parametrize(
+    ("task", "state"),
+    [
+        ({"input_changed": True}, "застаріли, 38 юнітів"),
+        ({"author_edit": True, "input_changed": True}, "діє правка автора"),
+        ({}, "є"),
+    ],
+)
+def test_the_state_says_why_the_criteria_were_not_composed_again(
+    task: dict[str, Any], state: str
+) -> None:
+    row = {
+        "status": "ready",
+        "composing_again": False,
+        "author_edit": False,
+        "input_changed": False,
+        "compose_price_units": 38,
+        "again_reason_code": None,
+        **task,
+    }
+
+    assert course_upload._criteria_state(row) == state
+    failed = {**row, "again_reason_code": "limit_reached"}
+    assert course_upload._criteria_state(failed) == (
+        f"{state}; скласти заново не вдалося (limit_reached)"
+    )
+
+
 async def test_criteria_of_a_section_not_uploaded_yet_stops(bench: Bench) -> None:
     done = await bench.run(
         "criteria", "--section", "01", "--course", str(bench.world.course)

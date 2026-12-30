@@ -1089,10 +1089,13 @@ def _criteria_state(task: Node) -> str:
         reason = f" ({task['reason_code']})" if task["reason_code"] else ""
         return f"немає{reason}, {_units(task['compose_price_units'])}"
     if task["author_edit"]:
-        return "діє правка автора"
-    if task["input_changed"]:
-        return f"застаріли, {_units(task['compose_price_units'])}"
-    return "є"
+        state = "діє правка автора"
+    elif task["input_changed"]:
+        state = f"застаріли, {_units(task['compose_price_units'])}"
+    else:
+        state = "є"
+    failed = task["again_reason_code"]
+    return f"{state}; скласти заново не вдалося ({failed})" if failed else state
 
 
 # ── Running ────────────────────────────────────────────────────────

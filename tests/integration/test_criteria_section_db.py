@@ -20,18 +20,26 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from httpx import AsyncClient, Response
-from sqlalchemy import event, select, update
+from sqlalchemy import delete, event, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from course_supporter.auth.context import TenantContext
-from course_supporter.billing import admin, charging
+from course_supporter.billing import admin, charging, ledger
+from course_supporter.billing.kinds import MovementKind
 from course_supporter.enqueue import enqueue_criteria_composition
 from course_supporter.homework.criteria_list_service import CriteriaListService
 from course_supporter.jobs.job_type import JobType
 from course_supporter.llm.error_categories import LadderExhaustedError, LadderStop
-from course_supporter.storage.orm import AuthoredDocument, CourseNode, Job
+from course_supporter.storage.orm import (
+    AuthoredDocument,
+    BillingMovement,
+    CourseNode,
+    ExternalServiceCall,
+    Job,
+)
 from tests._helpers.author_guide import add_material
 from tests.integration import test_criteria_compose_again_db as one
+from tests.integration import test_criteria_compose_worker_db as work
 from tests.integration import test_criteria_routes_db as routes
 
 pytestmark = pytest.mark.requires_db
@@ -58,8 +66,12 @@ async def _get(client: Client, node_id: uuid.UUID) -> dict[str, Any]:
     return body
 
 
-async def _post(client: Client, node_id: uuid.UUID, scope: str) -> Response:
-    return await client[0].post(f"{_path(node_id)}/compose", params={"scope": scope})
+async def _post(
+    client: Client, node_id: uuid.UUID, scope: str, **params: Any
+) -> Response:
+    return await client[0].post(
+        f"{_path(node_id)}/compose", params={"scope": scope, **params}
+    )
 
 
 async def _press(client: Client, node_id: uuid.UUID, scope: str) -> dict[str, Any]:
@@ -141,6 +153,29 @@ async def _again_of(session_factory: Factory, *tasks: uuid.UUID) -> list[bool]:
     return marks
 
 
+async def _failed_again(
+    session_factory: Factory, world: World, task_id: uuid.UUID
+) -> None:
+    """A request for a new list that broke on a defect."""
+    async with session_factory() as session:
+        task = await session.get_one(AuthoredDocument, task_id)
+        session.add(
+            Job(
+                tenant_id=world["owner_id"],
+                job_type=JobType.CRITERIA_COMPOSITION.value,
+                subject_type="authored_document",
+                subject_id=task_id,
+                status="failed",
+                input_params={
+                    "again": True,
+                    "content_hash": task.content_hash,
+                    "task_type": task.task_type,
+                },
+            )
+        )
+        await session.commit()
+
+
 def _ids(tasks: list[uuid.UUID]) -> list[str]:
     return [str(task_id) for task_id in tasks]
 
@@ -197,6 +232,7 @@ class TestTheReading:
                     "previous_criteria": False,
                     "author_edit": False,
                     "composing_again": False,
+                    "again_reason_code": None,
                     "submissions_closed": False,
                     "compose_price_units": price,
                 }
@@ -234,7 +270,7 @@ class TestTheReading:
         for row, task_id in zip(rows, tasks, strict=True):
             own = await one._get(client, task_id)
             shared = row.keys() & own.keys()
-            assert len(shared) == 7
+            assert len(shared) == 8
             assert {key: row[key] for key in shared} == {
                 key: own[key] for key in shared
             }
@@ -250,6 +286,45 @@ class TestTheReading:
         ]
         assert rows[3]["composing_again"] is True
         assert rows[5]["previous_criteria"] is True
+
+    async def test_each_task_says_why_its_own_new_list_did_not_come(
+        self,
+        client: Client,
+        world: World,
+        session_factory: Factory,
+        queue: MagicMock,
+    ) -> None:
+        node_id, tasks = await _section(session_factory, world, tasks=5)
+        for task_id in tasks:
+            await _listed(session_factory, task_id)
+        await _guide(session_factory, world, node_id)
+        pressed = await _press(client, node_id, "changed")
+        composers = [
+            one._gave_up(LadderStop.EXHAUSTED),
+            one._gave_up(LadderStop.OUTPUT_CEILING),
+            routes._Composer(error=RuntimeError("a defect")),
+            routes._Composer(),
+        ]
+
+        for task_id, composer in zip(tasks[:4], composers, strict=True):
+            await routes._run_the_work(session_factory, queue, task_id, composer)
+        body = await _get(client, node_id)
+
+        assert pressed["queued"] == _ids(tasks)
+        assert [
+            (row["again_reason_code"], row["composing_again"]) for row in body["tasks"]
+        ] == [
+            ("models_unavailable", False),
+            ("limit_reached", False),
+            ("composition_error", False),
+            (None, False),
+            (None, True),
+        ]
+        # Still outdated, so the section's button takes them once more.
+        assert body["changed"]["count"] == 3
+        for row, task_id in zip(body["tasks"], tasks, strict=True):
+            own = await one._get(client, task_id)
+            assert own["again_reason_code"] == row["again_reason_code"]
 
     async def test_nested_sections_are_read_in_the_order_of_the_tree(
         self, client: Client, world: World, session_factory: Factory
@@ -423,9 +498,16 @@ class TestHowMuchIsRead:
             # A list of the old format, an edit of an earlier text, no list.
             await routes._compose(session_factory, tasks[0], content_hash="7" * 64)
             await routes._compose(session_factory, tasks[1])
+            # A failed "again" of every second task, to say the reason of.
+            for task_id in tasks[::2]:
+                await _failed_again(session_factory, world, task_id)
             with _statements(async_engine) as seen:
                 body = await _get(client, node_id)
             assert len(body["tasks"]) == number
+            told = [row["again_reason_code"] for row in body["tasks"]]
+            assert told == ["composition_error", None] * (number // 2) + (
+                ["composition_error"] if number % 2 else []
+            )
             guides = sum("authored_documents.material_role =" in text for text in seen)
             counts[number] = (len(seen), guides)
 
@@ -654,6 +736,151 @@ class TestTheThreshold:
         assert off["missing"] == on["missing"]
         assert (off["charging_enabled"], off["available_units"]) == (False, None)
         assert (await _press(client, node_id, "missing"))["queued"] == _ids(tasks)
+
+
+class TestThePriceShown:
+    """The sum beside the button: what is compared, and what is charged."""
+
+    @pytest.fixture(autouse=True)
+    def _charged(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(charging, "charging_enabled", lambda settings=None: True)
+
+    @pytest.mark.parametrize(("less_by", "status"), [(0, 202), (1, 409)])
+    async def test_the_sum_is_compared_and_not_one_price(
+        self,
+        client: Client,
+        world: World,
+        session_factory: Factory,
+        queue: MagicMock,
+        less_by: int,
+        status: int,
+    ) -> None:
+        node_id, tasks = await _section(session_factory, world, tasks=3)
+        account = await routes._author_account(session_factory, world)
+        await routes._units(session_factory, account, 1000)
+        price = (await _get(client, node_id))["missing"]["price_units"]
+
+        resp = await _post(
+            client, node_id, "missing", shown_price_units=price - less_by
+        )
+
+        assert resp.status_code == status, resp.text
+        if status == 202:
+            assert resp.json()["queued"] == _ids(tasks)
+            return
+        assert resp.json()["detail"] == {
+            "code": "price_changed",
+            "details": {
+                "price_units": price,
+                "shown_price_units": price - 1,
+                "available_units": 1000,
+            },
+        }
+        queue.enqueue_job.assert_not_awaited()
+        assert (await _get(client, node_id))["composing"] == 0
+
+    async def test_the_want_of_units_is_said_first(
+        self, client: Client, world: World, session_factory: Factory
+    ) -> None:
+        node_id, _ = await _section(session_factory, world, tasks=2)
+        await routes._author_account(session_factory, world)
+
+        resp = await _post(client, node_id, "missing", shown_price_units=1)
+
+        assert resp.status_code == 402, resp.text
+
+    @pytest.mark.parametrize("why", ["not_charged", "not_priced", "nothing_to_do"])
+    async def test_nothing_is_compared_without_a_charge_or_a_sum(
+        self,
+        client: Client,
+        world: World,
+        session_factory: Factory,
+        monkeypatch: pytest.MonkeyPatch,
+        why: str,
+    ) -> None:
+        node_id, _ = await _section(
+            session_factory, world, tasks=0 if why == "nothing_to_do" else 2
+        )
+        account = await routes._author_account(session_factory, world)
+        await routes._units(session_factory, account, 1000)
+        if why == "not_charged":
+            monkeypatch.setattr(
+                charging, "charging_enabled", lambda settings=None: False
+            )
+        if why == "not_priced":
+            prices = iter([Decimal("0.05"), None])
+            monkeypatch.setattr(
+                "course_supporter.homework.criteria_edit_service.preparation_e_usd",
+                lambda **_: next(prices),
+            )
+
+        resp = await _post(client, node_id, "missing", shown_price_units=0)
+
+        assert resp.status_code == 202, resp.text
+
+    async def test_each_task_costs_no_more_than_its_price_of_the_press(
+        self,
+        client: Client,
+        world: World,
+        session_factory: Factory,
+        queue: MagicMock,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Pressed off-peak with exactly the sum on the account; the queue gets to
+        the tasks in the peak, and each costs more than its price."""
+        monkeypatch.setattr(work, "FACT", "0.20")  # 180 units
+        node_id, tasks = await _section(session_factory, world, tasks=3)
+        # The prices differ: the second task is in a section with a guide.
+        nested, [guided] = await _section(
+            session_factory, world, tasks=1, parent=node_id
+        )
+        await _guide(session_factory, world, nested, text="а" * 20_000)
+        tasks = [*tasks, guided]
+        work._at(monkeypatch, work._OFF_PEAK)
+        shown = await _get(client, node_id)
+        prices = [row["compose_price_units"] for row in shown["tasks"]]
+        account = await routes._author_account(session_factory, world)
+        await routes._units(session_factory, account, sum(prices))
+
+        pressed = await _post(
+            client,
+            node_id,
+            "missing",
+            shown_price_units=shown["missing"]["price_units"],
+        )
+        assert pressed.status_code == 202, pressed.text
+        work._at(monkeypatch, work._PEAK)
+        dearer = await _get(client, node_id)
+        for task_id in tasks:
+            composer: Any = work._PaidComposer(session_factory)
+            await routes._run_the_work(session_factory, queue, task_id, composer)
+
+        assert len(set(prices)) == 2
+        for row, price in zip(dearer["tasks"], prices, strict=True):
+            assert row["compose_price_units"] > price
+        async with session_factory() as session:
+            movements = list(
+                await session.scalars(
+                    select(BillingMovement).where(BillingMovement.account_id == account)
+                )
+            )
+            left = await ledger.balance(session, account)
+            await session.execute(
+                delete(ExternalServiceCall).where(
+                    ExternalServiceCall.job_id.in_(
+                        select(Job.id).where(Job.subject_id.in_(tasks))
+                    )
+                )
+            )
+            await session.commit()
+        for kind in ("reserve", MovementKind.DEBIT.value):
+            moved = {
+                movement.action_key.split(":")[0]: movement.units
+                for movement in movements
+                if movement.kind == kind and movement.action_key
+            }
+            assert moved == dict(zip(_ids(tasks), prices, strict=True)), kind
+        assert left.available == 0
 
 
 class TestAtTheSameTime:

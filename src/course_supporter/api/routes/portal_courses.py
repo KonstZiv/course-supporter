@@ -4,9 +4,9 @@ Routes
 ------
 - ``GET /portal/courses`` — the student's enrolled courses (id + title only).
 - ``GET /portal/courses/{root_id}/materials`` — the course material tree with a
-  per-task submission overlay (status / last / best), what each step is before
-  it is opened (``_portal_steps``) and, on the root, the course language the
-  submission form offers (step Д).
+  per-task submission overlay (presentation / last / best), what each step is
+  before it is opened (``_portal_steps``), whether the student has opened it
+  and, on the root, the course language the submission form offers (step Д).
 
 Closes the T4a gap: T3 built only ``GET /portal/materials/{id}`` (a URL for a
 KNOWN material id); there was no way for a portal session to enumerate courses
@@ -65,7 +65,7 @@ from course_supporter.api.schemas import (
 from course_supporter.auth.context import StudentContext
 from course_supporter.homework.test_doors import new_path_serves_tests
 from course_supporter.material_visibility import document_visible_to_student
-from course_supporter.models.source import AssignmentType, SourceType
+from course_supporter.models.source import AssignmentType, MaterialPurpose, SourceType
 from course_supporter.storage.course_node_repository import CourseNodeRepository
 from course_supporter.storage.document_summary_repository import (
     NO_SUMMARY_NAMES,
@@ -73,6 +73,9 @@ from course_supporter.storage.document_summary_repository import (
     SummaryNames,
 )
 from course_supporter.storage.homework_repository import HomeworkRepository
+from course_supporter.storage.material_opening_repository import (
+    MaterialOpeningRepository,
+)
 from course_supporter.storage.orm import (
     AuthoredDocument,
     CourseNode,
@@ -99,11 +102,6 @@ _COURSE_NOT_FOUND = "Course not found."
 
 # Lifecycle statuses that mean a review has been written.
 _REVIEWED_STATUSES = frozenset({"completed", "delivered"})
-# Terminal-error statuses (KD15 §1298): safety-violation (rejected) /
-# sanity-mismatch (mismatch) / processing-failure (failed). Surfaced as one
-# coarse "error" bucket in the overlay; the precise terminal lives in the
-# read-path detail.
-_ERROR_STATUSES = frozenset({"rejected", "mismatch", "failed"})
 
 
 @router.get("/portal/courses", response_model=list[PortalCourseListItem])
@@ -127,37 +125,21 @@ async def list_portal_courses(
     ]
 
 
-def _overlay_status(status: str) -> Literal["pending", "reviewed", "error"]:
-    """Map a lifecycle status to the coarse overlay status.
-
-    Three buckets: ``reviewed`` = a review is written (``completed`` /
-    ``delivered``); ``error`` = a terminal error (``rejected`` / ``mismatch`` /
-    ``failed``); ``pending`` = everything else, i.e. in-flight (``received`` /
-    ``safety_ok`` / ``sanity_ok`` / ``reviewing``). The overlay deliberately
-    carries only this coarse ``error`` bucket — the precise terminal (and any
-    human-readable reason) is the read-path detail's concern.
-    """
-    if status in _REVIEWED_STATUSES:
-        return "reviewed"
-    if status in _ERROR_STATUSES:
-        return "error"
-    return "pending"
-
-
 def _build_overlay(
     attempts: list[HomeworkSubmission],
     held_for_author: frozenset[uuid.UUID] = frozenset(),
 ) -> PortalSubmissionOverlay:
     """Overlay for ONE task from its attempts (newest-first).
 
-    ``submission_status`` is by the latest attempt; ``last`` is that attempt's
-    curated result; ``best`` is the highest-scored REVIEWED attempt with a
-    non-null score (pending / null-score attempts never compete) — absent when
-    there is no usable score yet. ``held_for_author`` — the attempts that wait
-    for their author's units (:func:`course_supporter.billing.held.waiting_for_author`).
+    ``presentation`` and ``last`` are about the latest attempt: what to say of
+    it and its curated result; ``best`` is the highest-scored REVIEWED attempt
+    with a non-null score (pending / null-score attempts never compete) — absent
+    when there is no usable score yet. ``held_for_author`` — the attempts that
+    wait for their author's units
+    (:func:`course_supporter.billing.held.waiting_for_author`).
     """
     if not attempts:
-        return PortalSubmissionOverlay(submission_status="none")
+        return PortalSubmissionOverlay()
     latest = attempts[0]
     last = PortalAttemptResult(
         score=latest.score,
@@ -166,9 +148,7 @@ def _build_overlay(
         ),
     )
     scored = [
-        s
-        for s in attempts
-        if _overlay_status(s.status) == "reviewed" and s.score is not None
+        s for s in attempts if s.status in _REVIEWED_STATUSES and s.score is not None
     ]
     best: PortalAttemptResult | None = None
     if scored:
@@ -180,7 +160,6 @@ def _build_overlay(
             ),
         )
     return PortalSubmissionOverlay(
-        submission_status=_overlay_status(latest.status),
         # The same answer the attempts list gives for this very attempt: one
         # source, so the tree and the list cannot phrase it differently.
         presentation=curated_presentation(
@@ -282,6 +261,8 @@ def _project_document(
     bases: dict[uuid.UUID, PortalTaskBase | None],
     facts: StepFacts = NO_FACTS,
     held_for_author: frozenset[uuid.UUID] = frozenset(),
+    *,
+    opened: bool = False,
 ) -> PortalMaterialItem:
     """Project one document to the curated item, attaching a task overlay.
 
@@ -314,6 +295,8 @@ def _project_document(
         source_type=doc.source_type,
         order=doc.order,
         task_type=doc.task_type,
+        # The column's CHECK holds it to the codes.
+        purpose=cast(MaterialPurpose | None, doc.purpose),
         base=bases.get(doc.id),
         overlay=overlay,
         # DD-SP-BD: the portal shows the test form only on this flag, so a
@@ -326,6 +309,7 @@ def _project_document(
         duration_sec=facts.duration_sec,
         slide_count=facts.slide_count,
         question_count=facts.question_count,
+        opened=opened,
     )
 
 
@@ -336,6 +320,7 @@ def _project_node(
     bases: dict[uuid.UUID, PortalTaskBase | None],
     published: Collection[uuid.UUID],
     facts: dict[uuid.UUID, StepFacts],
+    opened: Collection[uuid.UUID],
     *,
     course_language: str | None = None,
     held_for_author: frozenset[uuid.UUID] = frozenset(),
@@ -368,6 +353,7 @@ def _project_node(
             bases,
             facts.get(doc.id, NO_FACTS),
             held_for_author,
+            opened=doc.id in opened,
         )
         for doc in sorted(
             (
@@ -388,6 +374,7 @@ def _project_node(
             bases,
             published,
             facts,
+            opened,
             held_for_author=held_for_author,
         )
         for child in node.children
@@ -426,7 +413,8 @@ async def get_portal_course_materials(
     never leaks. Each document carries its task-vs-material ``kind``, what the
     step is before it is opened (:func:`load_step_facts`) and, for tasks, a
     submission overlay. The overlay is one query per course (no N+1), grouped by
-    the task anchor in Python; the facts are one query of each kind.
+    the task anchor in Python; the facts are one query of each kind, and so is
+    which of the documents this student has opened.
     """
     node_repo = CourseNodeRepository(session)
     root = await node_repo.get_by_id(root_id)
@@ -482,6 +470,9 @@ async def get_portal_course_materials(
         {doc.id for doc in documents}
     )
     facts = await load_step_facts(session, documents, published)
+    opened = await MaterialOpeningRepository(session).opened(
+        student.student_id, {doc.id for doc in documents}
+    )
 
     # get_subtree returns the roots of the loaded set; for a single course root
     # there is exactly one — the requested root. Its language rides along on
@@ -502,6 +493,7 @@ async def get_portal_course_materials(
         bases,
         published,
         facts,
+        opened,
         course_language=root.default_language,
         held_for_author=held,
     )

@@ -59,6 +59,24 @@ class MaterialRole(StrEnum):
     METHODOLOGICAL = "methodological"
 
 
+class MaterialPurpose(StrEnum):
+    """What a material is for in its section, in its author's word.
+
+    A code only: the words a person reads are the portal's. Independent of
+    :class:`SourceType` and :class:`AssignmentType` — a presentation may be the
+    notes of a lesson. The database's CHECK is built from the members.
+    """
+
+    LECTURE_VIDEO = "lecture_video"
+    SHORT_TEST = "short_test"
+    SLIDES = "slides"
+    NOTES = "notes"
+    LESSON_TEST = "lesson_test"
+    HOMEWORK = "homework"
+    EXTRA_HOMEWORK = "extra_homework"
+    TASK_DATA = "task_data"
+
+
 class MaterialState(StrEnum):
     """Derived state of a AuthoredDocument (not stored in DB).
 

@@ -64,6 +64,7 @@ async def shadow_review(
     stage_names: Sequence[str],
     path_stages: Mapping[str, LadderStage],
     submission_chars: int,
+    author_guide_chars: int = 0,
 ) -> None:
     """Estimate one submission on the new path (key: the submission)."""
 
@@ -74,6 +75,7 @@ async def shadow_review(
             settings=settings,
             catalog=load_catalog(),
             submission_chars=submission_chars,
+            author_guide_chars=author_guide_chars,
             at=at,
             inputs={"path_key": path_key},
         )

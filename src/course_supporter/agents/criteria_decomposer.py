@@ -17,13 +17,14 @@ schema/semantic violations raise :class:`StructuralRetryError` so the
 router's instructor-style retry + fallback kicks in; ladder exhaustion
 surfaces as :class:`LadderExhaustedError` for the caller to handle.
 
-The ladder's prompt is ``v4.md`` (task 13b, step 2, addendum 3): ``v3.md``
-— the ``v2.md`` form of task 08 plus ``scope`` on every item that gets a
-verdict (step 1) — plus one marked block of examples of ``scope``, in the same
-form. ``v3.md``, ``v2.md`` and ``v1.md`` (the ``{statement, evidence}`` pairs
-of the retired cache) stay in the tree for the register rows that name them —
-the stage kept its name, and the register tells the versions apart by
-``prompt_ref``.
+The ladder's prompt is ``v5.md`` (M-66): ``v4.md`` plus marked blocks with what
+the author gives the Mentor — the section's guide and the three fields of its
+description — each only when there is something in it. The earlier versions stay
+in the tree for the register rows that name them: ``v4.md`` (examples of
+``scope``, task 13b), ``v3.md`` (``scope`` on every item that gets a verdict),
+``v2.md`` (the form of task 08) and ``v1.md`` (the ``{statement, evidence}``
+pairs of the retired cache). The stage kept its name, and the register tells the
+versions apart by ``prompt_ref``.
 """
 
 from __future__ import annotations
@@ -100,6 +101,37 @@ def _validation_feedback(exc: ValidationError) -> str:
     )
 
 
+def read_composition(content: str, *, task_type: str) -> _CompositionResponse:
+    """The drafts an answer holds, checked as every rung's answer is.
+
+    Raises:
+        StructuralRetryError: The answer is not of the form, or names a check
+            method a ``task_type`` assignment does not admit; the message is
+            the feedback the rung is asked again with.
+    """
+    admitted = check_methods_for(task_type)
+    try:
+        response = _CompositionResponse.model_validate_json(content)
+    except ValidationError as exc:
+        raise StructuralRetryError(_validation_feedback(exc)) from exc
+    for index, draft in enumerate(response.criteria):
+        if draft.check_method not in admitted:
+            logger.warning(
+                "criteria_decomposition_validation_failed",
+                error_type="check_method_not_admitted",
+                error_msg=draft.check_method.value,
+                error_loc=f"criteria.{index}.check_method",
+            )
+            raise StructuralRetryError(
+                f"criteria.{index}.check_method is "
+                f"{draft.check_method.value!r}, which a {task_type!r} "
+                "assignment does not admit; use one of "
+                f"{sorted(method.value for method in admitted)}. "
+                "Regenerate the response."
+            )
+    return response
+
+
 class CriteriaDecomposerAgent:
     """Compose a task version's criteria list from the task in its course (D11)."""
 
@@ -139,8 +171,12 @@ class CriteriaDecomposerAgent:
         node_description: str,
         node_concepts: Sequence[str],
         root_concepts: Sequence[str],
+        author_guide: str = "",
+        learning_objectives: Sequence[str] = (),
+        success_criteria: Sequence[str] = (),
+        common_mistakes: Sequence[str] = (),
     ) -> CriteriaComposition:
-        """Compose one task version's criteria list in form 3 (``v4.md``).
+        """Compose one task version's criteria list in form 3 (``v5.md``).
 
         The model reads the task in its course (``TASK.md`` 3.2) and writes
         drafts; the code checks them, then assigns the identifiers and drops
@@ -166,6 +202,13 @@ class CriteriaDecomposerAgent:
                 when there is none — contradictions are sought against it.
             node_concepts: The main concepts of the task's node.
             root_concepts: The main concepts of the course root.
+            author_guide: The guide the author wrote for whoever reviews work
+                in the task's section, ``""`` when there is none.
+            learning_objectives: The section's field of that name.
+            success_criteria: The section's field of that name.
+            common_mistakes: The section's field of that name. The request
+                shows each of these four only when it is not empty; with none
+                of them it is byte for byte the request of ``v4.md``.
 
         Returns:
             The composition: criteria, contradictions for the author, and the
@@ -176,30 +219,10 @@ class CriteriaDecomposerAgent:
                 ``stop`` says whether it stopped at the output ceiling
                 (propagated for the caller to handle).
         """
-        admitted = check_methods_for(task_type)
         parsed: dict[str, _CompositionResponse] = {}
 
         def _validator(content: str) -> None:
-            try:
-                response = _CompositionResponse.model_validate_json(content)
-            except ValidationError as exc:
-                raise StructuralRetryError(_validation_feedback(exc)) from exc
-            for index, draft in enumerate(response.criteria):
-                if draft.check_method not in admitted:
-                    logger.warning(
-                        "criteria_decomposition_validation_failed",
-                        error_type="check_method_not_admitted",
-                        error_msg=draft.check_method.value,
-                        error_loc=f"criteria.{index}.check_method",
-                    )
-                    raise StructuralRetryError(
-                        f"criteria.{index}.check_method is "
-                        f"{draft.check_method.value!r}, which a {task_type!r} "
-                        "assignment does not admit; use one of "
-                        f"{sorted(method.value for method in admitted)}. "
-                        "Regenerate the response."
-                    )
-            parsed["response"] = response
+            parsed["response"] = read_composition(content, task_type=task_type)
 
         execution = StageExecution(
             stage=self._stage_config(),
@@ -218,6 +241,10 @@ class CriteriaDecomposerAgent:
             node_description=node_description,
             node_concepts=list(node_concepts),
             root_concepts=list(root_concepts),
+            author_guide=author_guide,
+            learning_objectives=list(learning_objectives),
+            success_criteria=list(success_criteria),
+            common_mistakes=list(common_mistakes),
         )
 
         response = parsed["response"]

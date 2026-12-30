@@ -32,14 +32,19 @@ import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 from typing import TYPE_CHECKING
 
 from sqlalchemy import select
 
 from course_supporter.billing import charging, ledger
+from course_supporter.billing.estimates import review_e_usd
 from course_supporter.billing.kinds import ActionKind
+from course_supporter.homework.author_guide import load_author_guide
+from course_supporter.homework.path_config import get_path_config, model_stages
 from course_supporter.models.source import AssignmentType
 from course_supporter.storage.orm import (
+    ActionCostEstimate,
     AuthoredDocument,
     HomeworkStatus,
     HomeworkSubmission,
@@ -77,19 +82,43 @@ async def price_of_held(
     """The units the held review's start needs.
 
     P the run was refused with — its estimate row (``action_cost_estimates``,
-    key: the submission); without a row, the threshold of a review priced at
-    its ceiling (:func:`.quotes.ceiling_threshold`, whoever pays): the task's
-    typical price, else ``available > 0``. A test: 0, it needs no units.
+    key: the submission) — while the author's guide is the size the row counted
+    (M-66). The row is written once and the next run counts the guide of its
+    own day, so after a change of the guide P is priced again, on the row's
+    work and stages: the old one would start the review only to be refused
+    again. What is charged stays capped at the row's P (:mod:`.charging`).
+
+    Without a row, or when E cannot be made, the threshold of a review priced
+    at its ceiling (:func:`.quotes.ceiling_threshold`, whoever pays): the
+    task's typical price, else ``available > 0``. A test: 0, it needs no units.
     """
     from course_supporter.billing.quotes import ceiling_threshold
 
     if task.task_type == AssignmentType.TEST.value:
         return 0
-    p_units = await charging.shown_price_units(
-        session, ActionKind.REVIEW, str(submission.id)
-    )
-    if p_units is not None:
-        return p_units
+    row = (
+        await session.execute(
+            select(ActionCostEstimate.p_units, ActionCostEstimate.inputs).where(
+                ActionCostEstimate.action_kind == ActionKind.REVIEW.value,
+                ActionCostEstimate.action_key == str(submission.id),
+            )
+        )
+    ).one_or_none()
+    if row is not None and row.p_units is not None:
+        guide = await load_author_guide(
+            session, task.id, tenant_id=submission.tenant_id
+        )
+        if guide.chars == row.inputs.get("author_guide_chars", 0):
+            return int(row.p_units)
+        e_usd = review_e_usd(
+            stage_names=row.inputs["stages"],
+            path_stages=model_stages(get_path_config()),
+            submission_chars=row.inputs["submission_chars"],
+            author_guide_chars=guide.chars,
+            fallback_usd=Decimal(0),  # logged alone: the threshold below stands
+        )
+        if e_usd is not None:
+            return charging.price_of(e_usd)
     return await ceiling_threshold(
         session,
         task=task,

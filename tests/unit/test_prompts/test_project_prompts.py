@@ -1,7 +1,7 @@
 """The project's two prompts, rendered from a recorded project (chain K4).
 
 ``prompts/criteria_evaluation_project/v1.md`` and
-``prompts/review_explanation_project/v1.md`` are rendered by the text
+``prompts/review_explanation_project/v2.md`` are rendered by the text
 stages' own executors, so each must take exactly its twin's variables and
 slots. Rendered on what the project's door really reads
 (``tests/_helpers/recorded_project.py``): the delta context lands whole in
@@ -33,12 +33,18 @@ from tests._helpers.recorded_project import STATS, UTILS, read_recorded_project
 _PROMPTS = Path(__file__).resolve().parents[3] / "prompts"
 
 _EVALUATION = "criteria_evaluation_project/v1.md"
-_EXPLANATION = "review_explanation_project/v1.md"
+_EXPLANATION = "review_explanation_project/v2.md"
 # Each twin is the text stage's prompt in force: the explanation's is v3 since
 # 2026-11-13 (v2 has the same variables and slots, so the twin moved with it).
 _TWINS = {
     _EVALUATION: "criteria_evaluation/v1.md",
     _EXPLANATION: "review_explanation/v3.md",
+}
+
+# What the project's prompt reads beyond its twin: the author's guide (M-66).
+_BEYOND_THE_TWIN: dict[str, set[str]] = {
+    _EVALUATION: set(),
+    _EXPLANATION: {"author_guide"},
 }
 
 # Every kind of file block the context's builder writes, and its own lines.
@@ -92,14 +98,14 @@ def _slot(text: str, tag: str) -> str:
 class TestTheSameExecutorRendersThem:
     @pytest.mark.parametrize("ref", sorted(_TWINS))
     def test_the_variables_are_the_twins(self, ref: str) -> None:
-        assert _variables(ref) == _variables(_TWINS[ref])
+        assert _variables(ref) == _variables(_TWINS[ref]) | _BEYOND_THE_TWIN[ref]
 
     @pytest.mark.parametrize("ref", sorted(_TWINS))
     def test_the_slots_are_the_twins(self, ref: str) -> None:
         own = load_prompt(ref, base_path=_PROMPTS)
         twin = load_prompt(_TWINS[ref], base_path=_PROMPTS)
-        assert slot_names(own.system, own.user, own.assistant) == slot_names(
-            twin.system, twin.user, twin.assistant
+        assert slot_names(own.system, own.user, own.assistant) == (
+            slot_names(twin.system, twin.user, twin.assistant) | _BEYOND_THE_TWIN[ref]
         )
 
 

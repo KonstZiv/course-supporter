@@ -74,6 +74,7 @@ from course_supporter.storage.orm import (
 from course_supporter.storage.task_criteria_list_repository import (
     TaskCriteriaListRepository,
 )
+from tests._helpers.author_guide import add_material
 from tests._helpers.billing_cleanup import drop_billing_of_tenant
 from tests._helpers.course_node_factory import make_root_course_node
 from tests._helpers.path_config import shipped_without_replies
@@ -1521,3 +1522,50 @@ class TestTheSameWorkInAnotherLanguage:
                 )
             ).all()
         assert len(stored) == 1  # the earlier attempt alone; nothing new
+
+
+# ── The author's guide in the price (M-66) ────────────────────────────
+
+
+async def _add_guide(
+    session_factory: async_sessionmaker[AsyncSession], world: World, chars: int
+) -> None:
+    """A guide of ``chars`` characters in the task's section, its name included."""
+    async with session_factory() as session:
+        await add_material(
+            session,
+            node_id=world.course_id,
+            root_id=world.course_id,
+            title="М",
+            text="х" * (chars - len("М\n\n")),
+        )
+        await session.commit()
+
+
+@pytest.mark.usefixtures("signed_in")
+class TestTheGuideInThePrice:
+    async def test_a_guide_raises_the_price_shown(
+        self, session_factory: async_sessionmaker[AsyncSession], world: World
+    ) -> None:
+        """By the file and by the typical size, over the route."""
+
+        async def typical() -> int:
+            async with _client() as client:
+                response = await client.post(
+                    f"/api/v1/portal/tasks/{world.task_id}/estimate"
+                )
+            price: int = response.json()["price_units"]
+            return price
+
+        without = (await _estimate_work(world))["price_units"], await typical()
+        await _add_guide(session_factory, world, 21_600)
+
+        with_guide = (await _estimate_work(world))["price_units"], await typical()
+
+        # 6 171 tokens at qwen3.7-max's 0.00165 $ per 1 000: 0.0102 $ of E,
+        # 11 units of P (margin 0.20, 900 units a dollar).
+        assert all(price > 0 for price in without)
+        assert [new - old for new, old in zip(with_guide, without, strict=True)] == [
+            pytest.approx(11, abs=1),
+            pytest.approx(11, abs=1),
+        ]

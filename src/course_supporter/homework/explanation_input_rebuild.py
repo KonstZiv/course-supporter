@@ -19,7 +19,10 @@ What is rebuilt, and from where:
       named on the submission, the student's preference, the task's language;
     * the work's text — the stored file through Stage 1 and the text
       assembler with the arguments the path runner's door gives them, for a
-      ``task`` or a ``short_task`` alone (a project has its own stages).
+      ``task`` or a ``short_task`` alone (a project has its own stages);
+    * beside them, the input of the task's composition (M-66) — by the
+      composition's own read (``composition_input.load_composition_input``),
+      as the course gives it now: a list composed earlier may have had another.
 
     What can make it differ from the input of the run: the task's summary
     re-ingested since, a student's preference changed since, the door's code
@@ -48,6 +51,11 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
 
+from course_supporter.homework.composition_input import (
+    CompositionInput,
+    load_composition_input,
+    load_finals,
+)
 from course_supporter.homework.doors import (
     assemble_submission_work,
     extract_document_text,
@@ -102,6 +110,7 @@ class Rebuilt:
 
     Attributes:
         shown: The agent's input, as the stage would build it now.
+        composition: The input the task's criteria would be composed from now.
         language_code: The language of the explanation (ISO 639-3).
         task_type: ``task`` or ``short_task``.
         stored_explanation: The explanation the stage kept, if any — the
@@ -112,6 +121,7 @@ class Rebuilt:
 
     submission_id: uuid.UUID
     shown: ExplanationInput
+    composition: CompositionInput
     language_code: str
     task_type: str
     stored_explanation: dict[str, Any] | None
@@ -168,12 +178,17 @@ async def rebuild_input(
         current_work=files,
         earlier_work=DoorsEarlierWork(s3),
     )
+    node_final, root_final = await load_finals(session, task_doc)
+    composition = await load_composition_input(
+        session, task_doc, node_final=node_final, root_final=root_final
+    )
     stored = await SubmissionVerdictRepository(session).get_explanation(
         tenant_id=submission.tenant_id, submission_id=submission.id
     )
     return Rebuilt(
         submission_id=submission.id,
         shown=shown,
+        composition=composition,
         language_code=language_code,
         task_type=task_doc.task_type,
         stored_explanation=None if stored is None else dict(stored.body),

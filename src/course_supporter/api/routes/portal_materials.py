@@ -16,6 +16,9 @@ material's anchor, and any access failure (unknown / soft-deleted / foreign
 tenant / not enrolled) collapses to a single generic 404 so the portal never
 leaks which materials exist outside the student's access. A test written in the
 system is no material to render and answers the same way (task 07b).
+
+A material given is recorded as opened by the student, once
+(``material_openings``); the course tree marks such steps.
 """
 
 from __future__ import annotations
@@ -25,6 +28,7 @@ from typing import Annotated, Final
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Path
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from course_supporter.api.deps import (
@@ -41,6 +45,9 @@ from course_supporter.storage.authored_document_repository import (
     AuthoredDocumentRepository,
 )
 from course_supporter.storage.course_node_repository import CourseNodeRepository
+from course_supporter.storage.material_opening_repository import (
+    MaterialOpeningRepository,
+)
 from course_supporter.storage.orm import AuthoredDocument
 from course_supporter.storage.s3 import S3Client
 from course_supporter.storage.student_enrollment_repository import (
@@ -139,6 +146,29 @@ async def _resolve_enrolled_material(
     return material
 
 
+async def _record_opening(
+    student: StudentContext, session: AsyncSession, authored_document_id: uuid.UUID
+) -> None:
+    """Record that the student opened the material, once and for good.
+
+    Called with the answer already made: a database that refuses the record
+    costs the student the mark, never the material.
+    """
+    try:
+        await MaterialOpeningRepository(session).record(
+            student_id=student.student_id, authored_document_id=authored_document_id
+        )
+        await session.commit()
+    except SQLAlchemyError as exc:
+        # The type alone: the error's text repeats the statement's parameters, the
+        # student among them. Closing the session rolls the transaction back.
+        logger.warning(
+            "material_opening_not_recorded",
+            authored_document_id=str(authored_document_id),
+            error=type(exc).__name__,
+        )
+
+
 @router.get(
     "/portal/materials/{authored_document_id}",
     response_model=PortalMediaResponse,
@@ -166,9 +196,18 @@ async def get_portal_material(
 
     presigned-GET URLs are issued fresh on every call (KD17); session lifetime
     beyond the TTL → page reload re-issues (seamless refresh is DD-6-B).
+
+    The first call that gives the student the material marks it as opened; a
+    later one changes nothing, and neither does a 404.
     """
     material = await _resolve_enrolled_material(student, session, authored_document_id)
+    answer = await _media(material, s3)
+    await _record_opening(student, session, authored_document_id)
+    return answer
 
+
+async def _media(material: AuthoredDocument, s3: S3Client) -> PortalMediaResponse:
+    """How to render the material, with fresh links to its files."""
     if material.source_type == "presentation":
         slide_keys = material.slide_keys or []
         slide_urls = [await s3.generate_presigned_get_url(key) for key in slide_keys]

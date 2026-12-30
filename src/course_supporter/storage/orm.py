@@ -61,7 +61,7 @@ from course_supporter.feedback_kinds import (
     FeedbackValue,
 )
 from course_supporter.llm.finish_reason import FinishReason
-from course_supporter.models.source import MaterialState
+from course_supporter.models.source import MaterialPurpose, MaterialState
 from course_supporter.reference_kinds import ReferenceKind, ReferenceState
 from course_supporter.remark_kinds import (
     COMMENT_MAX_CHARS,
@@ -100,6 +100,28 @@ class PendingJobNotLoadedError(RuntimeError):
 def _uuid7() -> uuid.UUID:
     """Generate a UUIDv7 (time-ordered) for use as default PK value."""
     return uuid.UUID(bytes=uuid7_lib.uuid7().bytes)
+
+
+def _nullable_in(column: str, values: type[StrEnum]) -> str:
+    """``CHECK`` body admitting NULL or one of an enum's values.
+
+    Built from the enum so the ORM cannot drift from the Python vocabulary;
+    the migration spells the same list out literally (a migration must not
+    change when the code later does), and the DB test writes every member.
+    """
+    listed = ", ".join(f"'{member.value}'" for member in values)
+    return f"{column} IS NULL OR {column} IN ({listed})"
+
+
+def _one_of(column: str, values: type[StrEnum]) -> str:
+    """``CHECK`` body admitting exactly one of an enum's values.
+
+    The NOT NULL twin of :func:`_nullable_in`, with the same contract: built
+    from the enum so the ORM cannot drift from the Python vocabulary, while
+    the migration spells the same list out literally.
+    """
+    listed = ", ".join(f"'{member.value}'" for member in values)
+    return f"{column} IN ({listed})"
 
 
 class Base(DeclarativeBase):
@@ -428,6 +450,10 @@ class AuthoredDocument(SoftDeleteMixin, Base):
             "raw_hash",
             postgresql_where=text("deleted_at IS NULL"),
         ),
+        CheckConstraint(
+            _nullable_in("purpose", MaterialPurpose),
+            name="ck_authored_documents_purpose",
+        ),
         {
             "comment": "Authored documents (vision §1.2): "
             "raw uploads of video / audio / presentation / text / web sources",
@@ -500,6 +526,15 @@ class AuthoredDocument(SoftDeleteMixin, Base):
         default=None,
         comment="Assignment type when material is a concrete task "
         "(test/short_task/task/project). NULL for regular materials.",
+    )
+    purpose: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+        default=None,
+        comment="What the material is for in its section, in its author's word "
+        "(MaterialPurpose). NULL: the author has not said, and the portal names "
+        "the step by the kind of the material. Not compared with source_type or "
+        "task_type. NOT in content_hash. CHECK-guarded.",
     )
     author_mentor_notes: Mapped[str | None] = mapped_column(
         Text,
@@ -1306,28 +1341,6 @@ class Job(SoftDeleteMixin, Base):
 # ──────────────────────────────────────────────
 # Observability
 # ──────────────────────────────────────────────
-
-
-def _nullable_in(column: str, values: type[StrEnum]) -> str:
-    """``CHECK`` body admitting NULL or one of an enum's values.
-
-    Built from the enum so the ORM cannot drift from the Python vocabulary;
-    the migration spells the same list out literally (a migration must not
-    change when the code later does), and the DB test writes every member.
-    """
-    listed = ", ".join(f"'{member.value}'" for member in values)
-    return f"{column} IS NULL OR {column} IN ({listed})"
-
-
-def _one_of(column: str, values: type[StrEnum]) -> str:
-    """``CHECK`` body admitting exactly one of an enum's values.
-
-    The NOT NULL twin of :func:`_nullable_in`, with the same contract: built
-    from the enum so the ORM cannot drift from the Python vocabulary, while
-    the migration spells the same list out literally.
-    """
-    listed = ", ".join(f"'{member.value}'" for member in values)
-    return f"{column} IN ({listed})"
 
 
 _FUNDS_ROW_COMMENT = (
@@ -2376,6 +2389,41 @@ class StudentEnrollment(Base):
             f"StudentEnrollment(id={self.id!r}, student_id={self.student_id!r}, "
             f"course_node_id={self.course_node_id!r})"
         )
+
+
+class MaterialOpening(Base):
+    """A material a student has opened in the portal, and when first.
+
+    A fact with no count and no duration: those are not collected. The student
+    alone is told of it — the course tree marks the steps already opened — and
+    it goes with their account (:mod:`course_supporter.student_deletion`).
+    """
+
+    __tablename__ = "material_openings"
+    __table_args__ = (
+        {
+            "comment": "Which materials a student has opened in the portal: one "
+            "row for a student and a material"
+        },
+    )
+
+    student_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("students.id", ondelete="CASCADE"),
+        primary_key=True,
+        comment="FK → Student.",
+    )
+    authored_document_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("authored_documents.id", ondelete="CASCADE"),
+        primary_key=True,
+        index=True,
+        comment="FK → the AuthoredDocument opened.",
+    )
+    first_opened_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        comment="When the student first opened the material, by the database's "
+        "clock. Opening it again changes nothing.",
+    )
 
 
 class PortalSignup(Base):

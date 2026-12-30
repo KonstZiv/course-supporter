@@ -127,6 +127,7 @@ def _mock_entry(
     # A column since task 07b, None for a document without a name; a bare
     # MagicMock would hand the response a mock instead.
     entry.title = None
+    entry.purpose = None
     # No columns of a document: the route reads them from its active summary.
     entry.summary_title = None
     entry.summary_description = None

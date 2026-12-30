@@ -69,8 +69,9 @@ Whose mark it is (task 13b, step 3, ratified 2026-12-09):
 Extending:
     The form is versioned: :data:`CRITERIA_FORM_VERSION` is stored with every
     list, and the form is the response contract of
-    ``prompts/criteria_decomposition/v3.md`` and of ``v4.md``, which adds
-    examples of ``scope`` and no field. A new form is a new prompt file,
+    ``prompts/criteria_decomposition/v3.md`` and of the two after it, which
+    add no field: ``v4.md`` — examples of ``scope``, ``v5.md`` — the author's
+    guide and expectations (M-66). A new form is a new prompt file,
     a new version number and readers that know both — never an in-place edit
     of this one, because lists composed in it stay in storage. Form 3 adds
     ``scope``, optional on the stored form, so one reader reads both 2 and 3.
@@ -568,7 +569,7 @@ class CriterionDraft(BaseModel):
     """A criterion as its composer writes it: everything but the identifiers.
 
     The model answers with one draft per criterion
-    (``prompts/criteria_decomposition/v4.md``, form 3). Identifiers and the
+    (``prompts/criteria_decomposition/v5.md``, form 3). Identifiers and the
     soft-descent mark are not fields — :func:`compose_criteria` assigns both —
     so a draft that brings its own is refused as an extra field rather than
     trusted; a mandatory point is ``{text, scope}``

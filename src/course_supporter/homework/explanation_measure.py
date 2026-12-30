@@ -42,13 +42,20 @@ The recorded input:
     ``work_blocks.MAX_CHANGE_CHARS`` characters); a record without it reads
     as an empty list — no previous attempt, or no change. A prompt of
     :data:`BEFORE_TASK_13B` never reads it: it is rendered from the input
-    without the list, as its stage sent it. So v5 and v6 — the pair measured
-    since (:data:`PROMPT_REFS`) — are measured side by side on the same
-    record, each from what its stage would send; the same pair of the stage
-    with replies (:data:`PROMPT_REFS_WITH_REPLIES`) is measured by the stand
-    of the replies, which adds the replies the record does not keep
+    without the list, as its stage sent it.
+
+    Since M-66 the record also keeps the author's guide (``author_guide``, only
+    when there is one). No prompt before M-66 has a slot for it, so each is
+    rendered as its stage sent it, from the same input. v6 and v7 — the pair
+    measured since (:data:`PROMPT_REFS`) — are measured side by side on the
+    same record; the same pair of the stage with replies
+    (:data:`PROMPT_REFS_WITH_REPLIES`) is measured by the stand of the replies,
+    which adds the replies the record does not keep
     (``homework/replies_measure.py``, ``scripts/measure_replies.py
     --explanation-prompt``).
+
+    Beside this input the recorder keeps the composition's
+    (``homework/composition_measure.py``).
 
 The request:
     Built by the real router (:class:`~course_supporter.llm.stage_router.StageRouter`)
@@ -69,7 +76,7 @@ Price:
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -85,13 +92,13 @@ from course_supporter.agents.review_explainer import (
 from course_supporter.criteria_kinds import VerdictValue
 from course_supporter.homework.criteria_form import Criterion
 from course_supporter.homework.criteria_verdicts import QuotePlace
+from course_supporter.homework.explanation_text import TextFault, fault_counts
 from course_supporter.homework.verdict_explanation import (
     CriterionFacts,
     ExplanationFacts,
     JudgedItem,
     PreviousRemark,
     example_limits,
-    read_explanation,
 )
 from course_supporter.llm.error_categories import (
     ErrorCategory,
@@ -124,24 +131,24 @@ STAGE_NAME: Final = "review_explanation"
 """The stage whose prompts are measured."""
 
 PROMPT_REFS: Final = (
-    "prompts/review_explanation/v5.md",
     "prompts/review_explanation/v6.md",
+    "prompts/review_explanation/v7.md",
 )
-"""The prompt before and its successor, in that order: v5, the ladder of
-hints (task 12b), and v6 — one cause, one remark, with the work's changed
-blocks (task 13b) — measured before v6 goes out, on the operator's word (a
-measurement is paid). Until task 13b: v4 and v5; until task 12b: v3 and v4."""
+"""The prompt before and its successor, in that order: v6 — one cause, one
+remark (task 13b) — and v7, which also reads the author's guide (M-66),
+measured before v7 goes out, on the operator's word (a measurement is paid).
+Until M-66: v5 and v6; until task 13b: v4 and v5; until task 12b: v3 and v4."""
 
 PROMPT_REFS_WITH_REPLIES: Final = (
-    "prompts/review_explanation/v6_with_replies.md",
     "prompts/review_explanation/v7_with_replies.md",
+    "prompts/review_explanation/v8_with_replies.md",
 )
 """The pair on the stage with replies (``review_explanation_with_replies``):
-v6_with_replies and its successor v7_with_replies — the remark the student
-answered, judged on its merit then (Z-5, 2026-12-19). Until Z-5 the pair was
-v5_with_replies and v6_with_replies. Its request needs the replies, which a
-record does not keep: the stand of the replies sends it
-(``homework/replies_measure.py``)."""
+v7_with_replies — the remark the student answered, judged on its merit then
+(Z-5) — and its successor v8_with_replies, which also reads the author's guide
+(M-66). Until M-66 the pair was v6_with_replies and v7_with_replies. Its
+request needs the replies, which a record does not keep: the stand of the
+replies sends it (``homework/replies_measure.py``)."""
 
 BEFORE_TASK_13: Final = frozenset(
     {
@@ -230,6 +237,8 @@ def record_of(
         record["input"]["hint_rungs"] = dict(shown.hint_rungs)
     if shown.work_changes:
         record["input"]["work_changes"] = list(shown.work_changes)
+    if shown.author_guide:
+        record["input"]["author_guide"] = shown.author_guide
     return record
 
 
@@ -273,6 +282,7 @@ def input_of(record: Mapping[str, Any]) -> ExplanationInput:
             for criterion_id, rung in data.get("hint_rungs", {}).items()
         },
         work_changes=tuple(str(line) for line in data.get("work_changes", ())),
+        author_guide=str(data.get("author_guide", "")),
     )
 
 
@@ -522,8 +532,35 @@ async def send_rendered_once(
     Raises:
         RuntimeError: As :func:`send_once`.
     """
-    config = first_rung(stage, prompt_ref)
-    entry = config.ladder[0]
+    return await send_execution_once(
+        StageExecution(
+            stage=first_rung(stage, prompt_ref),
+            stage_name=stage_name,
+            stop_on_output_ceiling=True,
+            money_ceiling_usd=stage.ceilings.money_usd,
+        ),
+        {**variables, "response_schema": response_schema},
+        registry=registry,
+        provider=provider,
+        prompt_base_path=prompt_base_path,
+    )
+
+
+async def send_execution_once(
+    execution: StageExecution,
+    variables: Mapping[str, Any],
+    *,
+    registry: ModelRegistryConfig,
+    provider: LLMProvider | None,
+    prompt_base_path: Path | None = None,
+) -> Sent:
+    """Run a stage of one rung once; ``variables`` is what its walk is given.
+
+    Raises:
+        RuntimeError: As :func:`send_once`.
+    """
+    [entry] = execution.stage.ladder
+    prompt_ref = execution.stage.prompt_ref
     spy = _Spy(provider)
     router = StageRouter(
         LadderConfig(),
@@ -532,20 +569,9 @@ async def send_rendered_once(
         prompt_base_path=prompt_base_path,
         max_retries_infrastructure=0,
     )
-    execution = StageExecution(
-        stage=config,
-        stage_name=stage_name,
-        stop_on_output_ceiling=True,
-        money_ceiling_usd=stage.ceilings.money_usd,
-    )
     failure: str | None = None
     try:
-        await execution.run(
-            router,
-            expects_json=True,
-            response_schema=response_schema,
-            **variables,
-        )
+        await execution.run(router, expects_json=True, **variables)
     except LadderExhaustedError as exhausted:
         failure = str(exhausted)
     if provider is None and spy.request is None:
@@ -574,6 +600,9 @@ class Measured:
         check: ``"agrees"`` when the answer agrees with the facts as the stage
             checks it, ``"refused: <reason>"`` when the stage would retry it,
             ``"no answer"`` without one.
+        text_faults: What the stage would ask the answer's texts again for
+            (:mod:`course_supporter.homework.explanation_text`); the summary
+            keeps their kinds and numbers alone.
     """
 
     label: str
@@ -593,6 +622,7 @@ class Measured:
     cost_kind: str | None
     tariff_window: str | None
     check: str
+    text_faults: tuple[TextFault, ...] = ()
 
     def as_json(self) -> dict[str, Any]:
         """The summary's entry: everything but the answer's text."""
@@ -613,6 +643,7 @@ class Measured:
             "cost_kind": self.cost_kind,
             "tariff_window": self.tariff_window,
             "check": self.check,
+            "text_faults": fault_counts(self.text_faults),
         }
 
 
@@ -650,9 +681,20 @@ def price_of(
 
 
 def measured(
-    sent: Sent, facts: ExplanationFacts, *, registry: ModelRegistryConfig
+    sent: Sent,
+    read: Callable[[str], object],
+    *,
+    registry: ModelRegistryConfig,
+    text_faults: Callable[[str], tuple[TextFault, ...]] = lambda _content: (),
 ) -> Measured:
-    """Price ``sent`` by the registry and check its answer against ``facts``."""
+    """Price ``sent`` by the registry and check its answer with ``read``.
+
+    ``read`` is the stage's own reading of an answer — for the explanation
+    ``read_explanation`` against the facts; it raises
+    :class:`StructuralRetryError` on an answer the stage would ask again for.
+    ``text_faults`` looks at the texts of an answer; a stage whose texts nobody
+    checks has none.
+    """
     request, response = sent.request, sent.response
     model = request.model if request is not None else ""
     cost_usd, cost_kind, window = price_of(sent, registry=registry)
@@ -674,15 +716,16 @@ def measured(
         cost_usd=cost_usd,
         cost_kind=cost_kind,
         tariff_window=window,
-        check=_check(content, facts),
+        check=_check(content, read),
+        text_faults=text_faults(content or ""),
     )
 
 
-def _check(content: str | None, facts: ExplanationFacts) -> str:
+def _check(content: str | None, read: Callable[[str], object]) -> str:
     if not content:
         return "no answer"
     try:
-        read_explanation(content, facts)
+        read(content)
     except StructuralRetryError as refusal:
         return f"refused: {refusal.feedback}"
     return "agrees"

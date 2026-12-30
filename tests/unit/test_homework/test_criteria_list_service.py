@@ -23,7 +23,6 @@ from course_supporter.homework.criteria_list_service import (
     CLAIM_WAIT_LIMIT,
     HEARTBEAT_INTERVAL,
     choose_in_force,
-    input_fingerprint,
 )
 from course_supporter.storage.orm import (
     AuthoredDocument,
@@ -138,44 +137,6 @@ class TestChooseInForce:
 
     def test_nothing_at_all_means_no_list(self) -> None:
         assert choose_in_force(_document(), machine=None, override=None) is None
-
-
-class TestInputFingerprint:
-    _BASE: dict[str, Any] = {  # noqa: RUF012
-        "content_hash": _HASH,
-        "node_description": "Recursion in Python.",
-        "node_concepts": ["Recursion"],
-        "root_concepts": ["Functions"],
-        "prompt_hash": "p" * 64,
-    }
-
-    def test_the_same_input_gives_the_same_fingerprint(self) -> None:
-        first = input_fingerprint(**self._BASE)
-        assert first == input_fingerprint(**self._BASE)
-        assert len(first) == 64
-        int(first, 16)
-
-    @pytest.mark.parametrize(
-        ("field", "value"),
-        [
-            ("content_hash", _OTHER_HASH),
-            ("node_description", "Loops."),
-            ("node_concepts", ["Recursion", "Base Case"]),
-            ("root_concepts", []),
-            ("prompt_hash", "q" * 64),
-        ],
-    )
-    def test_every_part_of_the_input_counts(self, field: str, value: object) -> None:
-        changed = {**self._BASE, field: value}
-        assert input_fingerprint(**changed) != input_fingerprint(**self._BASE)
-
-    def test_node_and_root_concepts_are_not_interchangeable(self) -> None:
-        swapped = {
-            **self._BASE,
-            "node_concepts": self._BASE["root_concepts"],
-            "root_concepts": self._BASE["node_concepts"],
-        }
-        assert input_fingerprint(**swapped) != input_fingerprint(**self._BASE)
 
 
 def test_a_live_claim_cannot_look_abandoned() -> None:

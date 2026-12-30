@@ -53,6 +53,7 @@ would change:
   student_credential_tokens          2 row(s)  [deleted]
   portal_signups                     2 row(s)  [deleted]
   student_enrollments                1 row(s)  [deleted]
+  material_openings                  0 row(s)  [deleted]
   homework_submissions               1 row(s)  [student_note, webhook_url]
   remark_comments                    1 row(s)  [body (the student's replies)]
   student_feedback                   1 row(s)  [text]
@@ -144,7 +145,8 @@ to delete, run the same command with --execute (and without --dry-run)
    Мова інтерфейсу й рецензій, позначка «18+» і позначка тестового студента лишаються —
    вони нікого не ідентифікують.
 3. **Записи на курси видалено** — як тоді, коли автор знімає студента з курсу (запис — це
-   доступ, не історія; подачі прив'язані до завдання, а не до запису).
+   доступ, не історія; подачі прив'язані до завдання, а не до запису). Разом із ними
+   видалено позначки, які матеріали студент відкривав і коли вперше (`material_openings`).
 4. **Особисте поза роботою затерто:** коментар чи питання до подачі (`student_note`) → NULL;
    власна адреса вебхука подачі (`webhook_url`) → NULL — вона може називати студента, а
    завершена робота вдруге не доставляється; тексти реплік студента на зауваження →
@@ -303,6 +305,7 @@ to delete, run the same command with --execute (and without --dry-run)
 | `portal_signups` незавершені з поштою, яку студент не підтвердив | може бути чужа | не чіпає; кількість у пробному запуску |
 | утримані й застряглі подачі: `homework_submissions.status`, `error_message`; їхні резерви (`billing_reservations`) | облік | `rejected`, `cancelled_account_deleted`; звільнити |
 | `student_enrollments` | доступ | видалити |
+| `material_openings` (які матеріали студент відкрив і коли вперше) | особисте поза роботою | видалити |
 | `homework_submissions.student_note`, `webhook_url`; `remark_comments.body` (лише студента), `student_feedback.text` | особисте поза роботою | NULL / маркер |
 | репліки студента в пізніших рецензіях: `review_result.replies[].said`, той самий текст у `review_markdown` | особисте поза роботою | маркер |
 | `external_service_calls.input_text`, `output_text` викликів для подач студента | особисте поза роботою (коментар, репліки дослівно) | маркер |

@@ -64,7 +64,7 @@ from course_supporter.remark_kinds import CommentAuthor, CommentKind, CommentTop
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _EVALUATION = "prompts/criteria_evaluation/v1_with_replies.md"
-_EXPLANATION = "prompts/review_explanation/v7_with_replies.md"
+_EXPLANATION = "prompts/review_explanation/v8_with_replies.md"
 # The prompt the evaluation's stage with replies reads since task 13, K4.
 _EVALUATION_STAGE = "prompts/criteria_evaluation/v2_with_replies.md"
 
@@ -87,9 +87,12 @@ _EVALUATION_STAGE = "prompts/criteria_evaluation/v2_with_replies.md"
 # (b11987aa…) stays pinned as history in test_calibrated_prompts_unchanged.py.
 # Edited in place by the acceptance of #784 (M-53), before the roll-out: the line
 # of a cut list of changes (before: 2987f9f6…).
+# Moved on purpose to v8_with_replies by M-66 (2026-12-28): the author's guide;
+# v7_with_replies (7354da17…) stays pinned as history in
+# test_calibrated_prompts_unchanged.py.
 _NEW = {
     _EVALUATION: "5b90a8c0161c3c5806f75923489a768f818db368c51977a32070d5e2d3fe4865",
-    _EXPLANATION: "7354da175424f3589830c795d74501868caccbd4a39a55933a886977dc9ef30a",
+    _EXPLANATION: "07f384ee8612cfe65798d4a4b2355ad1ecabf282a168ff40a940cde1d36dea5b",
 }
 # sha256 of every prompt the other paths read, as on main before 12a K4; the
 # project's prompts as in project chain K8 (2026-11-22); the text types'
@@ -97,7 +100,9 @@ _NEW = {
 # from v4 to v5 by task 12b (2026-12-03) — v5 re-taken the same day, its rungs
 # 2 and 3 sharpened (before: 075d9e87…), and from v5 to v6 by task 13b, step 2
 # (2026-12-07; v5: eeacf41f…) — and their evaluation from v1 to v2 by task 13,
-# K4 (2026-11-23).
+# K4 (2026-11-23). The explanations moved on purpose by M-66 (2026-12-28), which
+# shows them the author's guide: the text types' from v6 (39d129b8…) to v7, the
+# project's from v1 (c7d933ba…) to v2.
 _CALIBRATED = {
     "prompts/safety_check/v2.md": (
         "04d5a1d0ddb18b58506a963e1744640c8aaca95340f37c7d68372702822ac9b7"
@@ -108,14 +113,14 @@ _CALIBRATED = {
     "prompts/criteria_evaluation/v2.md": (
         "0abf6466df31c8d2ac3c6ef356d74bfbb845af72c12010f3935103e9c45e8242"
     ),
-    "prompts/review_explanation/v6.md": (
-        "39d129b8d6e2292a3fdcd066f5cf63b9c58e06d467e510efc7b5e0bfef45781a"
+    "prompts/review_explanation/v7.md": (
+        "dd662c1f9277a1386eaeeabef4a14446c7c1ef3372a1baf509a879ca1e6d3b7d"
     ),
     "prompts/criteria_evaluation_project/v1.md": (
         "bcb9cdc0ebb8527d343ce4bd6b4e80427f1f2409f73c1e1ac5748d5032b6b9b7"
     ),
-    "prompts/review_explanation_project/v1.md": (
-        "c7d933baa239583991e3404be08a1f306bd7cf84b47c5e799a5fc5ab8ea82c3c"
+    "prompts/review_explanation_project/v2.md": (
+        "28f8fbc4da23d5e0374b90c617210ab69286efc4c87f4cbca7ff5b452c6d1ba1"
     ),
 }
 _WITH_REPLIES = {
@@ -290,6 +295,7 @@ class TestTheNewPrompts:
             "assignment_title",
             "assignment_description",
             "assignment_text",
+            "author_guide",
             "result",
             "verdicts",
             "course_links",
@@ -390,23 +396,25 @@ class TestEveryOtherPathIsAsItWas:
             }
 
     @pytest.mark.parametrize(
-        ("name", "twin"),
+        ("name", "twin", "money"),
         [
-            ("criteria_evaluation_with_replies", "criteria_evaluation"),
-            ("review_explanation_with_replies", "review_explanation"),
+            ("criteria_evaluation_with_replies", "criteria_evaluation", (0.55, 0.55)),
+            ("review_explanation_with_replies", "review_explanation", (0.28, 0.26)),
         ],
     )
     def test_a_new_stage_is_its_twin_but_for_the_prompt(
-        self, config: PathConfig, name: str, twin: str
+        self, config: PathConfig, name: str, twin: str, money: tuple[float, float]
     ) -> None:
         stage, base = config.stages[name], config.stages[twin]
         assert isinstance(stage, ModelStage)
         assert isinstance(base, ModelStage)
 
-        assert stage.model_dump(exclude={"prompt_ref"}) == base.model_dump(
-            exclude={"prompt_ref"}
-        )
+        # The money too for the evaluation; the explanation's is its own since
+        # the author's guide (M-66): 0.28 beside its twin's 0.26.
+        own = {"prompt_ref": True, "ceilings": {"money_usd"}}
+        assert stage.model_dump(exclude=own) == base.model_dump(exclude=own)
         assert stage.prompt_ref != base.prompt_ref
+        assert (stage.ceilings.money_usd, base.ceilings.money_usd) == money
 
     def test_the_calibrated_stages_variables_have_no_replies(self) -> None:
         shown = criteria_evaluator.EvaluationInput(

@@ -571,8 +571,9 @@ class TestTheExplanationWithReplies:
         # v6_with_replies, v5's with one cause, one remark and the list of the
         # work's changed blocks — empty here, a first attempt; since Z-5
         # (2026-12-19): v7_with_replies, v6's with the remark the student
-        # answered, judged on its merit then.
-        assert request["prompt_ref"] == "prompts/review_explanation/v7_with_replies.md"
+        # answered, judged on its merit then; since M-66 (2026-12-28):
+        # v8_with_replies, v7's with the author's guide — none here.
+        assert request["prompt_ref"] == "prompts/review_explanation/v8_with_replies.md"
         assert request["render"]["work_changes"] == []
         assert "replies" in request["schema"]["properties"]
         result = request["render"]["result"]

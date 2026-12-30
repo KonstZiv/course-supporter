@@ -84,6 +84,7 @@ from course_supporter.funds_port import (
 )
 from course_supporter.homework.attempt_dedup import repeat_unchanged_review
 from course_supporter.homework.attempt_ledger import record_attempt
+from course_supporter.homework.author_guide import AuthorGuide, load_author_guide
 from course_supporter.homework.doors import DoorReading
 from course_supporter.homework.earlier_review import DoorsEarlierWork
 from course_supporter.homework.evaluator_version import evaluator_version
@@ -849,6 +850,16 @@ async def _run_path(
         # the model stages of the path alone.
         priced = model_stages(config)
         stage_names = [name for name in choice.stages if name in priced]
+        # The author's guide the explanation will be shown (M-66), by the
+        # function the price shown before the submission read it by. A path
+        # that calls no model has nothing to price it on.
+        guide = (
+            await load_author_guide(
+                session, submission.authored_document_id, tenant_id=submission.tenant_id
+            )
+            if stage_names
+            else AuthorGuide()
+        )
         await shadow_review(
             session_factory=ctx["session_factory"],
             submission_id=submission.id,
@@ -858,6 +869,7 @@ async def _run_path(
             stage_names=stage_names,
             path_stages=priced,
             submission_chars=len(submission_text),
+            author_guide_chars=guide.chars,
         )
         # ── The first funds question, before anything is paid for ──
         # E itself, computed in memory by the estimate's own function: a lost
@@ -873,6 +885,7 @@ async def _run_path(
                 stage_names=stage_names,
                 path_stages=priced,
                 submission_chars=len(submission_text),
+                author_guide_chars=guide.chars,
                 fallback_usd=Decimal(str(ceiling)),
             ),
         )

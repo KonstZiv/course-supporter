@@ -36,6 +36,9 @@ Steps:
        link. No row kept — a path that did not search — shows none.
     4. One request; the answer is checked against the facts on every rung, and
        one that disagrees is retried with the reason (``PRE-FLIGHT.md`` 9.7).
+       Its texts are looked at too, and asked for again once: code of the
+       author's guide, letters of another script (M-66,
+       :mod:`~course_supporter.homework.explanation_text`).
     5. An identifier the answer names that was not shown for that criterion
        is cut, and each cut leaves a row in the call register without a
        model call (``action = course_link_fabricated``; identifiers only). It
@@ -87,6 +90,16 @@ One cause, one remark (task 13b, step 2):
     names a shared cause best and a short reference to it on the others. The
     form of the answer and its check are the same: a remark on every
     criterion not met.
+
+The author's guide (M-66):
+    On every stage the request also shows the guide the author wrote for
+    whoever reviews work in the task's section, when there is one
+    (:func:`~course_supporter.homework.author_guide.load_author_guide`; the
+    prompts ``v7.md``, ``v8_with_replies.md`` and the project's ``v2.md``). It
+    is advice on how to write — the tone, what to praise, what has not been
+    taught yet. The evaluation stage never reads it, so no verdict and no
+    score can come from it. It is the guide as it stands when the stage runs,
+    read by the function the price of the review reads it by.
 
 The student's replies (task 12a, K4):
     On ``review_explanation_with_replies`` alone — the switch by the stage's
@@ -140,6 +153,7 @@ from course_supporter.agents.review_explainer import (
     ShownLink,
 )
 from course_supporter.criteria_kinds import VerdictItemKind
+from course_supporter.homework.author_guide import load_author_guide
 from course_supporter.homework.course_link_position import link_position
 from course_supporter.homework.course_links import FoundCourseLinks
 from course_supporter.homework.earlier_review import (
@@ -430,8 +444,9 @@ async def explanation_input(
 
     Steps 1-3 of the module and the language: the verdict rows, the list they
     were judged against, the facts, the course links the search step kept,
-    the task's texts. It only reads — no write, no model call — so the same
-    input can be rebuilt outside the stage, from the rows a submission left.
+    the task's texts, the author's guide. It only reads — no write, no model
+    call — so the same input can be rebuilt outside the stage, from the rows a
+    submission left.
 
     Args:
         session: Where the rows are read.
@@ -488,6 +503,9 @@ async def explanation_input(
     title, description, text = await load_task_context(
         session, submission.authored_document_id
     )
+    guide = await load_author_guide(
+        session, submission.authored_document_id, tenant_id=submission.tenant_id
+    )
     shown = ExplanationInput(
         task_title=title,
         task_description=description,
@@ -496,6 +514,7 @@ async def explanation_input(
         submission_text=submission_text,
         language=display_name(code),
         course_links=shown_links,
+        author_guide=guide.text,
     )
     if text_type:
         shown = replace(

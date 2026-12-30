@@ -41,6 +41,11 @@ from course_supporter.api.deps import get_arq_redis, get_current_tenant
 from course_supporter.auth.context import TenantContext
 from course_supporter.billing import admin, charging, ledger
 from course_supporter.billing.accounts import get_or_create_author_account
+from course_supporter.billing.estimates import criteria_decomposition_task_chars
+from course_supporter.homework.composition_input import (
+    load_composition_input,
+    load_finals,
+)
 from course_supporter.homework.criteria_edit_service import (
     AWAITING_FIRST_SUBMISSION_MESSAGE,
     CriteriaReasonCode,
@@ -84,6 +89,7 @@ from course_supporter.storage.task_criteria_list_repository import (
     TaskCriteriaListRepository,
 )
 from course_supporter.workers.criteria_compose import arq_compose_criteria
+from tests._helpers.author_guide import GUIDE_TEXT, add_material
 from tests._helpers.billing_cleanup import drop_billing_of_tenant
 from tests._helpers.course_node_factory import make_root_course_node
 
@@ -2118,6 +2124,49 @@ class TestTheAuthorsThreshold:
         }
         queue.enqueue_job.assert_not_awaited()
         assert await _composition_jobs(session_factory, world["text_task"]) == []
+
+    async def test_the_guide_and_the_fields_are_in_what_the_author_is_asked(
+        self,
+        client: tuple[AsyncClient, Callable[[TenantContext], None]],
+        world: dict[str, uuid.UUID],
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The size is the one the composition reserves on, guide and all (M-66)."""
+        asked: list[int] = []
+
+        def recorded(*, task_chars: int, **_: object) -> Decimal:
+            asked.append(task_chars)
+            return _PRICE_USD
+
+        monkeypatch.setattr(
+            "course_supporter.homework.criteria_edit_service.preparation_e_usd",
+            recorded,
+        )
+        await _processed(session_factory, world["text_task"])
+        ac, _ = client
+        path = _compose_path(world["text_task"])
+        assert (await ac.post(path)).status_code == 402
+        async with session_factory() as session:
+            task = await session.get(AuthoredDocument, world["text_task"])
+            assert task is not None
+            await add_material(
+                session, node_id=task.course_node_id, root_id=task.course_root_id
+            )
+            await session.commit()
+
+        assert (await ac.post(path)).status_code == 402
+
+        without, with_guide = asked
+        assert with_guide - without == len(f"Методичка\n\n{GUIDE_TEXT}")
+        async with session_factory() as session:
+            task = await session.get(AuthoredDocument, world["text_task"])
+            assert task is not None
+            node_final, root_final = await load_finals(session, task)
+            given = await load_composition_input(
+                session, task, node_final=node_final, root_final=root_final
+            )
+        assert criteria_decomposition_task_chars(given) == with_guide
 
     async def test_an_author_with_enough_units_is_queued(
         self,

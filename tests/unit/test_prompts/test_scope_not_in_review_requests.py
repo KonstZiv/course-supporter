@@ -272,10 +272,13 @@ def test_the_premise_the_marks_are_there() -> None:
 # model's, the answer on the work opens with how it was understood (rules
 # 15 -> 16) — before: ev1:5a48cf54eb7127a7 for both text types,
 # ev1:0cd2c718260af00c for the project.
+# Moved on purpose by M-66 (2026-12-28): the prompts of the three explanation
+# stages, which show the author's guide (the rules stay 16) — before:
+# ev1:c0f0abf1f6a48a2d for both text types, ev1:76573d932ca066aa for the project.
 _EVALUATOR_VERSIONS_ON_MAIN = {
-    AssignmentType.SHORT_TASK: "ev1:c0f0abf1f6a48a2d",
-    AssignmentType.TASK: "ev1:c0f0abf1f6a48a2d",
-    AssignmentType.PROJECT: "ev1:76573d932ca066aa",
+    AssignmentType.SHORT_TASK: "ev1:d2bd41373ae2598d",
+    AssignmentType.TASK: "ev1:d2bd41373ae2598d",
+    AssignmentType.PROJECT: "ev1:e6d4317b9f5a1e75",
 }
 _VERDICT_RULES_VERSION_ON_MAIN = 16
 

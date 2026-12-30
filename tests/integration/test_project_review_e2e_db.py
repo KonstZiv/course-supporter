@@ -66,6 +66,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from structlog.testing import capture_logs
 
 from course_supporter.api.tasks import arq_process_homework
 from course_supporter.config import get_settings
@@ -136,6 +137,7 @@ from course_supporter.storage.s3 import S3Client
 from course_supporter.storage.task_criteria_override_repository import (
     TaskCriteriaOverrideRepository,
 )
+from tests._helpers.author_guide import GUIDE_MARK, add_material
 from tests._helpers.course_node_factory import make_root_course_node
 from tests._helpers.priced import priced_exact
 from tests._helpers.recorded_project import (
@@ -809,6 +811,29 @@ class TestAFirstSubmissionOfAProject:
         assert work == first.variables["submission_text"]
         # The list in force reached the prompt.
         assert [c["id"] for c in first.variables["criteria"]] == ["c1", "c2", "c3"]
+
+    async def test_the_authors_guide_reaches_the_explanation_alone(
+        self, walk: _Walk, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """M-66: in the text of the review; not in the evaluation nor its
+        repeat, nor in any other request, nor in the log."""
+        async with session_factory() as session:
+            await add_material(
+                session,
+                node_id=walk.world["lesson_id"],
+                root_id=walk.world["root_id"],
+                order=9,
+            )
+            await session.commit()
+
+        with capture_logs() as logs:
+            await walk.run(PROJECT)
+
+        assert len(walk.router.asked(PROJECT_CRITERIA_EVALUATION)) == 2
+        assert [
+            r.stage for r in walk.router.requests if GUIDE_MARK in r.system + r.user
+        ] == [PROJECT_REVIEW_EXPLANATION]
+        assert GUIDE_MARK not in repr(logs)
 
     async def test_the_verdicts_the_quote_of_the_base_and_the_place(
         self, walk: _Walk, session_factory: async_sessionmaker[AsyncSession]

@@ -3,7 +3,8 @@
 Read the list — the model's, the author's edit, the one in force and the
 contradictions the model found — replace the edit whole, reset it, ask for the
 list to be composed before any student's submission does it or composed again
-(M-67), and keep the criteria of the task's earlier text. The author panel's
+(M-67), and keep the criteria of the task's earlier text; and the same reading
+and the same composition for a whole section at once. The author panel's
 criteria screen (course-supporter-ui, ``CriteriaEditorPage``) calls these same
 routes; an author may also use an HTTP client.
 
@@ -36,10 +37,16 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from course_supporter.api.deps import get_arq_redis, get_session
+from course_supporter.api.routes._portal_shared import material_label
 from course_supporter.api.schemas import (
     CriteriaInForceResponse,
     CriteriaOverrideRequest,
     CriteriaViewResponse,
+    SectionComposeResponse,
+    SectionCompositions,
+    SectionCriteriaResponse,
+    SectionTaskCriteria,
+    SkippedComposition,
     criteria_views,
 )
 from course_supporter.auth.context import TenantContext
@@ -49,16 +56,28 @@ from course_supporter.billing.quotes import UnitsRefusedError
 from course_supporter.enqueue import enqueue_criteria_composition
 from course_supporter.homework.criteria_edit_service import (
     ComposeAction,
+    ComposeScope,
     CriteriaEditService,
     CriteriaRefusedError,
+    CriteriaSection,
     CriteriaView,
+    SectionTask,
+    SkipReason,
+    price_of_all,
 )
 from course_supporter.homework.path_continuation import resume_awaiting_criteria
 from course_supporter.homework.reference_service import GenerationInProgressError
+from course_supporter.jobs.job_type import JOB_SUBJECT_TYPE, JobType
 from course_supporter.storage.authored_document_repository import (
     AuthoredDocumentRepository,
 )
 from course_supporter.storage.course_node_repository import CourseNodeRepository
+from course_supporter.storage.document_summary_repository import (
+    NO_SUMMARY_NAMES,
+    DocumentSummaryRepository,
+)
+from course_supporter.storage.job_repository import JobRepository
+from course_supporter.storage.orm import CourseNode
 
 logger = structlog.get_logger()
 
@@ -373,6 +392,161 @@ async def delete_criteria_override(
         view=view,
     )
     return _response(view)
+
+
+@router.get("/nodes/{node_id}/criteria")
+async def get_section_criteria(
+    node_id: uuid.UUID,
+    tenant: PrepDep,
+    session: SessionDep,
+) -> SectionCriteriaResponse:
+    """The criteria of a section's tasks, those of nested sections included (M-67).
+
+    The root of a course is the whole course. A test is checked by its key and
+    is not listed. ``missing`` and ``changed`` are what the two buttons of
+    ``POST …/criteria/compose`` would compose now, and their price: a task is
+    in one of them at most. The state of the work is read here too: the page
+    may be closed meanwhile. Reading writes nothing.
+
+    **404** ``Node not found`` for a section that is not there or not this
+    tenant's.
+    """
+    node = await _require_tenant_node(session, node_id, tenant.tenant_id)
+    section = await CriteriaEditService(session).read_section(node)
+    names = await DocumentSummaryRepository(session).active_names(
+        [task.document.id for task in section.tasks]
+    )
+    return SectionCriteriaResponse(
+        tasks=[
+            _section_task(task, names.get(task.document.id, NO_SUMMARY_NAMES).title)
+            for task in section.tasks
+        ],
+        missing=_compositions(section, ComposeScope.MISSING),
+        changed=_compositions(section, ComposeScope.CHANGED),
+        composing=section.composing,
+        charging_enabled=section.charging_enabled,
+        available_units=section.available_units,
+    )
+
+
+@router.post("/nodes/{node_id}/criteria/compose", status_code=202)
+async def compose_section_criteria(
+    node_id: uuid.UUID,
+    scope: ComposeScope,
+    tenant: PrepDep,
+    session: SessionDep,
+    arq: ArqDep,
+) -> SectionComposeResponse:
+    """Compose the lists of a section's tasks: those missing, or those outdated.
+
+    Exactly the tasks and the price ``GET`` shows under the same name. Each is
+    queued, charged and composed as its own button would do it — the first list
+    of a task, or a new one while the old is in force — one after another; one
+    that fails does not stop the rest.
+
+    * **202** with what is queued, what is not and why (``composing``,
+      ``task_busy``, ``task_not_ready``, ``author_edit``), and the price of the
+      queued. Pressed again, it queues nothing twice; with nothing to compose,
+      ``queued`` is empty.
+    * **402** ``insufficient_units`` when the author cannot cover the whole
+      sum: nothing is queued. An author with credit, or charging off, is not
+      checked.
+    * **404** ``Node not found``, as for the reading.
+    """
+    node = await _require_tenant_node(session, node_id, tenant.tenant_id)
+    service = CriteriaEditService(session)
+    section = await service.read_section(node)
+    chosen = section.to_compose(scope)
+    skipped = section.passed_over(scope)
+    if chosen:
+        try:
+            await service.require_units_for_section(node, price_of_all(chosen))
+        except UnitsRefusedError as exc:
+            raise HTTPException(status_code=402, detail=exc.detail_body()) from exc
+    # The ids before the first write: a refused insert rolls the session back,
+    # and a document cannot be read from after that. A reading is plain values.
+    wanted = [(task.document.id, task) for task in chosen]
+    queued: dict[uuid.UUID, SectionTask] = {}
+    for document_id, task in wanted:
+        try:
+            await enqueue_criteria_composition(
+                redis=arq,
+                session=session,
+                tenant_id=tenant.tenant_id,
+                authored_document_id=document_id,
+                again=task.view.in_force is not None,
+            )
+        except IntegrityError:
+            # Another job took the task's one slot since the reading.
+            await session.rollback()
+            skipped[document_id] = await _taken_by(session, document_id)
+        else:
+            queued[document_id] = task
+    logger.info(
+        "criteria_section_composition_requested",
+        node_id=str(node_id),
+        scope=scope.value,
+        queued=len(queued),
+        skipped=len(skipped),
+    )
+    return SectionComposeResponse(
+        queued=list(queued),
+        skipped=[
+            SkippedComposition(document_id=document_id, reason=reason)
+            for document_id, reason in skipped.items()
+        ],
+        price_units=price_of_all(queued.values()),
+    )
+
+
+async def _require_tenant_node(
+    session: AsyncSession, node_id: uuid.UUID, tenant_id: uuid.UUID
+) -> CourseNode:
+    """The tenant's live section, or the one 404 for a missing or a foreign one."""
+    node = await CourseNodeRepository(session).get_by_id_for_tenant(node_id, tenant_id)
+    if node is None or node.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="Node not found")
+    return node
+
+
+async def _taken_by(session: AsyncSession, document_id: uuid.UUID) -> SkipReason:
+    """Which job holds the task's slot: a composition, or some other work."""
+    job = await JobRepository(session).get_inflight_job_for_subject(
+        JOB_SUBJECT_TYPE[JobType.CRITERIA_COMPOSITION], document_id
+    )
+    if job is not None and job.job_type == JobType.CRITERIA_COMPOSITION.value:
+        return SkipReason.COMPOSING
+    return SkipReason.TASK_BUSY
+
+
+def _compositions(section: CriteriaSection, scope: ComposeScope) -> SectionCompositions:
+    tasks = section.to_compose(scope)
+    return SectionCompositions(count=len(tasks), price_units=price_of_all(tasks))
+
+
+def _section_task(task: SectionTask, summary_title: str | None) -> SectionTaskCriteria:
+    """One row of the section; the task is named as the course's tree names it."""
+    document, view = task.document, task.view
+    return SectionTaskCriteria(
+        document_id=document.id,
+        node_id=document.course_node_id,
+        title=material_label(
+            title=document.title,
+            summary_title=summary_title,
+            filename=document.filename,
+            source_type=document.source_type,
+            order=document.order,
+        ),
+        task_type=document.task_type or "",
+        status=view.status,
+        reason_code=view.reason_code,
+        input_changed=view.input_changed,
+        previous_criteria=view.previous_criteria,
+        author_edit=view.author is not None,
+        composing_again=view.composing_again,
+        submissions_closed=view.submissions_closed,
+        compose_price_units=view.compose_price_units,
+    )
 
 
 def _response(view: CriteriaView) -> CriteriaViewResponse:

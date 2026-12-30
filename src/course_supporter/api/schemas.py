@@ -28,6 +28,7 @@ from course_supporter.feedback_kinds import FeedbackKind, FeedbackValue
 from course_supporter.homework.criteria_edit_service import (
     CriteriaReasonCode,
     CriteriaStatus,
+    SkipReason,
 )
 from course_supporter.homework.criteria_form import (
     MAX_CONCEPTS,
@@ -1504,6 +1505,76 @@ class CriteriaViewResponse(BaseModel):
             "``true`` — the section's guide is longer than 30 000 characters: "
             "the Mentor reads only its beginning."
         )
+    )
+
+
+class SectionTaskCriteria(BaseModel):
+    """One task of a section: what the author's list of criteria shows of it (M-67).
+
+    Each field is the one of :class:`CriteriaViewResponse` by the same name.
+    """
+
+    document_id: uuid.UUID
+    node_id: uuid.UUID
+    title: str
+    task_type: str
+    status: CriteriaStatus
+    reason_code: CriteriaReasonCode | None
+    input_changed: bool | None
+    previous_criteria: bool
+    author_edit: bool = Field(description="The author's edit is in force.")
+    composing_again: bool
+    submissions_closed: bool
+    compose_price_units: int | None
+
+
+class SectionCompositions(BaseModel):
+    """What one of the section's two buttons would compose now, and its price."""
+
+    count: int = Field(ge=0)
+    price_units: int | None = Field(
+        description=(
+            "The sum of the tasks' prices, and the threshold of the button; "
+            "null when one of them cannot be priced."
+        )
+    )
+
+
+class SectionCriteriaResponse(BaseModel):
+    """The criteria of every text task of a section and of all nested in it."""
+
+    tasks: list[SectionTaskCriteria]
+    missing: SectionCompositions = Field(
+        description="Tasks without criteria that can be composed now."
+    )
+    changed: SectionCompositions = Field(
+        description=(
+            "Tasks whose criteria were composed from another guide or section's "
+            "description (``input_changed``), without the author's edit, that "
+            "can be composed now."
+        )
+    )
+    composing: int = Field(ge=0, description="Lists being composed now.")
+    charging_enabled: bool
+    available_units: int | None = Field(
+        description="What the author has; null while the account is not charged."
+    )
+
+
+class SkippedComposition(BaseModel):
+    """A task of the scope that was not queued, and why."""
+
+    document_id: uuid.UUID
+    reason: SkipReason
+
+
+class SectionComposeResponse(BaseModel):
+    """What a section's button queued."""
+
+    queued: list[uuid.UUID]
+    skipped: list[SkippedComposition]
+    price_units: int | None = Field(
+        description="The sum of the prices of the queued compositions."
     )
 
 

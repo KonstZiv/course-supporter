@@ -53,7 +53,7 @@ Find in the tables what you see on the screen: the next column says what to do, 
 | "The starter project is not ready yet." | The author is still preparing the starter project; you can hand in work once it is ready | [Assignments, projects and tests](course.md#tasks) |
 | "The starter project has been updated since you opened the assignment…" | Refresh the page, download the new starter project and send your work again | [Assignments, projects and tests](course.md#tasks) |
 | "The comment was not accepted: it contains hidden or substituted characters…" | Such characters come with copied text and with some emoji. Type the comment again, without emoji | — |
-| "Not enough units" instead of the "Submit" button | Buy a package under "Units". The file you chose stays on the page | [Units and paying for a review](index.md#units) |
+| "Not enough units" instead of the "Send for review" button | Buy a package under "Units". The files you chose stay on the page | [Units and paying for a review](index.md#units) |
 | The attempt is "Paused" | Buy units: the review will continue by itself, there is no need to send the work again | [Units and paying for a review](index.md#units) |
 | The attempt is "Waiting for review" | The author of the course pays for the review, and it will start when the author buys units. There is no need to send the work again | [Units and paying for a review](index.md#units) |
 | The attempt is "Does not look like an attempt" | Check that you are sending the solution of this very assignment | [My attempts](submission.md#attempts) |

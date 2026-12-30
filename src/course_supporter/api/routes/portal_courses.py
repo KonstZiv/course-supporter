@@ -36,7 +36,7 @@ from __future__ import annotations
 
 import uuid
 from collections import defaultdict
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from typing import Annotated, Literal, cast
 
 import structlog
@@ -53,10 +53,12 @@ from course_supporter.api.routes._portal_steps import (
     NO_FACTS,
     StepFacts,
     load_step_facts,
+    steps_with_files,
 )
 from course_supporter.api.schemas import (
     PortalAttemptResult,
     PortalCourseListItem,
+    PortalMaterialFile,
     PortalMaterialItem,
     PortalMaterialTreeNode,
     PortalSubmissionOverlay,
@@ -263,6 +265,7 @@ def _project_document(
     held_for_author: frozenset[uuid.UUID] = frozenset(),
     *,
     opened: bool = False,
+    files: Sequence[AuthoredDocument] = (),
 ) -> PortalMaterialItem:
     """Project one document to the curated item, attaching a task overlay.
 
@@ -276,6 +279,8 @@ def _project_document(
     (KD18 P5) so the portal renders the base-download + echo affordance without a
     second call. ``base`` is null for a base-less project task (resolved to None
     in the pre-fetched map), a non-project task, or a material.
+
+    ``files`` — a task's data files (:func:`steps_with_files`).
     """
     is_task = doc.task_type is not None
     overlay = (
@@ -310,6 +315,20 @@ def _project_document(
         slide_count=facts.slide_count,
         question_count=facts.question_count,
         opened=opened,
+        files=[
+            PortalMaterialFile(
+                id=file.id,
+                label=material_label(
+                    title=file.title,
+                    summary_title=None,
+                    filename=file.filename,
+                    source_type=file.source_type,
+                    order=file.order,
+                ),
+                filename=file.filename,
+            )
+            for file in files
+        ],
     )
 
 
@@ -344,6 +363,8 @@ def _project_node(
     would also hide legitimately-empty sections under construction). Children
     are already ordered by ``get_subtree``; soft-deleted children (and thus
     their cascade-deleted subtrees) are skipped.
+
+    A data file is a line of its task, not a step (:func:`steps_with_files`).
     """
     documents = [
         _project_document(
@@ -354,16 +375,13 @@ def _project_node(
             facts.get(doc.id, NO_FACTS),
             held_for_author,
             opened=doc.id in opened,
+            files=files,
         )
-        for doc in sorted(
-            (
-                d
-                for d in node.documents
-                if d.deleted_at is None
-                and document_visible_to_student(d)
-                and _shown_to_student(d, published)
+        for doc, files in steps_with_files(
+            node.documents,
+            shown=lambda d: (
+                document_visible_to_student(d) and _shown_to_student(d, published)
             ),
-            key=lambda d: (d.order, d.created_at, d.id),
         )
     ]
     children = [

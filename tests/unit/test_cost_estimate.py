@@ -689,7 +689,10 @@ class TestProcessing:
             assert missing_factors(kind, short) == [name]
 
     def test_the_required_factors_are_fields_of_the_estimate_request(self) -> None:
-        """The route names a missing factor by its field in the request body."""
+        """The route names a missing factor by its field in the request body.
+
+        A data file is not processed: the route answers 0 without the estimate.
+        """
         from typing import get_args
 
         from course_supporter.api.routes.billing_estimates import (
@@ -697,7 +700,7 @@ class TestProcessing:
         )
 
         kinds = get_args(ProcessingEstimateRequest.model_fields["kind"].annotation)
-        assert set(kinds) == set(REQUIRED_FACTORS)
+        assert set(kinds) - {"data"} == set(REQUIRED_FACTORS)
         for names in REQUIRED_FACTORS.values():
             assert set(names) <= set(ProcessingEstimateRequest.model_fields)
 

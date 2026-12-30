@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, replace
+from decimal import Decimal
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, UploadFile
@@ -180,10 +181,11 @@ class ProcessingEstimateRequest(BaseModel):
     The features a kind needs to be priced: audio and video — ``duration_sec``;
     presentation — ``slides`` and ``text_chars``; text and web —
     ``text_chars``; code — ``files`` and ``text_chars``
-    (``cost_estimate.actions.REQUIRED_FACTORS``).
+    (``cost_estimate.actions.REQUIRED_FACTORS``). A data file (``data``) is not
+    processed and needs none: its price is 0.
     """
 
-    kind: Literal["text", "web", "code", "audio", "video", "presentation"]
+    kind: Literal["text", "web", "code", "audio", "video", "presentation", "data"]
     duration_sec: float | None = Field(default=None, ge=0)
     slides: int | None = Field(default=None, ge=0)
     text_chars: int | None = Field(default=None, ge=0)
@@ -401,9 +403,19 @@ async def estimate_processing(
     Priced by the estimate's own function (``estimate_processing``) on what the
     client sends; the real price is fixed in the worker, when the material is
     read. A body without a feature the kind needs is not priced:
-    ``unpriced_reason`` ``missing_features`` names the fields (BIL-E3).
+    ``unpriced_reason`` ``missing_features`` names the fields (BIL-E3). A data
+    file is not processed: price 0, ``unpriced_reason`` ``nothing_to_do``.
     """
     root_id = await _course_root_of_node(session, tenant.tenant_id, node_id)
+    if body.kind == "data":
+        free = await author_quote(
+            session,
+            action_kind=ActionKind.PROCESSING,
+            tenant_id=tenant.tenant_id,
+            course_node_id=root_id,
+            e_usd=Decimal(0),
+        )
+        return _author_response(free, nothing_to_do=True)
     missing = _missing_features(body)
     factors = MaterialFactors(
         duration_sec=body.duration_sec,

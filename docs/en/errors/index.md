@@ -37,6 +37,9 @@ error_codes:
   - TEST_OBJECT_ROLE_FIXED
   - TEST_IS_AN_OBJECT
   - TEST_OBJECT_NOT_PROCESSED
+  - DATA_IS_A_FILE
+  - DATA_IS_NOT_A_TASK
+  - DATA_NOT_PROCESSED
   - KEY_LIVES_IN_TEST
   - TEST_NO_QUESTIONS
   - TEST_TEXT_EMPTY
@@ -150,6 +153,9 @@ unfinished draft carries the `incomplete` list (see [When a test is refused](../
 | [`TEST_OBJECT_ROLE_FIXED`](../authors/api.md#TEST_OBJECT_ROLE_FIXED) | 422 | an attempt to make a test a methodological material: a test is always educational | keep the role educational; to remove the test from students — hide it |
 | [`TEST_IS_AN_OBJECT`](../authors/api.md#TEST_IS_AN_OBJECT) | 422 | an attempt to turn an existing material into a test | create the test from YAML |
 | [`TEST_OBJECT_NOT_PROCESSED`](../authors/api.md#TEST_OBJECT_NOT_PROCESSED) | 422 | repeated processing or file roles for a test | change the draft and publish it |
+| [`DATA_IS_A_FILE`](../authors/api.md#DATA_IS_A_FILE) | 422 | an assignment's data file is given by a link or without a file | upload it as a file |
+| [`DATA_IS_NOT_A_TASK`](../authors/api.md#DATA_IS_NOT_A_TASK) | 422 | a data file is given an assignment type | do not specify an assignment type; put the file after its assignment |
+| [`DATA_NOT_PROCESSED`](../authors/api.md#DATA_NOT_PROCESSED) | 422 | repeated processing or file roles for a data file | nothing: it is ready as soon as it is added |
 | [`KEY_LIVES_IN_TEST`](../authors/api.md#KEY_LIVES_IN_TEST) | 422 | replacing or resetting the answer key for a test | change the marks in the draft and publish it |
 
 The system saves an unfinished draft, and names the places left to finish with the `incomplete` list —

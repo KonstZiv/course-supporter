@@ -5,7 +5,7 @@
 * a letter goes out while the default worker is busy;
 * a temporary failure is tried again and a final one is not, in the number of
   attempts and of ERROR lines; none of it logs the address or its domain;
-* a letter an older version left on the default queue is still sent.
+* a stop lets a letter being sent finish, and only a slower one goes out again.
 
 No test waits for a pause: the pauses are zero here, their real values are
 checked in ``tests/unit/test_email_send_task.py``.
@@ -18,6 +18,7 @@ import logging
 import os
 import re
 import sys
+from asyncio.subprocess import Process
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -26,7 +27,7 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 import structlog
 from arq.connections import ArqRedis
-from arq.constants import default_queue_name
+from arq.constants import default_queue_name, in_progress_key_prefix
 from arq.worker import Worker, func, get_kwargs
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from structlog.testing import capture_logs
@@ -110,6 +111,24 @@ async def _send_all() -> Worker:
         return worker
 
 
+async def _start_production_process(port: int, *options: str) -> Process:
+    """The command of ``docker-compose.prod.yaml``, on the tests' Redis database
+    and the test's mail server."""
+    base = get_settings().redis_url.rsplit("/", 1)[0]
+    return await asyncio.create_subprocess_exec(
+        *(sys.executable, "-m", "arq"),
+        *("course_supporter.mail_worker.MailWorkerSettings", *options),
+        env={
+            **os.environ,
+            "REDIS_URL": f"{base}/{redis_test_db()}",
+            "SMTP_HOST": "127.0.0.1",
+            "SMTP_PORT": str(port),
+        },
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+    )
+
+
 @pytest.mark.requires_db
 async def test_a_signup_letter_goes_through_the_production_process(
     arq_redis: ArqRedis,
@@ -127,19 +146,7 @@ async def test_a_signup_letter_goes_through_the_production_process(
                 assert await arq_redis.zcard("mail") == 2
                 assert await arq_redis.zcard(default_queue_name) == 0
 
-                base = get_settings().redis_url.rsplit("/", 1)[0]
-                process = await asyncio.create_subprocess_exec(
-                    *(sys.executable, "-m", "arq"),
-                    *("course_supporter.mail_worker.MailWorkerSettings", "--burst"),
-                    env={
-                        **os.environ,
-                        "REDIS_URL": f"{base}/{redis_test_db()}",
-                        "SMTP_HOST": "127.0.0.1",
-                        "SMTP_PORT": str(port),
-                    },
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.STDOUT,
-                )
+                process = await _start_production_process(port, "--burst")
                 output, _ = await asyncio.wait_for(process.communicate(), 60)
                 log = output.decode()
                 assert process.returncode == 0, log
@@ -263,22 +270,41 @@ class TestAttempts:
         assert LOCAL not in written and DOMAIN not in written, written
 
 
-async def test_a_letter_left_on_the_default_queue_is_still_sent(
+async def test_a_stop_lets_a_letter_finish_and_cuts_a_slower_one(
     arq_redis: ArqRedis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Put there by the version before this one, or by it after a rollback."""
-    await arq_redis.enqueue_job(
-        "arq_send_email",
-        message_id="recovery_email_changed",
-        to=ADDRESS,
-        context={},
-        language=None,
-        _queue_name=default_queue_name,
-    )
-    with smtp_server(monkeypatch) as (mailbox, _):
-        async with _worker(
-            WorkerSettings, cron_jobs=None, on_startup=None, on_shutdown=None
-        ) as worker:
-            await worker.async_run()
+    """The process of production stopped as Docker stops it, then started again.
 
-    assert [x["To"] for x in mailbox.letters] == [ADDRESS]
+    The mail service has taken both letters and has not said so yet: a letter
+    the stop cuts here goes out twice.
+    """
+    quick, slow = f"quick@{DOMAIN}", f"slow@{DOMAIN}"
+    with smtp_server(monkeypatch) as (mailbox, port):
+        mailbox.slow_s = {quick: 3, slow: 60}
+        await _order_letter(arq_redis, quick)
+        await _order_letter(arq_redis, slow)
+
+        process = await _start_production_process(port)
+        async with asyncio.timeout(30):
+            while len(mailbox.letters) < 2:  # noqa: ASYNC110
+                await asyncio.sleep(0.05)
+        await _stop_as_docker_does(process)
+
+        [cut] = await arq_redis.zrange("mail", 0, -1)
+        # A killed process leaves its mark on the job for up to a minute more:
+        # here that minute is over.
+        await arq_redis.delete(in_progress_key_prefix + cut.decode())
+        mailbox.slow_s = {}
+        again = await _start_production_process(port, "--burst")
+        await asyncio.wait_for(again.communicate(), 60)
+
+    assert sorted(str(x["To"]) for x in mailbox.letters) == [quick, slow, slow]
+
+
+async def _stop_as_docker_does(process: Process) -> None:
+    process.terminate()
+    try:
+        await asyncio.wait_for(process.wait(), 10)
+    except TimeoutError:
+        process.kill()
+        await process.wait()

@@ -11,11 +11,13 @@ from typing import TYPE_CHECKING
 import structlog
 
 from course_supporter.cost_estimate.hooks import shadow_parsed_document
+from course_supporter.document_text import docx_blocks
 from course_supporter.ingestion.base import (
     CategorisedProcessingError,
     MaterialProcessor,
     UnsupportedFormatError,
 )
+from course_supporter.ingestion.html_text import html_blocks
 from course_supporter.ingestion.paragraph_anchors import compute_paragraph_anchors
 from course_supporter.ingestion.schemas import (
     DocumentSegmentDraft,
@@ -89,10 +91,20 @@ def _read_text_file(path: Path, *, languages: Sequence[str]) -> tuple[str, str |
     )
 
 
+def _chunk(text: str, index: int, level: int | None = None) -> ContentChunk:
+    """A heading of ``level``, or a paragraph when there is none."""
+    if level is None:
+        return ContentChunk(chunk_type=ChunkType.PARAGRAPH, text=text, index=index)
+    return ContentChunk(
+        chunk_type=ChunkType.HEADING, text=text, index=index, metadata={"level": level}
+    )
+
+
 class TextProcessor(MaterialProcessor):
     """Process text documents (MD, DOCX, HTML, TXT).
 
-    Extracts headings and paragraphs without LLM. A file in an old
+    Extracts headings and paragraphs without LLM; in DOCX and HTML a table, and
+    in HTML a list or a ``<pre>`` too, is one paragraph. A file in an old
     single-byte encoding (cp1251, KOI8-U …) is read back against the
     material's language, or refused with ``CHARSET_VIOLATION``.
     """
@@ -226,88 +238,40 @@ class TextProcessor(MaterialProcessor):
 
     @staticmethod
     def _process_docx(path: Path) -> list[ContentChunk]:
-        """Parse DOCX file into heading/paragraph chunks.
+        """Parse DOCX file into heading/paragraph chunks, a table as one paragraph.
 
         Detects heading styles (Heading 1..6) and maps to levels.
         """
-        from docx import Document
-
-        doc = Document(str(path))
         chunks: list[ContentChunk] = []
-        idx = 0
-
-        for para in doc.paragraphs:
-            text = para.text.strip()
+        for raw, paragraph in docx_blocks(str(path)):
+            if paragraph is None:
+                chunks.append(_chunk(raw, len(chunks)))
+                continue
+            text = raw.strip()
             if not text:
                 continue
 
-            style_name = para.style.name if para.style else ""
-
+            style_name = (paragraph.style.name if paragraph.style else None) or ""
+            level: int | None = None
             if style_name.startswith("Heading"):
                 # Extract level from "Heading 1", "Heading 2", etc.
                 try:
                     level = int(style_name.split()[-1])
                 except (ValueError, IndexError):
                     level = 1
-
-                chunks.append(
-                    ContentChunk(
-                        chunk_type=ChunkType.HEADING,
-                        text=text,
-                        index=idx,
-                        metadata={"level": level},
-                    )
-                )
-            else:
-                chunks.append(
-                    ContentChunk(
-                        chunk_type=ChunkType.PARAGRAPH,
-                        text=text,
-                        index=idx,
-                    )
-                )
-            idx += 1
-
+            chunks.append(_chunk(text, len(chunks), level))
         return chunks
 
     @staticmethod
     def _parse_html_text(html: str) -> list[ContentChunk]:
-        """Parse HTML text into heading/paragraph chunks.
+        """Parse HTML text into heading/paragraph chunks (``html_text``).
 
-        Uses BeautifulSoup to extract <h1>..<h6> and <p> elements.
+        A list, a table or a ``<pre>`` is one paragraph.
         """
-        from bs4 import BeautifulSoup
-
-        soup = BeautifulSoup(html, "html.parser")
-        chunks: list[ContentChunk] = []
-        idx = 0
-
-        for element in soup.find_all(["h1", "h2", "h3", "h4", "h5", "h6", "p"]):
-            text = element.get_text(strip=True)
-            if not text:
-                continue
-
-            if element.name.startswith("h"):
-                level = int(element.name[1])
-                chunks.append(
-                    ContentChunk(
-                        chunk_type=ChunkType.HEADING,
-                        text=text,
-                        index=idx,
-                        metadata={"level": level},
-                    )
-                )
-            else:
-                chunks.append(
-                    ContentChunk(
-                        chunk_type=ChunkType.PARAGRAPH,
-                        text=text,
-                        index=idx,
-                    )
-                )
-            idx += 1
-
-        return chunks
+        return [
+            _chunk(text, index, level)
+            for index, (text, level) in enumerate(html_blocks(html))
+        ]
 
     @staticmethod
     def _parse_plain_text(text: str) -> list[ContentChunk]:

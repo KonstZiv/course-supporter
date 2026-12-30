@@ -6,15 +6,19 @@ import logging
 import subprocess
 import sys
 from collections.abc import Iterator
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+import yaml
 from structlog.testing import capture_logs
 
 from course_supporter import mail_worker
 from course_supporter.mail_worker import MailWorkerSettings
 from course_supporter.worker import WorkerSettings
 from course_supporter.workers.email_send import arq_send_email
+
+_COMPOSE = Path(__file__).resolve().parents[2] / "docker-compose.prod.yaml"
 
 # Ours, and the heavy libraries they bring: any of them turns ~50 MB into ~270.
 _HEAVY = (
@@ -51,6 +55,13 @@ class TestSettings:
     def test_several_letters_at_once_each_within_a_minute(self) -> None:
         assert MailWorkerSettings.max_jobs == 4
         assert MailWorkerSettings.job_timeout == 60
+
+    def test_a_stop_waits_for_the_letters_within_dockers_ten_seconds(self) -> None:
+        mail = yaml.safe_load(_COMPOSE.read_text(encoding="utf-8"))["services"][
+            "mail-worker"
+        ]
+        assert "stop_grace_period" not in mail
+        assert MailWorkerSettings.job_completion_wait == 8
 
     @pytest.mark.parametrize(
         "name",

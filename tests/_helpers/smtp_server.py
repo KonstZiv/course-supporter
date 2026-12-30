@@ -24,7 +24,8 @@ class ScriptedMailbox:
     """Answers each attempt's RCPT or DATA by the next line of its script.
 
     The last line repeats; an empty script accepts. ``attempts`` counts the
-    letters offered, ``letters`` keeps the accepted ones.
+    letters offered, ``letters`` keeps the accepted ones. ``slow_s`` — by
+    address, how long after taking a letter the server is silent before it says so.
     """
 
     def __init__(self) -> None:
@@ -32,6 +33,7 @@ class ScriptedMailbox:
         self.at_data: list[str] = []
         self.attempts = 0
         self.letters: list[EmailMessage] = []
+        self.slow_s: dict[str, float] = {}
 
     @staticmethod
     def _next(script: list[str]) -> str | None:
@@ -60,6 +62,7 @@ class ScriptedMailbox:
         parsed = message_from_bytes(envelope.content, policy=policy.default)
         assert isinstance(parsed, EmailMessage)
         self.letters.append(parsed)
+        await asyncio.sleep(self.slow_s.get(envelope.rcpt_tos[0], 0))
         return "250 OK"
 
 

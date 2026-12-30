@@ -17,11 +17,8 @@ from __future__ import annotations
 
 from course_supporter.jobs.job_type import JobType
 from course_supporter.mail_worker import MailWorkerSettings
-from course_supporter.worker import (
-    HomeworkWorkerSettings,
-    WorkerSettings,
-    arq_send_email,
-)
+from course_supporter.worker import HomeworkWorkerSettings, WorkerSettings
+from course_supporter.workers.email_send import arq_send_email
 
 # The fire-and-forget 4th form: registered on the worker but creates NO Job row
 # (``enqueue_email`` issues a bare ``arq.enqueue_job``), so the seam does not

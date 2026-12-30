@@ -35,6 +35,12 @@ MAIL_JOB_TIMEOUT_S: Final = 60
 """Longer than one send may take (``email_service.SEND_BUDGET_S`` and closing
 the connection): a job ARQ itself times out is not retried."""
 
+MAIL_STOP_WAIT_S: Final = 8
+"""How long a stop lets the letters being sent finish: a letter cut after the
+mail service took it goes out again after the start. Under the 10 s Docker gives
+a container before it kills it (``docker-compose.prod.yaml`` sets no other). A
+slower letter is cut, by this or by Docker, and is sent again."""
+
 
 async def startup(ctx: dict[str, Any]) -> None:
     """Configure logging; the process needs nothing else."""
@@ -59,6 +65,7 @@ class MailWorkerSettings:
     max_jobs: int = MAIL_MAX_JOBS
     job_timeout: int = MAIL_JOB_TIMEOUT_S
     max_tries: int = MAX_TRIES
+    job_completion_wait: int = MAIL_STOP_WAIT_S
 
     # As the other workers (``worker.WorkerSettings``).
     expires_extra_ms: int = _settings.intake_job_expires_ms

@@ -7,15 +7,16 @@ consumer (P4) needs it, and by ONE extractor for both base and
 submission, so version drift in the docx/pdf tooling cannot desync the
 two sides.
 
-Reuses the established extraction patterns bytes-natively: PyMuPDF
-``get_text`` (cf. ``ingestion/presentation.py``) and python-docx
-paragraph walking (cf. ``ingestion/text.py``). Zero new dependencies.
+A pdf is read bytes-natively with PyMuPDF ``get_text`` (cf.
+``ingestion/presentation.py``), a docx by the reading the author's material
+gets too (``document_text.docx_blocks``): paragraphs and tables in order.
 """
 
 from __future__ import annotations
 
 import io
 
+from course_supporter.document_text import docx_blocks
 from course_supporter.normalizer.models import EntryClass
 
 
@@ -49,8 +50,5 @@ def _extract_pdf(raw: bytes) -> str:
 
 
 def _extract_docx(raw: bytes) -> str:
-    """Paragraph text via python-docx (bytes-native, no filesystem)."""
-    from docx import Document
-
-    document = Document(io.BytesIO(raw))
-    return "\n".join(paragraph.text for paragraph in document.paragraphs)
+    """Paragraphs and tables in the order of the document (no filesystem)."""
+    return "\n".join(text for text, _ in docx_blocks(io.BytesIO(raw)))

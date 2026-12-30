@@ -32,7 +32,7 @@ Save texts in UTF-8 encoding and send text, not a scan. Word (.docx) and PDF fil
 
 ## What it costs {#cost}
 
-Before you send, the form shows the approximate cost of the review and how many units you have available. Each submission is a new review. The exception is the same work sent again with the same review language when the assignment and the Mentor have not changed in the meantime: then you get a copy of the previous review, and no units are charged. How to buy units, what happens when there are not enough of them, and what to do if the author of the course pays for reviews — in [Units and paying for a review](index.md#units).
+Before you send, the form shows the approximate cost of the review and how many units you have available. Each submission is a new review. The exception is the same work sent again with the same review language when the assignment and the Mentor have not changed in the meantime: then you get a copy of the previous review, and no units are charged. If you have written the Mentor a reply about the work between the submissions, there is no copy: the work is reviewed again at the usual price, and the Mentor answers. How to buy units, what happens when there are not enough of them, and what to do if the author of the course pays for reviews — in [Units and paying for a review](index.md#units).
 
 ## The result {#result}
 

@@ -283,7 +283,7 @@ curl -X POST https://api.pythoncourse.me/api/v1/feedback/submissions/$SUBMISSION
 |---|---|---|
 | `student_external_id` | yes | the student's identifier in your system; this route does not create a student |
 | `item_id` | yes | the review comment: `c3` — a criterion, `c3.p2` — one of its points |
-| `kind` | no | `question` — a question, `objection` — an objection, `comment` — a comment; without it the Mentor determines the kind during the next review |
+| `kind` | no | `question` — a question, `objection` — an objection, `comment` — a comment; without it the reply is saved as `comment`. During the next review the Mentor determines the kind itself and may change the one you sent too |
 | `body` | yes | the text of the reply, up to 2,000 characters |
 | `parent_id` | no | the comment in the same thread this is an answer to; without it — an answer to the review comment itself |
 

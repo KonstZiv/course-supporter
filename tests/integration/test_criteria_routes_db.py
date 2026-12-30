@@ -146,6 +146,7 @@ _AUTHORS_FIELDS: dict[str, Any] = {
     "charging_enabled": False,
     "submissions_closed": False,
     "composing_again": False,
+    "again_reason_code": None,
     "author_guide_cut": False,
 }
 
@@ -1759,7 +1760,8 @@ async def _run_the_work(
     composer: _Composer,
 ) -> Job:
     """The queued composition job, run by the real task body and the real seam."""
-    [job] = await _composition_jobs(session_factory, task_id)
+    jobs = await _composition_jobs(session_factory, task_id)
+    [job] = [job for job in jobs if job.status == "queued"]
     ctx = {
         "session_factory": session_factory,
         "stage_router": MagicMock(),

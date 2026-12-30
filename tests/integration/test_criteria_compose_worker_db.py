@@ -36,7 +36,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from structlog.testing import capture_logs
 
-from course_supporter.billing import charging, estimates, funds, ledger
+from course_supporter.billing import admin, charging, estimates, funds, ledger
 from course_supporter.billing.accounts import get_or_create_author_account
 from course_supporter.billing.kinds import ActionKind, MovementKind
 from course_supporter.cost_estimate.shadow import preparation_key
@@ -85,8 +85,12 @@ pytestmark = pytest.mark.requires_db
 _TASK_TEXT = "Write a recursive factorial function and handle n = 0."
 _HASH = "1" * 64
 E = Decimal("0.05")
+TWO_E = 90
 FACT = "0.04"  # 36 units at 900 a dollar and a margin of 0.20
 FACT_UNITS = 36
+# Tuesday afternoon and Wednesday night, UTC: the models' night is the peak.
+_OFF_PEAK = datetime(2026, 12, 29, 14, 0, tzinfo=UTC)
+_PEAK = datetime(2026, 12, 30, 3, 0, tzinfo=UTC)
 
 
 @pytest.fixture(autouse=True)
@@ -233,6 +237,7 @@ async def _ask(
     world: dict[str, Any],
     *,
     again: bool = False,
+    price_units: int | None = None,
 ) -> Job:
     """What the route does: the Job row, then the queue."""
     arq = MagicMock()
@@ -244,6 +249,7 @@ async def _ask(
             tenant_id=world["tenant"],
             authored_document_id=world["task"],
             again=again,
+            price_units=price_units,
         )
 
 
@@ -488,6 +494,115 @@ class TestNoThresholdOnTheWork:
         assert moved[MovementKind.PLATFORM_COVERED.value] == FACT_UNITS
 
 
+class TestThePriceShownIsTheMostCharged:
+    """The price of the press is in the job, and the work costs no more (M-67)."""
+
+    @pytest.mark.parametrize("again", [False, True], ids=["first", "again"])
+    @pytest.mark.parametrize(
+        ("price", "debited"),
+        [(20, 20), (FACT_UNITS, FACT_UNITS), (50, FACT_UNITS)],
+        ids=["dearer_than_shown", "exactly", "cheaper"],
+    )
+    async def test_the_charge_stops_at_the_price(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        world: dict[str, Any],
+        again: bool,
+        price: int,
+        debited: int,
+    ) -> None:
+        await _buy(session_factory, world)
+        if again:
+            first = await _ask(session_factory, world, price_units=FACT_UNITS)
+            await _run(session_factory, first, world, _PaidComposer(session_factory))
+        before = await _available(session_factory, world)
+
+        job = await _ask(session_factory, world, again=again, price_units=price)
+        done = await _run(session_factory, job, world, _PaidComposer(session_factory))
+
+        assert (done.result_data or {})["state"] == "ready"
+        moved = await _moved(session_factory, world, again=job if again else None)
+        assert moved["reserve"] == price
+        assert moved[MovementKind.DEBIT.value] == debited
+        covered = moved.get(MovementKind.PLATFORM_COVERED.value, 0)
+        assert covered == FACT_UNITS - debited
+        assert await _available(session_factory, world) == before - debited
+
+    async def test_a_price_taken_off_peak_holds_for_a_start_in_the_peak(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        world: dict[str, Any],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(funds, "preparation_e_usd", estimates.preparation_e_usd)
+        await _buy(session_factory, world)
+        _at(monkeypatch, _OFF_PEAK)
+        shown = (await _reading(session_factory, world)).compose_price_units
+        job = await _ask(session_factory, world, price_units=shown)
+
+        _at(monkeypatch, _PEAK)
+        dearer = (await _reading(session_factory, world)).compose_price_units
+        await _run(session_factory, job, world, _PaidComposer(session_factory))
+
+        assert shown is not None and dearer is not None
+        assert 0 < shown < dearer
+        moved = await _moved(session_factory, world)
+        assert moved["reserve"] == shown
+        assert moved[MovementKind.DEBIT.value] == min(FACT_UNITS, shown)
+
+    async def test_an_author_with_credit_is_charged_the_fact_as_before(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        world: dict[str, Any],
+    ) -> None:
+        """The rules of credit are not this price's: the reserve alone is."""
+        await _buy(session_factory, world)
+        async with session_factory() as session:
+            await admin.update_author_settings(
+                session, world["tenant"], actor="test-admin", credit_allowed=True
+            )
+            await session.commit()
+
+        job = await _ask(session_factory, world, price_units=20)
+        await _run(session_factory, job, world, _PaidComposer(session_factory))
+
+        moved = await _moved(session_factory, world)
+        assert moved["reserve"] == 20
+        assert MovementKind.PLATFORM_COVERED.value not in moved
+        assert await _available(session_factory, world) == 500 - FACT_UNITS
+
+    async def test_a_submission_was_shown_no_price_and_reserves_as_before(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        world: dict[str, Any],
+    ) -> None:
+        await _buy(session_factory, world)
+        service = CriteriaListService(
+            session_factory, _PaidComposer(session_factory), shadow_estimate=True
+        )
+        # A job row stands in for the evaluation stage's, a price and all.
+        job = await _ask(session_factory, world, price_units=20)
+        with job_scope(job.id):
+            outcome = await service.get_or_compose(world["task"])
+
+        assert isinstance(outcome, CriteriaInForce)
+        moved = await _moved(session_factory, world)
+        assert moved["reserve"] == TWO_E
+        assert moved[MovementKind.DEBIT.value] == FACT_UNITS
+
+
+def _at(monkeypatch: pytest.MonkeyPatch, moment: datetime) -> None:
+    """The clock of every estimate made from now on."""
+    monkeypatch.setattr(estimates, "_now", lambda at: at or moment)
+
+
+async def _available(
+    session_factory: async_sessionmaker[AsyncSession], world: dict[str, Any]
+) -> int:
+    async with session_factory() as session:
+        return (await ledger.balance(session, world["author"])).available
+
+
 async def _live(
     session_factory: async_sessionmaker[AsyncSession], world: dict[str, Any]
 ) -> TaskCriteriaList:
@@ -561,8 +676,8 @@ class TestComposedAgain:
         composed: TaskCriteriaList,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """The real estimate on both sides, a guide among its input: one E —
-        P of it shown and checked, 2E of it held."""
+        """The real estimate on both sides, a guide among its input: one E, and
+        P of it is shown, checked and held."""
         reserved_on: list[Decimal] = []
 
         def recorded(**given: Any) -> Decimal:
@@ -582,13 +697,13 @@ class TestComposedAgain:
             await session.commit()
         shown = (await _reading(session_factory, world)).compose_price_units
 
-        job = await _ask(session_factory, world, again=True)
+        job = await _ask(session_factory, world, again=True, price_units=shown)
         await _run(session_factory, job, world, _PaidComposer(session_factory))
 
         moved = await _moved(session_factory, world, again=job)
         [e_usd] = reserved_on
         assert shown == charging.price_of(e_usd) > 0
-        assert moved["reserve"] == charging.reserve_request(e_usd, None)
+        assert moved["reserve"] == shown < charging.reserve_request(e_usd, None)
 
     @pytest.mark.parametrize(
         ("error", "status"),

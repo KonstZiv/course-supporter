@@ -1479,9 +1479,11 @@ class CriteriaViewResponse(BaseModel):
     )
     compose_price_units: int | None = Field(
         description=(
-            "The price of composing the list, in units, and the threshold of "
-            "the button — priced also while the author's account is not "
-            "charged; null when it cannot be priced."
+            "The price of composing the list, in units: the threshold of the "
+            "button and the most that is charged for a list asked for now "
+            "(an author with credit is charged the fact) — priced also while "
+            "the author's account is not charged; null when it cannot be "
+            "priced."
         )
     )
     charging_enabled: bool = Field(
@@ -1497,6 +1499,14 @@ class CriteriaViewResponse(BaseModel):
         description=(
             "``true`` — a new list is being composed; the one in force stays "
             "until it is stored, and stays if it is not."
+        )
+    )
+    again_reason_code: CriteriaReasonCode | None = Field(
+        description=(
+            "Why the last request for a new list (``again=true``) brought none — "
+            "``models_unavailable``, ``limit_reached`` or ``composition_error``; "
+            "the list in force stayed. Null when it succeeded, was never made, "
+            "is under way now, or the task's text has changed since."
         )
     )
     author_guide_cut: bool = Field(

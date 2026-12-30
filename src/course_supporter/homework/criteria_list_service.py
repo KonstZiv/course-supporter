@@ -232,9 +232,14 @@ class UnavailableReason(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class CriteriaUnavailable:
-    """No list for this review; the next submission tries again."""
+    """No list for this review; the next submission tries again.
+
+    ``stop`` — how the model's ladder gave up, of a ``COMPOSITION_FAILED``
+    alone; None when the composition broke on a defect.
+    """
 
     reason: UnavailableReason
+    stop: LadderStop | None = None
 
 
 class CriteriaComposer(Protocol):
@@ -393,6 +398,8 @@ class _Snapshot:
     ``charged_as`` is the version part of the composition's charge
     (``cost_estimate.shadow.preparation_key``): the content hash alone for the
     first list of a version, so that it is paid for once, whoever composes it.
+    ``price_cap_units`` is the price the author agreed to; None when nobody was
+    shown one (``billing.funds.preparation_started``).
     """
 
     document: AuthoredDocument
@@ -404,6 +411,7 @@ class _Snapshot:
     node_final: NodeSummaryFinal | None
     root_final: NodeSummaryFinal | None
     now: datetime
+    price_cap_units: int | None = None
 
     @property
     def concepts_available(self) -> bool:
@@ -477,12 +485,17 @@ class CriteriaListService:
         self._shadow_estimate = shadow_estimate
 
     async def get_or_compose(
-        self, authored_document_id: uuid.UUID
+        self, authored_document_id: uuid.UUID, *, price_cap_units: int | None = None
     ) -> CriteriaInForce | CriteriaUnavailable:
         """The criteria a review of the task's current version uses.
 
         Returns the list in force; on a miss composes the model's list first —
         at most once per version, however many submissions ask together.
+
+        Args:
+            authored_document_id: The task.
+            price_cap_units: The price the author agreed to, when it is the
+                author who asked; a composition made here is charged no more.
 
         Returns:
             The list in force, or why there is none for this review.
@@ -503,10 +516,16 @@ class CriteriaListService:
         )
         if in_force is not None:
             return in_force
-        return await self._compose_missing(snapshot)
+        return await self._compose_missing(
+            replace(snapshot, price_cap_units=price_cap_units)
+        )
 
     async def compose_again(
-        self, authored_document_id: uuid.UUID, *, job_id: uuid.UUID
+        self,
+        authored_document_id: uuid.UUID,
+        *,
+        job_id: uuid.UUID,
+        price_cap_units: int | None = None,
     ) -> CriteriaInForce | CriteriaUnavailable:
         """A new model's list for the task's current version, as its author asked.
 
@@ -521,6 +540,8 @@ class CriteriaListService:
             job_id: The author's request. A composition asked for again is
                 charged as an action of its own: by the key of the version's
                 first list, already settled, it would be free.
+            price_cap_units: The price the author agreed to; the composition
+                is charged no more.
 
         Returns:
             The new list — in force unless the author has an edit; or why there
@@ -543,7 +564,11 @@ class CriteriaListService:
             stored = choose_in_force(snapshot.document, machine=old, override=None)
             if stored is not None:
                 return stored
-        snapshot = replace(snapshot, charged_as=f"{snapshot.content_hash}:{job_id}")
+        snapshot = replace(
+            snapshot,
+            charged_as=f"{snapshot.content_hash}:{job_id}",
+            price_cap_units=price_cap_units,
+        )
         if (
             old is not None
             and old.state == CriteriaListState.READY
@@ -683,7 +708,9 @@ class CriteriaListService:
                 await heartbeat
         except LadderExhaustedError as exc:
             await self._fail(claim, f"{exc.stop.value}: {exc}")
-            return self._unavailable(document.id, UnavailableReason.COMPOSITION_FAILED)
+            return self._unavailable(
+                document.id, UnavailableReason.COMPOSITION_FAILED, stop=exc.stop
+            )
         except Exception as exc:
             # A defect rather than a model's failure. Recording it keeps the
             # version from waiting for the claim to fall silent; raising keeps
@@ -718,7 +745,9 @@ class CriteriaListService:
                 list_id=str(old.id),
                 reason=exc.stop.value,
             )
-            return self._unavailable(document_id, UnavailableReason.COMPOSITION_FAILED)
+            return self._unavailable(
+                document_id, UnavailableReason.COMPOSITION_FAILED, stop=exc.stop
+            )
         async with self._session_factory() as session:
             job = await JobRepository(session).get_by_id(job_id)
             withdrawn = job is not None and job.status not in IN_FLIGHT_STATUSES
@@ -762,14 +791,15 @@ class CriteriaListService:
                 session_factory=self._session_factory,
             )
             # The author's charge (BIL-E). No threshold here, whoever started
-            # the composition: the author's button checks it in its route.
-            # Never raises.
+            # the composition: the author's button checks it in its route, and
+            # the price it showed is the most this reserves. Never raises.
             charge = await preparation_started(
                 self._session_factory,
                 document=document,
                 kind="criteria_decomposition",
                 version=snapshot.charged_as,
                 task_chars=task_chars,
+                price_cap_units=snapshot.price_cap_units,
             )
         try:
             composition = await self._composer.compose(**asdict(given))
@@ -895,7 +925,9 @@ class CriteriaListService:
                 )
             if row.state == CriteriaListState.FAILED:
                 return self._unavailable(
-                    document_id, UnavailableReason.COMPOSITION_FAILED
+                    document_id,
+                    UnavailableReason.COMPOSITION_FAILED,
+                    stop=recorded_stop(row.failure_reason),
                 )
             if row.deleted_at is not None:
                 # Released for a newer version: this list is not coming.
@@ -913,14 +945,17 @@ class CriteriaListService:
 
     @staticmethod
     def _unavailable(
-        authored_document_id: uuid.UUID, reason: UnavailableReason
+        authored_document_id: uuid.UUID,
+        reason: UnavailableReason,
+        *,
+        stop: LadderStop | None = None,
     ) -> CriteriaUnavailable:
         logger.info(
             "criteria_list_unavailable",
             authored_document_id=str(authored_document_id),
             reason=reason.value,
         )
-        return CriteriaUnavailable(reason)
+        return CriteriaUnavailable(reason, stop)
 
 
 async def _database_now(session: AsyncSession) -> datetime:

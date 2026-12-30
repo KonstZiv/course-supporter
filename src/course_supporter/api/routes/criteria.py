@@ -52,6 +52,7 @@ from course_supporter.homework.criteria_edit_service import (
     CriteriaEditService,
     CriteriaRefusedError,
     CriteriaView,
+    PriceChangedError,
 )
 from course_supporter.homework.path_continuation import resume_awaiting_criteria
 from course_supporter.homework.reference_service import GenerationInProgressError
@@ -67,6 +68,17 @@ router = APIRouter(tags=["criteria"])
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
 PrepDep = Annotated[TenantContext, Depends(require_scope(AuthScope.PREP))]
 ArqDep = Annotated[ArqRedis, Depends(get_arq_redis)]
+
+ShownPrice = Annotated[
+    int | None,
+    Query(
+        ge=0,
+        description=(
+            "The price the author saw on the button, in units. When the present "
+            "one is higher, nothing is started: 409 price_changed."
+        ),
+    ),
+]
 
 _DOCUMENT_NOT_FOUND: Final[str] = "Document not found"
 """The one answer for a task that is not there and for a task that is not yours.
@@ -184,6 +196,7 @@ async def compose_criteria(
     again: Annotated[
         bool, Query(description="Compose a new list though one is in force.")
     ] = False,
+    shown_price_units: ShownPrice = None,
 ) -> CriteriaViewResponse:
     """Compose the task's criteria list now, before any student's submission does.
 
@@ -216,6 +229,13 @@ async def compose_criteria(
       body of a submission's refusal — and nothing is queued. An author with
       credit, or charging off, is not checked. The composition a student's
       submission starts has no threshold, as before.
+    * P is also the most an author without credit is charged: the job keeps the
+      price of this request, though the work may start later, at a higher one.
+      It depends on the hour, so a surface may send the price it showed
+      (``shown_price_units``): when P is higher now — **409** ``{"code":
+      "price_changed", "details": {"price_units", "shown_price_units",
+      "available_units"}}``, and nothing is queued. Checked after the 402, and
+      only when the work is charged and priced.
     * Another job of the task is in flight — its processing, a key's
       explanations: **409** ``GENERATION_IN_PROGRESS``, nothing queued; the
       request is not wrong, only early.
@@ -241,9 +261,13 @@ async def compose_criteria(
     if ask.action is ComposeAction.TASK_BUSY:
         raise _task_busy(document_id)
     try:
-        await service.require_units_to_compose(document_id, ask.view)
+        await service.require_units_to_compose(
+            document_id, ask.view, shown_price_units=shown_price_units
+        )
     except UnitsRefusedError as exc:
         raise HTTPException(status_code=402, detail=exc.detail_body()) from exc
+    except PriceChangedError as exc:
+        raise HTTPException(status_code=409, detail=exc.detail_body()) from exc
     try:
         await enqueue_criteria_composition(
             redis=arq,
@@ -253,6 +277,7 @@ async def compose_criteria(
             # Only in the place of a list there is: the first one of a version
             # stays one composition, whoever asks for it first.
             again=ask.view.in_force is not None,
+            price_units=ask.view.compose_price_units,
         )
     except IntegrityError as exc:
         # Another job took the task's one slot between the read and the insert.
@@ -399,5 +424,6 @@ def _response(view: CriteriaView) -> CriteriaViewResponse:
         charging_enabled=view.charging_enabled,
         submissions_closed=view.submissions_closed,
         composing_again=view.composing_again,
+        again_reason_code=view.again_reason_code,
         author_guide_cut=view.author_guide_cut,
     )

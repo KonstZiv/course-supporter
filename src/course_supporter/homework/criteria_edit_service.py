@@ -839,6 +839,14 @@ class CriteriaEditService:
             claim = attempts.get(authored_document_id)
             if not composition_is_lost(job, claim=claim, now=await self._now()):
                 return False
+            if (
+                claim is not None
+                and claim.state == CriteriaListState.READY
+                and claim.created_at > job.queued_at
+            ):
+                # Late, but done: its list is stored and paid for, and only its
+                # own row does not say so yet.
+                return False
             await jobs.update_status(
                 job.id,
                 "failed",

@@ -77,7 +77,8 @@ The end of a composition (M-71):
     button closes the job only if it is still lost once the lock is taken
     (``CriteriaEditService.close_lost``). The composition takes the same lock in
     the transaction of every step another one would have to respect: to claim,
-    take over or renew a claim, to settle the charge, to store the list. A job
+    take over or renew a claim, to record a failure, to settle the charge and
+    store the list — these two under one lock. A job
     closed meanwhile calls no model, stores nothing (``superseded``) and leaves
     the reserve alone: it is the next job's, or released already.
 
@@ -585,12 +586,18 @@ class _Snapshot:
 
 @dataclass(frozen=True, slots=True)
 class _Composed:
-    """What the model answered, and what it was asked."""
+    """What the model answered, what it was asked, and what is to be paid for it.
+
+    ``charge`` and ``fact_usd`` are settled together with the storing of the list
+    (:meth:`CriteriaListService._end`).
+    """
 
     given: CompositionInput
     composition: CriteriaComposition
     prompt_hash: str
     concepts_available: bool
+    charge: PreparationCharge | None
+    fact_usd: Decimal | None
 
     def as_stored(self) -> dict[str, Any]:
         """The columns of a ``ready`` row."""
@@ -928,7 +935,7 @@ class CriteriaListService:
                 stop.set()
                 await heartbeat
         except LadderExhaustedError as exc:
-            await self._fail(claim, f"{exc.stop.value}: {exc}")
+            await self._fail(claim, f"{exc.stop.value}: {exc}", snapshot)
             return self._unavailable(
                 document.id, UnavailableReason.COMPOSITION_FAILED, stop=exc.stop
             )
@@ -937,11 +944,16 @@ class CriteriaListService:
             # version from waiting for the claim to fall silent; raising keeps
             # the defect visible. A cancelled job is neither: its claim is left
             # to fall silent and be taken over.
-            await self._fail(claim, f"error: {type(exc).__name__}")
+            await self._fail(claim, f"error: {type(exc).__name__}", snapshot)
             raise
 
         async with self._session_factory() as session:
-            closed = await self._locked_status(session, snapshot) == "failed"
+            closed = (
+                await self._end(
+                    session, snapshot, composed.charge, fact_usd=composed.fact_usd
+                )
+                == "failed"
+            )
             stored = not closed and await TaskCriteriaListRepository(
                 session
             ).mark_ready(list_id, claimed_at=claim.claimed_at, **composed.as_stored())
@@ -977,7 +989,9 @@ class CriteriaListService:
                 document_id, UnavailableReason.COMPOSITION_FAILED, stop=exc.stop
             )
         async with self._session_factory() as session:
-            status = await self._locked_status(session, snapshot)
+            status = await self._end(
+                session, snapshot, composed.charge, fact_usd=composed.fact_usd
+            )
             new_id = (
                 None
                 if status not in IN_FLIGHT_STATUSES
@@ -992,12 +1006,12 @@ class CriteriaListService:
         return self._stored(document_id, new_id, composed, replaced=old.id)
 
     async def _ask_the_model(self, snapshot: _Snapshot) -> _Composed:
-        """Read the input, reserve, call the model and settle the call's fact.
+        """Read the input, reserve, call the model and read what the call cost.
 
         A failure releases the reserve and is raised; a call cut off by the
         deadline is one, of the kind that may pass. A cancelled call keeps the
-        reserve: the job that runs the composition again settles it. A job closed
-        while the model answered leaves it to whom it belongs now (:meth:`_end`).
+        reserve: the job that runs the composition again settles it. An answer
+        is paid for by the caller, as it stores the list (:meth:`_end`).
         """
         document = snapshot.document
         async with self._session_factory() as session:
@@ -1037,13 +1051,19 @@ class CriteriaListService:
             async with asyncio.timeout(left):
                 composition = await self._composer.compose(**asdict(given))
         except TimeoutError as exc:
-            await self._end(snapshot, charge, fact_usd=None)
+            await self._release(snapshot, charge)
             raise _out_of_time() from exc
         except Exception:
-            await self._end(snapshot, charge, fact_usd=None)
+            await self._release(snapshot, charge)
             raise
-        await self._charge_composition(snapshot, charge)
-        return _Composed(given, composition, prompt_hash, snapshot.concepts_available)
+        return _Composed(
+            given,
+            composition,
+            prompt_hash,
+            snapshot.concepts_available,
+            charge,
+            await self._fact_usd(charge),
+        )
 
     @staticmethod
     def _stored(
@@ -1079,41 +1099,51 @@ class CriteriaListService:
             list_id=str(list_id),
         )
 
-    async def _charge_composition(
-        self, snapshot: _Snapshot, charge: PreparationCharge | None
-    ) -> None:
-        """Settle the composition's fact: this job's calls of the stage (BIL-E)."""
+    async def _fact_usd(self, charge: PreparationCharge | None) -> Decimal | None:
+        """What the composition cost: this job's calls of the stage (BIL-E)."""
         job_id = get_current_job_id()
         if charge is None or job_id is None:
-            await self._end(snapshot, charge, fact_usd=None)
-            return
+            return None
         async with self._session_factory() as session:
-            fact = await job_fact_usd(session, job_id, action=_CHARGED_KIND)
-        await self._end(snapshot, charge, fact_usd=fact)
+            return await job_fact_usd(session, job_id, action=_CHARGED_KIND)
 
     async def _end(
         self,
+        session: AsyncSession,
         snapshot: _Snapshot,
         charge: PreparationCharge | None,
         *,
         fact_usd: Decimal | None,
-    ) -> None:
+    ) -> str | None:
         """Settle or release the reserve, unless the job was closed meanwhile.
 
-        The job's row stays locked until the reserve is dealt with: a request
-        that closes the job either finds it done or is respected here.
+        Returns the job's status. Its row stays locked until ``session`` commits,
+        so what the caller stores there and the charge are one step to a request
+        that would close the job: it finds both done, or neither. Otherwise it
+        could close a job already paid for whose list is not stored yet, and the
+        author would pay for the next one too.
         """
-        if charge is None:
-            return
-        async with self._session_factory() as session:
-            if await self._locked_status(session, snapshot) == "failed":
-                logger.warning("criteria_charge_left_to_next", key=charge.action_key)
-                return
+        status = await self._locked_status(session, snapshot)
+        if charge is not None and status == "failed":
+            logger.warning("criteria_charge_left_to_next", key=charge.action_key)
+        elif charge is not None:
             await preparation_ended(self._session_factory, charge, fact_usd=fact_usd)
+        return status
 
-    async def _fail(self, claim: _Claim, reason: str) -> None:
+    async def _release(
+        self, snapshot: _Snapshot, charge: PreparationCharge | None
+    ) -> None:
         async with self._session_factory() as session:
-            recorded = await TaskCriteriaListRepository(session).mark_failed(
+            await self._end(session, snapshot, charge, fact_usd=None)
+
+    async def _fail(self, claim: _Claim, reason: str, snapshot: _Snapshot) -> None:
+        """Record that the composition gave up; the claim of a closed job is the
+        next one's, which may be waiting for it already: it is left alone."""
+        async with self._session_factory() as session:
+            closed = await self._locked_status(session, snapshot) == "failed"
+            recorded = not closed and await TaskCriteriaListRepository(
+                session
+            ).mark_failed(
                 claim.list_id, claimed_at=claim.claimed_at, failure_reason=reason
             )
             await session.commit()

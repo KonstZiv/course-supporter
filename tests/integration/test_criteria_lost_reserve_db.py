@@ -35,6 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from course_supporter.auth.context import TenantContext
 from course_supporter.billing import admin, charging, funds, ledger
 from course_supporter.billing.kinds import MovementKind
+from course_supporter.homework import criteria_list_service
 from course_supporter.homework.criteria_edit_service import CriteriaEditService, Left
 from course_supporter.homework.criteria_form import CriteriaComposition
 from course_supporter.homework.criteria_list_service import (
@@ -372,6 +373,7 @@ class TestASectionWithALostOne:
         if scope == "changed":
             for task_id in tasks:
                 await section._listed(session_factory, task_id)
+            await _older_lists(session_factory, tasks)
             await section._guide(session_factory, world, node_id)
         read = await section._get(client, node_id)
         price = read["tasks"][1]["compose_price_units"]
@@ -404,6 +406,17 @@ class TestASectionWithALostOne:
             )
         charged = 3 * min(price, _FACT)
         assert await _money(session_factory, account) == (units - charged, charged, 0)
+
+
+async def _older_lists(session_factory: Factory, tasks: list[uuid.UUID]) -> None:
+    """Lists in force that are older than any request the test ages."""
+    async with session_factory() as session:
+        await session.execute(
+            update(TaskCriteriaList)
+            .where(TaskCriteriaList.authored_document_id.in_(tasks))
+            .values(created_at=func.now() - timedelta(days=1))
+        )
+        await session.commit()
 
 
 async def _lists(
@@ -544,7 +557,8 @@ class TestALostOneThatCameBack:
         closed = await routes._run_the_work(session_factory, queue, task_id, stuck)
 
         assert (closed.status, closed.error_category) == ("failed", None)
-        before = [("ready", True)] if again else [(self._left(answers), answers)]
+        # A silent claim is left to the new one, whatever its model said.
+        before = [("ready" if again else "pending", True)]
         assert await _lists(session_factory, task_id) == before
         assert (await _money(session_factory, account))[1] == 0
 
@@ -556,10 +570,50 @@ class TestALostOneThatCameBack:
         assert sum(live for _, live in await _lists(session_factory, task_id)) == 1
         assert await _money(session_factory, account) == (500 - _PRICE, _PRICE, 0)
 
-    @staticmethod
-    def _left(answers: bool) -> str:
-        """The claim of the closed one: silent, or given up with its model."""
-        return "pending" if answers else "failed"
+    @_FIRST_AND_AGAIN
+    async def test_the_charge_and_the_list_are_one_step_to_the_request(
+        self,
+        client: Client,
+        world: World,
+        session_factory: Factory,
+        queue: MagicMock,
+        account: uuid.UUID,
+        monkeypatch: pytest.MonkeyPatch,
+        again: bool,
+    ) -> None:
+        """Paid for and not stored yet, a job cannot be closed: the request that
+        took it for lost waits, and finds it done."""
+        task_id = world["text_task"]
+        await routes._units(session_factory, account, 500)
+        await _ready_to_ask(session_factory, task_id, again=again)
+        await _ask(client, task_id, again=again)
+        job = await _in_flight(session_factory, task_id)
+        ended = funds.preparation_ended
+        requests: list[asyncio.Task[bool]] = []
+
+        async def close() -> bool:
+            async with session_factory() as session:
+                return await CriteriaEditService(session).close_lost(
+                    task_id, Left(job_id=job.id)
+                )
+
+        async def then_asked(*args: Any, **kwargs: Any) -> None:
+            await ended(*args, **kwargs)
+            requests.append(asyncio.create_task(close()))
+            await asyncio.sleep(0.3)
+            assert not requests[0].done()
+
+        async def late() -> None:
+            await _time_passes(session_factory, task_id, of_claim=False)
+
+        monkeypatch.setattr(criteria_list_service, "preparation_ended", then_asked)
+        await routes._run_the_work(
+            session_factory, queue, task_id, _Model(session_factory, late)
+        )
+
+        assert await requests[0] is False
+        assert (await _lists(session_factory, task_id))[-1] == ("ready", True)
+        assert await _money(session_factory, account) == (500 - _PRICE, _PRICE, 0)
 
     @_FIRST_AND_AGAIN
     async def test_closed_before_it_calls_the_model_it_calls_none(

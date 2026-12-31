@@ -55,10 +55,15 @@ from tests._helpers.answer_now import (
     AnswerWorld,
     AtOnceRouter,
     Killed,
+    comments_of,
     door,
     make_answer_world,
 )
-from tests.integration.test_attempt_dedup_db import _UTF8_LF
+from tests.integration.test_attempt_dedup_db import (
+    _CHANGED,
+    _UTF8_LF,
+    _NoModelRouter,
+)
 
 pytestmark = pytest.mark.requires_db
 
@@ -376,6 +381,50 @@ class TestNoAnswerNoCharge:
         assert await purse.charged() == [button["price_units"]]
         assert await purse.held() == []
 
+    async def test_with_units_for_one_answer_it_may_be_asked_again(
+        self, world: AnswerWorld, client: AsyncClient
+    ) -> None:
+        """The lost answer's own units pay for the next one."""
+        purse = await _Purse.of_the_student(world)
+        first, reply, button = await _asked(world, client)
+        price = button["price_units"]
+        await purse.buy(price)
+        await self._killed(world, client, first, reply)
+        assert await purse.available() == 0
+
+        # Refused for its price, the press still returns what the lost job held.
+        refused = await world.press(client, first, reply, shown=price - 1)
+        assert refused.status_code == 409
+        assert (await purse.available(), await purse.held()) == (price, [])
+
+        assert (await world.press(client, first, reply)).status_code == 202
+        await world.run(world.sent[-1], AtOnceRouter(world.sessions, cost=_DEAR))
+        assert await purse.charged() == [price]
+
+    async def test_a_lost_job_nobody_replaced_writes_nothing_when_it_comes_back(
+        self, world: AnswerWorld, client: AsyncClient
+    ) -> None:
+        """Its units are back already: an answer would be given for nothing."""
+        purse = await _Purse.of_the_student(world, 500)
+        first, reply, _ = await _asked(world, client)
+        await world.press(client, first, reply)
+
+        async def _lost() -> None:
+            async with world.sessions() as session:
+                await session.execute(
+                    update(Job)
+                    .where(Job.id == world.sent[-1][0])
+                    .values(started_at=Job.started_at - LOST_ACTIVE_AFTER)
+                )
+                await session.commit()
+            await _the_scheduler(world)
+
+        await world.run(world.sent[-1], AtOnceRouter(world.sessions, meanwhile=_lost))
+
+        assert await world.state(client, first, reply) == "failed"
+        assert len(comments_of(await world.threads(client, first))) == 1
+        assert (await purse.charged(), await purse.available()) == ([], 500)
+
     async def test_a_killed_worker_and_nobody_pressed_again(
         self, world: AnswerWorld, client: AsyncClient
     ) -> None:
@@ -549,6 +598,33 @@ class TestNobodyIsCharged:
         await world.press(client, first, more)
         await world.run(world.sent[-1], AtOnceRouter(world.sessions, cost=_CHEAP))
         assert await purse.charged() == [_units(_CHEAP)]
+
+    async def test_the_same_work_sent_again_brings_no_new_free_answers(
+        self,
+        world: AnswerWorld,
+        client: AsyncClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A free copy shows the same review: its answers are counted with it."""
+        monkeypatch.setattr(get_settings(), "reply_answers_free_per_review", 1)
+        monkeypatch.setattr(get_settings(), "reply_answers_max_per_review", 2)
+        await _Purse.of_the_student(world, 500)
+        first, reply, _ = await _asked(world, client)
+        await world.press(client, first, reply)
+        await world.run(world.sent[-1], AtOnceRouter(world.sessions))
+
+        copy = await world.review(_UTF8_LF, router=_NoModelRouter())
+        assert (await world.threads(client, copy))["answer_now"]["free_left"] == 0
+        more = await world.reply(client, copy, "c3", _QUESTION)
+        assert (await world.press(client, copy, more)).status_code == 202
+        await world.run(world.sent[-1], AtOnceRouter(world.sessions))
+
+        again = await world.review(_UTF8_LF, router=_NoModelRouter())
+        assert (await world.threads(client, again))["answer_now"]["available"] is False
+
+        # Another work is another review.
+        changed = await world.review(_CHANGED)
+        assert (await world.threads(client, changed))["answer_now"]["free_left"] == 1
 
     async def test_a_free_answer_that_failed_is_free_again(
         self,

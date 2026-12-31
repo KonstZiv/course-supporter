@@ -657,3 +657,36 @@ async def repeated_attempt(
         .limit(1)
     )
     return source
+
+
+async def attempts_of_review(
+    session: AsyncSession, submission: HomeworkSubmission
+) -> list[uuid.UUID]:
+    """The attempts that show one review: the judged one and every copy of it.
+
+    A copy is free, so what one review gives (the answers at once, M-74) is
+    counted over all of them: the same work sent again brings nothing anew. By
+    the key a copy is given by, as :func:`repeated_attempt`; a deleted attempt
+    counts too — what it was given was given.
+    """
+    receipt = submission.attempt_receipt or {}
+    number = receipt.get(DEDUP_RECEIPT_KEY, submission.attempt_no)
+    if not isinstance(number, int) or submission.fingerprint is None:
+        return [submission.id]
+    found = await session.scalars(
+        select(HomeworkSubmission.id).where(
+            HomeworkSubmission.tenant_id == submission.tenant_id,
+            HomeworkSubmission.student_id == submission.student_id,
+            HomeworkSubmission.authored_document_id == submission.authored_document_id,
+            HomeworkSubmission.fingerprint == submission.fingerprint,
+            HomeworkSubmission.task_version.is_not_distinct_from(
+                submission.task_version
+            ),
+            or_(
+                HomeworkSubmission.attempt_no == number,
+                HomeworkSubmission.attempt_receipt[DEDUP_RECEIPT_KEY].astext
+                == str(number),
+            ),
+        )
+    )
+    return sorted({submission.id, *found})

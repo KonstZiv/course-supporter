@@ -23,8 +23,9 @@ A lost job:
 
     Losing a job is a reading, not a write. The next press ends it for good
     (``failed``), and the seam then skips it, should the queue ever run it. One
-    that comes to its end before that press still answers: the answer is given
-    once either way (``homework/reply_answering.py``).
+    that comes to its end after all gives no answer
+    (:meth:`ReplyAnswerJobs.still_answers`): its units may be back already, and a
+    check may have taken the reply.
 
 Interface:
     :func:`being_answered` — the condition "a job that is not lost is about this
@@ -168,8 +169,11 @@ class ReplyAnswerJobs:
         # The later one replaces the earlier.
         return {job.subject_id: job for job in jobs if job.subject_id is not None}
 
-    async def count_for_review(self, submission_id: uuid.UUID) -> int:
-        """How many answers the review of ``submission_id`` gave or is giving.
+    async def count_for_review(self, submission_ids: Collection[uuid.UUID]) -> int:
+        """How many answers the review of ``submission_ids`` gave or is giving.
+
+        ``submission_ids`` — the attempts that show the one review: the judged
+        one and its copies (``homework/reply_core.attempts_of_review``).
 
         Its replies answered at once — the Mentor's comment under them is of
         this very review and says whether the remark was wrong, as no answer of
@@ -181,12 +185,12 @@ class ReplyAnswerJobs:
             select(func.count())
             .select_from(RemarkComment)
             .where(
-                RemarkComment.submission_id == submission_id,
+                RemarkComment.submission_id.in_(submission_ids),
                 or_(
                     exists(
                         select(given.id).where(
                             given.parent_id == RemarkComment.id,
-                            given.submission_id == submission_id,
+                            given.submission_id == RemarkComment.submission_id,
                             given.remark_was_wrong.is_not(None),
                         )
                     ),
@@ -196,7 +200,18 @@ class ReplyAnswerJobs:
         )
         return int(count or 0)
 
-    async def in_flight(self, job_id: uuid.UUID) -> bool:
-        """Is the job still the one to answer its reply? Read afresh."""
-        status = await self._session.scalar(select(Job.status).where(Job.id == job_id))
-        return status in IN_FLIGHT_STATUSES
+    async def still_answers(self, job_id: uuid.UUID, now: datetime) -> bool:
+        """Is the job still the one to answer its reply: neither ended nor lost?
+
+        Read afresh.
+        """
+        job = await self._session.scalar(
+            select(Job)
+            .where(Job.id == job_id)
+            .execution_options(populate_existing=True)
+        )
+        return (
+            job is not None
+            and job.status in IN_FLIGHT_STATUSES
+            and not is_lost(job, now)
+        )

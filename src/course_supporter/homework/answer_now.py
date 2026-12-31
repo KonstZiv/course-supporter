@@ -18,6 +18,7 @@ The press, in order:
        reply's own rule (``homework/reply_core.py``); the review has given all
        the answers it gives at once: ``answer_limit_reached``.
     4. The units (:func:`~course_supporter.billing.reply_answers.agree`).
+       What a lost job about the reply still held is returned first.
     5. The job and its reserve, committed together, then the queue.
 
     The submission's replies are locked from the first read to that commit. Two
@@ -46,12 +47,14 @@ import structlog
 from fastapi import HTTPException
 
 from course_supporter.billing import reply_answers
+from course_supporter.billing.quotes import UnitsRefusedError
 from course_supporter.config import get_settings
 from course_supporter.enqueue import dispatch_reply_answer
 from course_supporter.homework.feedback_core import SUBMISSION_NOT_FOUND
 from course_supporter.homework.reply_core import (
     ReplyRefusal,
     ReviewOfStudent,
+    attempts_of_review,
     review_of,
 )
 from course_supporter.jobs import JOB_SUBJECT_TYPE, JobType
@@ -168,25 +171,33 @@ async def press(
     if not review.accepting:
         raise _refusal(ReplyRefusal.NOT_LATEST_REVIEW.value)
     settings = get_settings()
-    given = await jobs.count_for_review(review.submission.id)
+    given = await jobs.count_for_review(
+        await attempts_of_review(session, review.submission)
+    )
     if given >= settings.reply_answers_max_per_review:
         raise _refusal(ANSWER_LIMIT_REACHED, max=settings.reply_answers_max_per_review)
 
-    free = given < settings.reply_answers_free_per_review
-    agreed = (
-        None
-        if free
-        else await reply_answers.agree(
-            session,
-            review.submission,
-            shown_price_units=shown_price_units,
-            config=config,
-        )
-    )
     repository = JobRepository(session)
     if last is not None:
+        # Before the units are counted: a lost job may still hold them.
         await _end(repository, last)
         await reply_answers.release(session, last.id)
+    free = given < settings.reply_answers_free_per_review
+    try:
+        agreed = (
+            None
+            if free
+            else await reply_answers.agree(
+                session,
+                review.submission,
+                shown_price_units=shown_price_units,
+                config=config,
+            )
+        )
+    except (UnitsRefusedError, reply_answers.AnswerPriceChangedError):
+        if last is not None:  # it is over whatever becomes of this press
+            await session.commit()
+        raise
     job = await repository.create(
         tenant_id=review.submission.tenant_id,
         job_type=JobType.REPLY_ANSWER,
@@ -232,7 +243,9 @@ async def read_answer_now(
     except HTTPException:  # a type that takes no replies
         return AnswersRead(states=states)
     settings = get_settings()
-    given = await jobs.count_for_review(review.submission.id)
+    given = await jobs.count_for_review(
+        await attempts_of_review(session, review.submission)
+    )
     free_left = max(0, settings.reply_answers_free_per_review - given)
     quote = await reply_answers.answer_price(session, review.submission, config=config)
     # A price that cannot be told stops only the student who would pay it.

@@ -22,8 +22,8 @@ The steps:
     4. **Keep** — in ONE transaction, under the lock of the review's replies:
        the answer as the Mentor's comment of this review, the reply's mark, and
        the charge. Just before it the job and the reply are read again: a job
-       ended meanwhile (another press took over) or a reply another review
-       answered gets no second answer.
+       ended meanwhile (another press took over) or lost (its units may be back)
+       and a reply another review answered get no answer of this job.
 
 What never happens here:
     A verdict, a score, a remark's state are not touched. The one consequence
@@ -400,8 +400,8 @@ async def _keep(
     submission = await _submission_of(session, reply_id)
     store = remark_comments.build_remark_comment_repository(session)
     await store.lock_replies(submission.id)
-    if not await ReplyAnswerJobs(session).in_flight(job_id):
-        raise ReplyNotAnsweredError("the job was ended while it worked")
+    if not await ReplyAnswerJobs(session).still_answers(job_id, datetime.now(UTC)):
+        raise ReplyNotAnsweredError("the job was ended or lost while it worked")
     reply = await _reply_of(session, store, _scope_of(submission), reply_id)
     if reply.answered_in_submission_id is not None:
         raise ReplyNotAnsweredError("another review answered the reply meanwhile")

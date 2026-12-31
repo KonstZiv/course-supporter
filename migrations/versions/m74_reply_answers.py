@@ -40,7 +40,10 @@ Hand-written; ``--autogenerate`` is not used on this database (``DD-L4-A``).
 
 Downgrade restores the narrower sets. It works only on a database with no job,
 movement, reservation or comment of the new kinds; with one, the re-added CHECK
-refuses it and the whole downgrade fails.
+refuses it and the whole downgrade fails. The journal of the units takes no
+deletion, so after the first answer paid for there is no way back by this file:
+the feature is turned off by its switch (``REPLY_ANSWERS_ENABLED``), and the
+schema and the code that reads the rows stay.
 """
 
 from collections.abc import Sequence

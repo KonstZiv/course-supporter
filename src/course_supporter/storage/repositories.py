@@ -585,8 +585,11 @@ class HomeworkCostRepository:
     rejected — DD-6-I), so ``/cost/summary`` files their cost under
     ``unattributed`` and never under ``by_course``. This repository attributes
     them through the job's SUBJECT (BIL-C, decision 5): ESC → ``jobs`` →
-    the ``HomeworkSubmission`` whose id is the job's ``subject_id``. Every job
-    of the submission counts — the first one and each continuation — where the
+    the ``HomeworkSubmission`` whose id is the job's ``subject_id``, or, for an
+    answer given at once to a student's reply (M-74), the submission whose review
+    the reply is to (``storage/reply_answer_jobs.about_submission``). Every job
+    of the submission counts — the first one, each continuation, each such
+    answer — where the
     former join on ``homework_submissions.job_id`` saw only the latest (each
     continuation overwrites that column). The submission carries every
     grouping key (tenant, student, task, course-root, node, time). The inner

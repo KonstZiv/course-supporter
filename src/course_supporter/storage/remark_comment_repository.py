@@ -24,12 +24,12 @@ Interface:
     ``unanswered_student_replies``, ``admitted_objections`` (M-74),
     ``mark_screened``, K4's
     ``answer_replies`` and ``answers_in_review``, and ``mark_answered_by``.
-    The first nine are the store behind the port
+    They are the store behind the port
     ``homework.remark_comments.RemarkCommentRepository``, chosen by
-    ``homework.remark_comments.build_remark_comment_repository``;
-    ``mark_answered_by`` is the body of the path's own, called on the store
-    itself in the commit that keeps the review (M-47, finding 13), and by the
-    answer given at once, in the commit that keeps it (M-74).
+    ``homework.remark_comments.build_remark_comment_repository``.
+    ``mark_answered_by`` is called by the body of the path, on the store itself,
+    in the commit that keeps the review (M-47, finding 13), and by the answer
+    given at once, in the commit that keeps it (M-74).
 
     Writes ``flush`` and never commit: the caller owns the transaction (the
     route commits a reply, the body of the path commits the screen's marks).

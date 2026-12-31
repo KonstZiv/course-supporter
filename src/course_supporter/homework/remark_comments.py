@@ -17,8 +17,9 @@ Interface:
     (``storage/remark_comment_repository.py``) and named here for the port's
     readers.
     :class:`RemarkCommentRepository` — the port (a structural ``Protocol``):
-    nine methods — the last two, the Mentor's answers, K4's — the contract
-    of each in its docstring; every read and write is scoped by the tenant.
+    ten methods — the last three, the Mentor's answers, K4's and M-74's — the
+    contract of each in its docstring; every read and write is scoped by the
+    tenant.
     :func:`build_remark_comment_repository` — the one place the store is
     chosen: the store over K1's table. Tests of other modules substitute it.
     :func:`pending_replies` — the replies the submission is to answer.

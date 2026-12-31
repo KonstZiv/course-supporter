@@ -816,7 +816,8 @@ class CriteriaEditService:
         return ComposeAsk(action, view, _left_behind(task, facts, view))
 
     async def close_lost(self, authored_document_id: uuid.UUID, left: Left) -> bool:
-        """Make way for a new composition; False when the lost one came back.
+        """Make way for a new composition; False when the lost one came back or
+        has stored its list after all.
 
         Under the lock the composition itself takes at each of its steps
         (``criteria_list_service``, "The end of a composition"): the job is

@@ -30,6 +30,7 @@ from course_supporter.periodic import registry as periodic
 from course_supporter.workers.base_normalize import base_normalize_task
 from course_supporter.workers.criteria_compose import arq_compose_criteria
 from course_supporter.workers.key_explain import arq_explain_key
+from course_supporter.workers.reply_answer import arq_answer_reply
 from course_supporter.workers.s3_cleanup import s3_cleanup_task
 
 if TYPE_CHECKING:
@@ -314,6 +315,7 @@ class HomeworkWorkerSettings:
     )
     functions: ClassVar[list[Any]] = [
         arq_process_homework,
+        arq_answer_reply,
     ]
     on_startup = startup
     on_shutdown = shutdown

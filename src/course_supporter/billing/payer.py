@@ -13,6 +13,9 @@ The order, first match wins:
     3. the default, "self": a review is paid by the student's account, a
        processing or a task preparation by the author's (the tenant's).
 
+An answer to a student's reply given at once (M-74) is paid as the student's
+review is (:func:`paid_as`): by the same rules, no rule names it itself.
+
 The account "for whom" is always the default payer's: the student's for a
 review, the author's otherwise. A rule whose payer account is no longer active
 (its tenant was deleted) is not applied.
@@ -85,10 +88,17 @@ class PayerLookup:
     """The rule applied; None for the default."""
 
 
+def paid_as(action_kind: ActionKind) -> ActionKind:
+    """The kind whose rules say who pays: a reply's answer follows the review's."""
+    return ActionKind.REVIEW if action_kind is ActionKind.REPLY_ANSWER else action_kind
+
+
 def default_kind(action_kind: ActionKind) -> AccountKind:
     """The kind of the default payer's account: a student's for a review."""
     return (
-        AccountKind.STUDENT if action_kind is ActionKind.REVIEW else AccountKind.AUTHOR
+        AccountKind.STUDENT
+        if paid_as(action_kind) is ActionKind.REVIEW
+        else AccountKind.AUTHOR
     )
 
 
@@ -111,7 +121,7 @@ async def _active_rule(
         .where(
             BillingPaymentRule.active.is_(True),
             BillingPaymentRule.scope == scope.value,
-            BillingPaymentRule.action_kind == action_kind.value,
+            BillingPaymentRule.action_kind == paid_as(action_kind).value,
             BillingPaymentRule.tenant_id == tenant_id,
             target == target_id,
             BillingAccount.status == AccountStatus.ACTIVE.value,
@@ -171,7 +181,7 @@ async def resolve_payer(
     Raises:
         BillingInvalidError: a review without a student.
     """
-    if action_kind is ActionKind.REVIEW:
+    if paid_as(action_kind) is ActionKind.REVIEW:
         beneficiary = await get_or_create_student_account(
             session, tenant_id=tenant_id, student_id=_student_of_review(student_id)
         )
@@ -218,7 +228,7 @@ async def find_payer(
         kind=default_kind(action_kind),
         tenant_id=tenant_id,
         student_id=_student_of_review(student_id)
-        if action_kind is ActionKind.REVIEW
+        if paid_as(action_kind) is ActionKind.REVIEW
         else None,
     )
     beneficiary_id = found.id if found is not None else None

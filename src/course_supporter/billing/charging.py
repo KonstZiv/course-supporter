@@ -41,7 +41,8 @@ The rules (operator 2026-10-30, 2026-11-04, 2026-11-11, 2026-11-15):
       review with no estimate row (or a row without P) has the price recovered
       from its reserve, ``floor(R x (1 + margin) / 2)``
       (:func:`price_from_reserve`), and a WARNING. A task preparation the
-      author asked for at a price (M-67) is bounded by that price too; every
+      author asked for at a price (M-67) and an answer to a reply given at once
+      (M-74) are bounded by that price too; every
       other action by R alone. An author with credit keeps the ledger's
       difference.
       The author's benefit applies first, inside the ledger.
@@ -100,6 +101,7 @@ from course_supporter.billing.payer import (
     PayerResolution,
     default_kind,
     find_payer,
+    paid_as,
     resolve_payer,
 )
 from course_supporter.call_outcome import CallOutcome, RequestKind
@@ -400,12 +402,13 @@ def threshold_applies(
 ) -> bool:
     """Does ``available >= P`` gate this action (module docstring)?
 
-    A review: unless an author with credit pays for it — a student for their
+    A review, and an answer to a student's reply given at once, which is paid as
+    one: unless an author with credit pays for it — a student for their
     own, an author without credit under a payment rule (5a, item 2). Any other
     action: only when the author asked for it (``own_action``) and has no
     credit.
     """
-    if action_kind is ActionKind.REVIEW:
+    if paid_as(action_kind) is ActionKind.REVIEW:
         return not payer.credit_allowed
     return own_action and not payer.credit_allowed
 
@@ -589,7 +592,7 @@ async def _payment_of(
             .where(
                 BillingPaymentRule.payer_account_id == reservation.account_id,
                 BillingPaymentRule.tenant_id == tenant_id,
-                BillingPaymentRule.action_kind == action_kind.value,
+                BillingPaymentRule.action_kind == paid_as(action_kind).value,
             )
             .order_by(BillingPaymentRule.created_at.desc())
             .limit(1)
@@ -749,6 +752,10 @@ estimate, and its cost is not the fact of the review. An exclusion of its own,
 apart from ``request_kind``; it is the platform's (``billing.costs``,
 ``platform_usd``). Whether replies are ever paid for separately is a decision
 of its own, not made here.
+
+The same judgment made for an answer given at once is recorded under names of
+its own (``reply_answer_safety``, ``reply_answer_topic``; M-74) and is in the
+fact of that answer: its price holds it.
 """
 
 _PAYER_REQUEST: Final[ColumnElement[bool]] = and_(

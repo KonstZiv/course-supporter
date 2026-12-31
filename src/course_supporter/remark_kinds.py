@@ -21,6 +21,7 @@ Interface:
     :class:`CommentKind` — what a comment is.
     :class:`CommentTopic` — whether a student's comment keeps to its remark.
     :data:`COMMENT_MAX_CHARS` — the longest comment the database admits.
+    :data:`WORK_ITEM_ID` — the item of a comment on the work as a whole.
 
 Extending:
     A new member is a new enum value AND a migration re-issuing every ``CHECK``
@@ -94,6 +95,15 @@ class CommentTopic(StrEnum):
     OFF_TOPIC = "off_topic"
     HOSTILE = "hostile"
 
+
+WORK_ITEM_ID: Final = "work"
+"""The ``item_id`` of a comment on the work as a whole, not on one remark (M-74).
+
+A student may ask about the work when no remark fits, or when the review has
+none. Such a reply is read by the answer given at once alone
+(``homework/reply_answering.py``): no check of the next submission sees it or
+answers it (``SqlRemarkCommentRepository.unanswered_student_replies``).
+"""
 
 COMMENT_MAX_CHARS: Final = 4000
 """The longest comment the database admits, in characters, the Mentor's

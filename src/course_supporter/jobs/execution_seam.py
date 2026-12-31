@@ -87,10 +87,17 @@ _MISSING_JOB_DEFER_BASE_S = 2
 # The subject_type tokens the seam can check for liveness — EXACTLY the non-NULL
 # values of ``JOB_SUBJECT_TYPE`` (the L1b single source). Liveness is ONE uniform
 # predicate for all of them (``deleted_at IS NULL``, every subject is a
-# ``SoftDeleteMixin``); only the FETCH differs per type. So this is a set of
+# ``SoftDeleteMixin`` — a ``remark_comment`` stands for the submission whose
+# review it is on, M-74); only the FETCH differs per type. So this is a set of
 # mechanical fetchers under one rule, NOT a second classifier (урок №18).
 _LIVENESS_SUBJECT_TYPES: frozenset[str] = frozenset(
-    {"authored_document", "homework_submission", "course_node", "project_base"}
+    {
+        "authored_document",
+        "homework_submission",
+        "course_node",
+        "project_base",
+        "remark_comment",
+    }
 )
 
 # Derive-or-verify guard (mirror of the L1a ``_STATUS_CATEGORY`` and L1b
@@ -141,6 +148,14 @@ async def _fetch_subject(
         )
 
         return await ProjectBaseRepository(session).get_by_id(subject_id)
+    if subject_type == "remark_comment":
+        # A comment has no soft-delete of its own: it lives with its submission.
+        from course_supporter.storage.orm import HomeworkSubmission, RemarkComment
+
+        comment = await session.get(RemarkComment, subject_id)
+        if comment is None:
+            return None
+        return await session.get(HomeworkSubmission, comment.submission_id)
     msg = f"No liveness fetcher for subject_type {subject_type!r}"
     raise ValueError(msg)
 

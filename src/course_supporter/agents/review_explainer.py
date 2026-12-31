@@ -429,7 +429,7 @@ def render_context(shown: ExplanationInput) -> dict[str, Any]:
         "task_text": shown.task_text,
         "result": _result_for_prompt(shown),
         "criteria": [
-            _criterion_for_prompt(
+            criterion_for_prompt(
                 c,
                 shown.previous_remarks.get(c.criterion.id),
                 shown.hint_rungs.get(c.criterion.id),
@@ -450,7 +450,7 @@ def render_context(shown: ExplanationInput) -> dict[str, Any]:
         ],
     }
     if shown.replies is not None:
-        context["replies"] = _replies_for_prompt(shown.replies)
+        context["replies"] = replies_for_prompt(shown.replies)
     if shown.work_changes is not None:
         context["work_changes"] = list(shown.work_changes)
         if is_cut(shown.work_changes):
@@ -475,7 +475,7 @@ def _result_for_prompt(shown: ExplanationInput) -> dict[str, Any]:
     return result
 
 
-def _replies_for_prompt(view: RepliesView) -> dict[str, Any]:
+def replies_for_prompt(view: RepliesView) -> dict[str, Any]:
     """The threads and the replies to answer, as the model reads them.
 
     A field without a value is left out, so an entry carries only what
@@ -549,7 +549,7 @@ def _link_for_prompt(link: ShownLink) -> dict[str, Any]:
     }
 
 
-def _criterion_for_prompt(
+def criterion_for_prompt(
     facts: CriterionFacts, previous: PreviousRemark | None, rung: int | None
 ) -> dict[str, Any]:
     """One criterion with its verdict, as the model reads it.

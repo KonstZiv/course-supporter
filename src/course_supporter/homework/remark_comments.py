@@ -17,11 +17,14 @@ Interface:
     (``storage/remark_comment_repository.py``) and named here for the port's
     readers.
     :class:`RemarkCommentRepository` — the port (a structural ``Protocol``):
-    eight methods — the last two, the Mentor's answers, K4's — the contract
+    nine methods — the last two, the Mentor's answers, K4's — the contract
     of each in its docstring; every read and write is scoped by the tenant.
     :func:`build_remark_comment_repository` — the one place the store is
     chosen: the store over K1's table. Tests of other modules substitute it.
     :func:`pending_replies` — the replies the submission is to answer.
+    :func:`admitted_objections` — the objections it is to check the work by:
+    the Mentor has already owned, in an answer given at once, that the remark
+    was wrong, and no check has read the work since (M-74).
 
 What "the replies to answer" are:
     The student's replies that no review has answered yet
@@ -85,6 +88,7 @@ __all__ = [
     "RemarkCommentRepository",
     "ScreenMark",
     "ThreadScope",
+    "admitted_objections",
     "build_remark_comment_repository",
     "current_task_version",
     "pending_replies",
@@ -141,7 +145,18 @@ class RemarkCommentRepository(Protocol):
 
         No mark, or a mark that names no live submission ``completed`` or
         ``delivered``. Each reply once, oldest first across the submissions,
-        judged or not; no submissions, no replies.
+        judged or not; no submissions, no replies. Not one being answered at
+        once, nor a question about the work as a whole (M-74).
+        """
+        ...
+
+    async def admitted_objections(
+        self, scope: ThreadScope, *, excluding: uuid.UUID
+    ) -> list[CommentRecord]:
+        """The objections the Mentor owned were right, not checked since (M-74).
+
+        No attempt sent after that answer has been checked, ``excluding`` — the
+        submission that asks — left out; oldest first.
         """
         ...
 
@@ -168,6 +183,12 @@ class RemarkCommentRepository(Protocol):
         answered here: the body of the path marks it in the commit that
         stores the review's result (M-47, finding 13).
         """
+        ...
+
+    async def mark_answered_by(
+        self, *, tenant_id: uuid.UUID, submission_id: uuid.UUID
+    ) -> None:
+        """Mark each reply the review of ``submission_id`` answered (the store)."""
         ...
 
     async def answers_in_review(
@@ -252,4 +273,48 @@ async def pending_replies(
     )
     return await store.unanswered_student_replies(
         tenant_id=tenant_id, submission_ids=attempts
+    )
+
+
+async def admitted_objections(
+    session: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    submission_id: uuid.UUID,
+    student_id: uuid.UUID,
+    authored_document_id: uuid.UUID,
+    task_type: AssignmentType,
+    config: PathConfig | None = None,
+    comments: RemarkCommentRepository | None = None,
+) -> list[CommentRecord]:
+    """The objections ``submission_id`` is to be checked by (M-74).
+
+    The student objected, the Mentor answered at once and owned that the remark
+    was wrong (``remark_was_wrong``), and no attempt sent since has been checked
+    at the version of the task in force. While there is one:
+
+    * the same work sent again is no copy of its review (``attempt_dedup``), and
+      its price is a check's (``billing/quotes``);
+    * the submission goes the path with replies (``path_selection``), and its
+      evaluation reads the objection as it reads a reply (``reply_source``).
+
+    They are not answered again. Asked beside :func:`pending_replies`, on the
+    same terms: a type that takes no replies costs no query.
+    """
+    if not replies_enabled(task_type, config):
+        return []
+    version = await current_task_version(session, authored_document_id)
+    if version is None:
+        return []
+    store = (
+        comments if comments is not None else build_remark_comment_repository(session)
+    )
+    return await store.admitted_objections(
+        ThreadScope(
+            tenant_id=tenant_id,
+            student_id=student_id,
+            authored_document_id=authored_document_id,
+            task_version=version,
+        ),
+        excluding=submission_id,
     )

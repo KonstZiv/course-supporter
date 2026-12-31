@@ -17,6 +17,9 @@ Purpose:
       the processed document all the same, and the caller decides what to
       show.
 
+    * ``reply_answer`` — key: the job → the reply it answers → the submission
+      whose review the reply is to → its task and course (M-74).
+
     A key that leads nowhere — a row gone, a key of another shape — links to
     :data:`UNLINKED`: the caller's "without a course" basket, never lost.
 
@@ -42,6 +45,7 @@ from course_supporter.storage.orm import (
     HomeworkSubmission,
     Job,
     ProjectBase,
+    RemarkComment,
 )
 
 if TYPE_CHECKING:
@@ -109,6 +113,8 @@ def action_of_call(
         and subject_id is not None
     ):
         return ActionRef(ActionKind.TASK_PREPARATION, str(subject_id))
+    if job_type == JobType.REPLY_ANSWER.value:
+        return ActionRef(ActionKind.REPLY_ANSWER, str(job_id))
     if job_type in PROCESSING_JOB_TYPES:
         return ActionRef(ActionKind.PROCESSING, str(job_id))
     return None
@@ -167,6 +173,30 @@ async def _link_reviews(
         ref: by_submission[key]
         for ref, key in keys.items()
         if key is not None and key in by_submission
+    }
+
+
+async def _link_reply_answers(
+    session: AsyncSession, refs: list[ActionRef]
+) -> dict[ActionRef, Link]:
+    keys = {ref: _uuid(ref.key) for ref in refs}
+    ids = {value for value in keys.values() if value is not None}
+    if not ids:
+        return {}
+    rows = await session.execute(
+        select(Job.id, AuthoredDocument.id, AuthoredDocument.course_root_id)
+        .join(RemarkComment, RemarkComment.id == Job.subject_id)
+        .join(
+            AuthoredDocument,
+            AuthoredDocument.id == RemarkComment.authored_document_id,
+        )
+        .where(Job.id.in_(ids), Job.job_type == JobType.REPLY_ANSWER.value)
+    )
+    by_job = {job: Link(course, task) for job, task, course in rows.tuples()}
+    return {
+        ref: by_job[key]
+        for ref, key in keys.items()
+        if key is not None and key in by_job
     }
 
 
@@ -254,6 +284,7 @@ async def link_actions(
         by_kind[ref.kind].append(ref)
     found: dict[ActionRef, Link] = {}
     found |= await _link_reviews(session, by_kind[ActionKind.REVIEW])
+    found |= await _link_reply_answers(session, by_kind[ActionKind.REPLY_ANSWER])
     found |= await _link_preparations(session, by_kind[ActionKind.TASK_PREPARATION])
     found |= await _link_processing(session, by_kind[ActionKind.PROCESSING])
     return {ref: found.get(ref, UNLINKED) for ref in unique}

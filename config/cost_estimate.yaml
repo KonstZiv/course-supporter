@@ -64,6 +64,15 @@ review:
   # config/submission_paths.yaml states it — 4260 tokens; output is free.
   reply_topic: {prompt_tokens: 4260, output_tokens: 0, calls: 1, calibrated: false}
 
+  # The answer to one reply given at once (M-74, action `reply_answer`): on no
+  # path, priced by billing/reply_answers.py together with `safety` and
+  # `reply_topic` above, which judge the reply first. Beside the prompt: the
+  # work, the task, the guide and the reply at its longest.
+  # Measurement of 2026-12-31 (20 replies, deepseek-flash): median prompt share
+  # (criteria, remark, conversation included) 7381 × 1.25 = 9227; median output
+  # 256.5 × 1.25 = 321. calibrated: false: composed replies, not students'.
+  reply_answer: {prompt_tokens: 9227, output_tokens: 321, calls: 1, calibrated: false}
+
   # Stages of the `project` path (config/submission_paths.yaml:
   # project_criteria_evaluation, project_review_explanation — on every path of
   # `project` (charged from the roll-out of 2026-11-27), after safety and attempt_classifier,

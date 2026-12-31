@@ -295,6 +295,15 @@ class Settings(BaseSettings):
     # wants a limit of its own has to keep its own count — in the run's
     # checkpoint, where a continuation can read it.
     submission_path_max_retries: int = 2
+    # The Mentor's answer to a student's reply at once (M-74). Off: the route
+    # answers 404 and a reply waits for the check of the next submission, as
+    # before. The API and the homework worker both read these.
+    reply_answers_enabled: bool = False
+    # The first N answers of one review are free for the student; the platform
+    # bears their cost, and nothing is written to the journal of units.
+    reply_answers_free_per_review: int = Field(default=0, ge=0)
+    # The most answers one review gives at once, the free ones included.
+    reply_answers_max_per_review: int = Field(default=20, ge=1)
     # Seconds before a re-queued submission is picked up again. Long enough for
     # a provider's bad minute to pass, short enough that a student is not left
     # watching a spinner.

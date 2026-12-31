@@ -289,6 +289,29 @@ async def dispatch_homework(
     )
 
 
+async def dispatch_reply_answer(
+    *, redis: ArqRedis, session: AsyncSession, job_id: uuid.UUID, reply_id: uuid.UUID
+) -> None:
+    """Dispatch one answer to a student's reply AFTER the caller's commit (M-74).
+
+    The student waits for it, so it goes to the queue of the students' works —
+    the homework worker serves it, never the authors' processing queue. As
+    :func:`dispatch_homework`: ``arq_job_id`` is recorded in a second commit.
+    """
+    arq_job = await redis.enqueue_job(
+        "arq_answer_reply", str(job_id), str(reply_id), _queue_name="homework"
+    )
+    if arq_job is not None:
+        await JobRepository(session).set_arq_job_id(job_id, arq_job.job_id)
+        await session.commit()
+    structlog.get_logger().info(
+        "reply_answer_job_dispatched",
+        job_id=str(job_id),
+        comment_id=str(reply_id),
+        arq_job_id=arq_job.job_id if arq_job else None,
+    )
+
+
 async def enqueue_node_summary_regeneration(
     *,
     redis: ArqRedis,

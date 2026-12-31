@@ -38,7 +38,10 @@ from course_supporter.homework.path_config import (
     SubmissionState,
     get_path_config,
 )
-from course_supporter.homework.remark_comments import pending_replies
+from course_supporter.homework.remark_comments import (
+    admitted_objections,
+    pending_replies,
+)
 from course_supporter.storage.homework_repository import HomeworkRepository
 
 if TYPE_CHECKING:
@@ -83,7 +86,9 @@ async def resolve_submission_state(
     (:func:`~course_supporter.homework.remark_comments.pending_replies`: the
     type takes replies, and a review of one of the student's attempts at the
     version of the task in force has replies no review answered yet; task
-    12a, K3), and
+    12a, K3) or an objection the Mentor owned was right, to be checked by
+    (:func:`~course_supporter.homework.remark_comments.admitted_objections`,
+    M-74), and
     ``REPEAT_WITHOUT_REPLIES`` otherwise.
 
     The replies are asked about only for a named submission —
@@ -103,21 +108,18 @@ async def resolve_submission_state(
     )
     if not repeat:
         return SubmissionState.FIRST
-    if (
-        submission_id is not None
-        and tenant_id is not None
-        and task_type is not None
-        and await pending_replies(
-            session,
-            tenant_id=tenant_id,
-            submission_id=submission_id,
-            student_id=student_id,
-            authored_document_id=authored_document_id,
-            task_type=task_type,
-            config=config,
-        )
-    ):
-        return SubmissionState.REPEAT_WITH_REPLIES
+    if submission_id is not None and tenant_id is not None and task_type is not None:
+        for replies_of in (pending_replies, admitted_objections):
+            if await replies_of(
+                session,
+                tenant_id=tenant_id,
+                submission_id=submission_id,
+                student_id=student_id,
+                authored_document_id=authored_document_id,
+                task_type=task_type,
+                config=config,
+            ):
+                return SubmissionState.REPEAT_WITH_REPLIES
     return SubmissionState.REPEAT_WITHOUT_REPLIES
 
 

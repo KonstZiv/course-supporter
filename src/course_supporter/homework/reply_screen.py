@@ -81,8 +81,11 @@ from typing import TYPE_CHECKING, Any, Final
 
 import structlog
 
+from course_supporter.config import get_settings
 from course_supporter.homework import remark_comments
 from course_supporter.homework.path_config import (
+    REPLY_ANSWER_SAFETY_ACTION,
+    REPLY_ANSWER_TOPIC_ACTION,
     REPLY_SAFETY_ACTION,
     REPLY_SCREEN_STAGE,
     ModelStage,
@@ -129,7 +132,13 @@ if TYPE_CHECKING:
     from course_supporter.security.schemas import CourseContext
     from course_supporter.storage.orm import HomeworkSubmission
 
-__all__ = ["ScreenSummary", "hostile_category", "is_hostile", "screen_replies"]
+__all__ = [
+    "ScreenSummary",
+    "hostile_category",
+    "is_hostile",
+    "screen_replies",
+    "screen_reply_at_once",
+]
 
 logger = structlog.get_logger(__name__)
 
@@ -188,8 +197,10 @@ def is_hostile(verdict: SafetyResult) -> bool:
     return not verdict.violations or hostile_category(verdict.violations) is not None
 
 
-def reply_safety_execution(config: PathConfig) -> StageExecution:
-    """The path's safety check, run under the reply screen's own name.
+def reply_safety_execution(
+    config: PathConfig, *, action: str = REPLY_SAFETY_ACTION
+) -> StageExecution:
+    """The path's safety check, run under the reply screen's own name (``action``).
 
     The stage description is :data:`REPLY_SCREEN_STAGE`'s, read from the
     file the submission is served by — its prompt, its ladder, its money
@@ -206,7 +217,7 @@ def reply_safety_execution(config: PathConfig) -> StageExecution:
         raise TypeError(msg)
     return StageExecution(
         stage=router_stage_config(stage),
-        stage_name=REPLY_SAFETY_ACTION,
+        stage_name=action,
         stop_on_output_ceiling=True,
         money_ceiling_usd=stage.ceilings.money_usd,
     )
@@ -237,16 +248,10 @@ async def screen_replies(
         if comments is not None
         else remark_comments.build_remark_comment_repository(session)
     )
-    pending = await pending_replies(
-        session,
-        tenant_id=submission.tenant_id,
-        submission_id=submission.id,
-        student_id=submission.student_id,
-        authored_document_id=submission.authored_document_id,
-        task_type=task_type,
-        config=config,
-        comments=store,
-    )
+    pending = await _pending(session, submission, task_type, config, store)
+    if pending and get_settings().reply_answers_enabled:
+        await _after_the_presses(session, store, pending)
+        pending = await _pending(session, submission, task_type, config, store)
     unjudged = [reply for reply in pending if reply.topic is None]
     if not unjudged:
         return ScreenSummary()
@@ -288,6 +293,82 @@ async def screen_replies(
         unjudged=summary.unjudged,
     )
     return summary
+
+
+async def _pending(
+    session: AsyncSession,
+    submission: HomeworkSubmission,
+    task_type: AssignmentType,
+    config: PathConfig,
+    store: RemarkCommentRepository,
+) -> list[CommentRecord]:
+    return await pending_replies(
+        session,
+        tenant_id=submission.tenant_id,
+        submission_id=submission.id,
+        student_id=submission.student_id,
+        authored_document_id=submission.authored_document_id,
+        task_type=task_type,
+        config=config,
+        comments=store,
+    )
+
+
+async def _after_the_presses(
+    session: AsyncSession,
+    store: RemarkCommentRepository,
+    pending: list[CommentRecord],
+) -> None:
+    """Wait for the presses "answer at once" under way on these replies (M-74).
+
+    A press (``homework/answer_now.py``) holds the review's replies from its
+    reading "no later submission" to the commit of its job. This submission is
+    committed already, so a press that begins from here on refuses; one that
+    began before is waited for, and its job is then seen: the reply is that
+    job's to answer, and leaves the set read after this. Without the wait the
+    two could both take it.
+
+    The locks go with the savepoint: they are not held over the model calls.
+    """
+    async with session.begin_nested() as barrier:
+        for submission_id in sorted({reply.submission_id for reply in pending}):
+            await store.lock_replies(submission_id)
+        await barrier.rollback()
+
+
+async def screen_reply_at_once(
+    session: AsyncSession,
+    reply: CommentRecord,
+    *,
+    submission: HomeworkSubmission,
+    router: StageRouter,
+    config: PathConfig,
+    comments: RemarkCommentRepository,
+) -> ScreenMark | None:
+    """Judge one reply for the answer given at once, and keep the mark (M-74).
+
+    ``submission`` — the one whose review the reply is to: there is no new one.
+    The same checks as :func:`screen_replies`, recorded under the names of that
+    job. The mark is flushed for the caller to commit, so the reply is not
+    judged again, whoever answers it. ``None`` — it could not be judged.
+    """
+    log = logger.bind(submission_id=str(submission.id))
+    mark = await _judge(
+        reply,
+        submission=submission,
+        router=router,
+        execution=reply_safety_execution(config, action=REPLY_ANSWER_SAFETY_ACTION),
+        course=await course_context_of(session, submission),
+        topics=build_reply_topic_classifier(
+            session, router=router, config=config, action=REPLY_ANSWER_TOPIC_ACTION
+        ),
+        log=log,
+    )
+    if mark is not None:
+        await comments.mark_screened(
+            tenant_id=submission.tenant_id, comment_id=reply.id, mark=mark
+        )
+    return mark
 
 
 async def _judge(

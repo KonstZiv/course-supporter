@@ -12,6 +12,8 @@ Interface:
     (built by ``agents.review_explainer.shown_texts``).
     :func:`faults_of` — the faults of an answer's content; the measurement
     (``scripts/measure_explanation_prompt.py``) calls it too.
+    :func:`faults_in` — the same rules over texts of another answer: the reply
+    answered at once (:mod:`course_supporter.agents.reply_answerer`).
     :func:`fault_feedback` — the hint for the model, fragments in it.
     :func:`fault_counts` — the same for a log: kinds and numbers, no text.
 
@@ -39,7 +41,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Final
@@ -123,6 +125,13 @@ def faults_of(
         answer = form.model_validate_json(content, context={FROM_THE_MODEL: True})
     except ValidationError:
         return ()
+    return faults_in(_texts(answer), shown)
+
+
+def faults_in(
+    texts: Iterable[tuple[str, str]], shown: ShownTexts
+) -> tuple[TextFault, ...]:
+    """The faults of ``texts``, each given with its place in the answer."""
     open_code = "\n".join(_bare(text) for text in shown.open_texts)
     hidden = {
         bare: code
@@ -131,7 +140,7 @@ def faults_of(
     }
     looked_for = not any(name in shown.language for name in _WRITTEN_WITH_THEM)
     faults: list[TextFault] = []
-    for place, text in _texts(answer):
+    for place, text in texts:
         said = _bare(text)
         faults += [
             TextFault(TextFaultKind.GUIDE_CODE, place, code)

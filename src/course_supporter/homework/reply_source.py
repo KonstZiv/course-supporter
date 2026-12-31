@@ -60,6 +60,7 @@ from course_supporter.homework.remark_comments import (
     CommentRecord,
     MentorAnswer,
     ThreadScope,
+    admitted_objections,
     current_task_version,
     pending_replies,
 )
@@ -94,7 +95,9 @@ class RepliesRead:
 
     Attributes:
         entries: The threads of the replies it answers, every judged comment,
-            oldest first; the replies it answers are ``pending``.
+            oldest first; the replies it answers are ``pending``. And of the
+            objections the Mentor already owned were right: those are
+            ``admitted`` (M-74).
         unjudged: The ids of the replies ``pending_replies`` names that the
             screen could not judge: shown to no model, answered by no review
             now.
@@ -157,8 +160,21 @@ class CommentsReplySource:
         )
         unjudged = tuple(str(r.id) for r in pending if r.topic is None)
         judged = {r.id: r.item_id for r in pending if r.topic is not None}
+        admitted = {
+            r.id: r.item_id
+            for r in await admitted_objections(
+                session,
+                tenant_id=submission.tenant_id,
+                submission_id=submission.id,
+                student_id=submission.student_id,
+                authored_document_id=submission.authored_document_id,
+                task_type=task_type,
+                config=config,
+                comments=store,
+            )
+        }
         version = await current_task_version(session, submission.authored_document_id)
-        if not judged or version is None:
+        if not (judged or admitted) or version is None:
             return RepliesRead(unjudged=unjudged)
         scope = ThreadScope(
             tenant_id=submission.tenant_id,
@@ -166,10 +182,15 @@ class CommentsReplySource:
             authored_document_id=submission.authored_document_id,
             task_version=version,
         )
-        comments = await store.thread(scope, set(judged.values()))
+        items = {*judged.values(), *admitted.values()}
+        comments = await store.thread(scope, items)
         return RepliesRead(
             entries=tuple(
-                _entry(comment, pending=comment.id in judged)
+                thread_entry(
+                    comment,
+                    pending=comment.id in judged,
+                    admitted=comment.id in admitted,
+                )
                 for comment in comments
                 if not _unjudged(comment)
             ),
@@ -204,7 +225,9 @@ def _unjudged(comment: CommentRecord) -> bool:
     return comment.author is CommentAuthor.STUDENT and comment.topic is None
 
 
-def _entry(comment: CommentRecord, *, pending: bool) -> ThreadEntry:
+def thread_entry(
+    comment: CommentRecord, *, pending: bool, admitted: bool = False
+) -> ThreadEntry:
     """One comment of the store as a thread's entry."""
     return ThreadEntry(
         comment_id=str(comment.id),
@@ -217,6 +240,7 @@ def _entry(comment: CommentRecord, *, pending: bool) -> ThreadEntry:
         topic=comment.topic,
         hostile_category=comment.hostile_category,
         pending=pending,
+        admitted=admitted,
     )
 
 

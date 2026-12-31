@@ -336,7 +336,9 @@ async def _explain_with_replies(
         text_type=context.stage_name in _TEXT_TYPE_STAGES,
         current_work=context.work,
         earlier_work=context.earlier_work,
-        replied=[entry.item_id for entry in read.entries if entry.pending],
+        replied=[
+            entry.item_id for entry in read.entries if entry.pending or entry.admitted
+        ],
     )
     for comment_id in read.unjudged:
         # The id alone: a reply the screen could not judge is shown to no

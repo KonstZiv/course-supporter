@@ -192,11 +192,14 @@ class ThreadEntry:
         pending: A student's reply this review answers — one
             :func:`~course_supporter.homework.remark_comments.pending_replies`
             names.
+        admitted: A student's objection already answered, whose answer owned
+            that the remark was wrong (M-74): the evaluation reads it as it
+            reads a pending reply; nothing answers it again.
 
     Raises:
         ValueError: A student's entry without a topic or of a kind the review
             does not name, or a Mentor's entry that is not an answer, has a
-            topic or is pending.
+            topic, is pending or is admitted.
     """
 
     comment_id: str
@@ -209,6 +212,7 @@ class ThreadEntry:
     topic: CommentTopic | None = None
     hostile_category: str | None = None
     pending: bool = False
+    admitted: bool = False
 
     def __post_init__(self) -> None:
         if self.author is CommentAuthor.STUDENT:
@@ -224,6 +228,7 @@ class ThreadEntry:
             self.kind is not CommentKind.ANSWER
             or self.topic is not None
             or self.pending
+            or self.admitted
         ):
             msg = (
                 f"answer {self.comment_id}: kind {str(self.kind)!r}, "
@@ -257,12 +262,17 @@ def replies_for_evaluation(
 ) -> tuple[EvaluationReply, ...]:
     """The student's replies the evaluation is shown, in the order of time.
 
-    Only those this review answers, on the topic — never a hostile one, never
+    Only those this review answers and the objections the Mentor already owned
+    were right (``admitted``), on the topic — never a hostile one, never
     one off the topic, never the Mentor's answers — and of those the newest
     that fit ``budget_chars``.
     """
     candidates = sorted(
-        (e for e in entries if e.awaits_answer and e.topic is CommentTopic.ON_TOPIC),
+        (
+            e
+            for e in entries
+            if (e.awaits_answer or e.admitted) and e.topic is CommentTopic.ON_TOPIC
+        ),
         key=_time_order,
     )
     kept: list[EvaluationReply] = []

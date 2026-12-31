@@ -19,15 +19,17 @@ Interface:
     :class:`MentorAnswer` — the Mentor's answer to one reply, as a review
     hands it in; :class:`AnsweredReply` — a reply and the answer a review
     gave it (task 12a, K4).
-    :class:`SqlRemarkCommentRepository` — nine methods: ``lock_replies``,
+    :class:`SqlRemarkCommentRepository` — ten methods: ``lock_replies``,
     ``count_student_replies``, ``add_student_reply``, ``thread``,
-    ``unanswered_student_replies``, ``mark_screened``, K4's
+    ``unanswered_student_replies``, ``admitted_objections`` (M-74),
+    ``mark_screened``, K4's
     ``answer_replies`` and ``answers_in_review``, and ``mark_answered_by``.
-    The first eight are the store behind the port
+    The first nine are the store behind the port
     ``homework.remark_comments.RemarkCommentRepository``, chosen by
     ``homework.remark_comments.build_remark_comment_repository``;
     ``mark_answered_by`` is the body of the path's own, called on the store
-    itself in the commit that keeps the review (M-47, finding 13).
+    itself in the commit that keeps the review (M-47, finding 13), and by the
+    answer given at once, in the commit that keeps it (M-74).
 
     Writes ``flush`` and never commit: the caller owns the transaction (the
     route commits a reply, the body of the path commits the screen's marks).
@@ -57,6 +59,17 @@ Interface:
     set by the older code at the stage of the answers — counts for nothing:
     the reply reads as unanswered in the threads, waits for the next review,
     and that review's mark replaces it (ultrareview of #779, 1 and 3).
+
+The answer given at once (M-74, ``homework/reply_answering.py``):
+    It is an answer of the very review the reply is to: the Mentor's comment is
+    attached to that submission, and the reply's mark names it. Every reader
+    then takes the reply for answered by the rule above, and the next check
+    neither answers it again nor waits for it. While its job works, the reply
+    is no check's to answer (``storage/reply_answer_jobs.py``); a question about
+    the work as a whole (``WORK_ITEM_ID``) never is.
+
+    An answer that owns the remark was wrong (``remark_was_wrong``) keeps the
+    objection OPEN (``admitted_objections``) until a later attempt is checked.
 """
 
 from __future__ import annotations
@@ -71,13 +84,20 @@ from sqlalchemy import ColumnElement, Select, and_, func, not_, or_, select, upd
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from course_supporter.remark_kinds import CommentAuthor, CommentKind, CommentTopic
+from course_supporter.remark_kinds import (
+    WORK_ITEM_ID,
+    CommentAuthor,
+    CommentKind,
+    CommentTopic,
+)
 from course_supporter.storage.homework_repository import ATTEMPT_STATUSES
 from course_supporter.storage.orm import (
     HomeworkSubmission,
     RemarkComment,
     Student,
+    SubmissionCriterionVerdict,
 )
+from course_supporter.storage.reply_answer_jobs import being_answered
 
 _STUDENT = CommentAuthor.STUDENT.value
 _MENTOR = CommentAuthor.MENTOR.value
@@ -185,11 +205,13 @@ class MentorAnswer:
 
     ``reply_id`` is the reply answered; everything else the answer's row
     holds — the item, the student's work at its version — is read off that
-    reply, never off the caller.
+    reply, never off the caller. ``remark_was_wrong`` is said by an answer given
+    at once alone (M-74); ``None`` — a review's.
     """
 
     reply_id: uuid.UUID
     body: str
+    remark_was_wrong: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -375,9 +397,11 @@ class SqlRemarkCommentRepository:
 
         A reply with no mark, or with a mark that names no live review the
         student has (module docstring): its review failed, and the reply is
-        the next review's to answer. One query for the whole set, each reply
-        once; oldest first (by ``created_at``, then by ``id``) across the
-        submissions, judged or not; live submissions and a live student only.
+        the next review's to answer. Not one being answered at once, and not a
+        question about the work as a whole (M-74). One query for the whole
+        set, each reply once; oldest first (by ``created_at``, then by
+        ``id``) across the submissions, judged or not; live
+        submissions and a live student only.
         No submissions, no query.
         """
         if not submission_ids:
@@ -392,13 +416,69 @@ class SqlRemarkCommentRepository:
                 RemarkComment.tenant_id == tenant_id,
                 RemarkComment.submission_id.in_(list(submission_ids)),
                 RemarkComment.author == _STUDENT,
+                RemarkComment.item_id != WORK_ITEM_ID,
                 not_(_review_given(answered_by)),
+                not_(being_answered()),
             )
         )
         rows = await self._session.scalars(
             stmt.order_by(RemarkComment.created_at, RemarkComment.id)
         )
         return [_record(row, answered=False) for row in rows]
+
+    async def admitted_objections(
+        self, scope: ThreadScope, *, excluding: uuid.UUID
+    ) -> list[CommentRecord]:
+        """The objections the Mentor owned were right, not checked since (M-74).
+
+        The student's replies of the scope's work whose shown answer says the
+        remark was wrong, while no attempt sent AFTER that answer has been
+        checked: a live attempt at the same version, ``completed`` or
+        ``delivered``, with verdicts of its own — a copy of an earlier review
+        has none, and checked nothing. An attempt sent before the answer does
+        not count, whenever it was checked: it may not have seen the objection.
+        ``excluding`` — the submission that asks. Oldest first.
+        """
+        given = aliased(RemarkComment)
+        later = aliased(HomeworkSubmission)
+        checked_since = (
+            select(later.id)
+            .where(
+                later.tenant_id == scope.tenant_id,
+                later.student_id == scope.student_id,
+                later.authored_document_id == scope.authored_document_id,
+                later.task_version == scope.task_version,
+                later.id != excluding,
+                later.created_at > given.created_at,
+                _review_given(later),
+                select(SubmissionCriterionVerdict.id)
+                .where(SubmissionCriterionVerdict.submission_id == later.id)
+                .exists(),
+            )
+            .exists()
+        )
+        stmt = (
+            _live(select(RemarkComment))
+            .join(
+                given,
+                and_(
+                    given.parent_id == RemarkComment.id,
+                    given.submission_id == RemarkComment.answered_in_submission_id,
+                    given.author == _MENTOR,
+                    given.remark_was_wrong.is_(True),
+                ),
+            )
+            .where(
+                RemarkComment.tenant_id == scope.tenant_id,
+                RemarkComment.student_id == scope.student_id,
+                RemarkComment.authored_document_id == scope.authored_document_id,
+                RemarkComment.task_version == scope.task_version,
+                RemarkComment.author == _STUDENT,
+                not_(checked_since),
+            )
+            .order_by(RemarkComment.created_at, RemarkComment.id)
+        )
+        return [_record(row) for row in await self._session.scalars(stmt)]
 
     async def mark_screened(
         self, *, tenant_id: uuid.UUID, comment_id: uuid.UUID, mark: ScreenMark
@@ -523,6 +603,7 @@ class SqlRemarkCommentRepository:
             earlier = given.get(answer.reply_id)
             if earlier is not None:
                 earlier.body = answer.body
+                earlier.remark_was_wrong = answer.remark_was_wrong
                 earlier.created_at = func.clock_timestamp()
             else:
                 self._session.add(
@@ -537,6 +618,7 @@ class SqlRemarkCommentRepository:
                         author=_MENTOR,
                         kind=CommentKind.ANSWER.value,
                         body=answer.body,
+                        remark_was_wrong=answer.remark_was_wrong,
                         created_at=func.clock_timestamp(),
                     )
                 )

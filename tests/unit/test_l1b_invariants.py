@@ -35,13 +35,14 @@ _MIGRATION = _VERSIONS / "l1b_job_subject.py"
 # The authority for ck_jobs_subject_type_legal is whichever migration re-added
 # it LAST: №21 took it from l1b with the document_preparation pair,
 # mentor-rebuild task 06 took it from №21 with the key_explanation pair,
-# DD-SP-DR took it from task 06 with the criteria_composition pair, and task
-# 13b (step 1) took it from DD-SP-DR with the criteria_scope_marking pair. l1b
+# DD-SP-DR took it from task 06 with the criteria_composition pair, task
+# 13b (step 1) took it from DD-SP-DR with the criteria_scope_marking pair, and
+# M-74 took it from 13b with the reply_answer pair. l1b
 # stays the authority for the uq_jobs_subject_in_flight index it also froze
 # (untouched by either). Moving this pointer is how a widening is declared —
 # leaving it behind would let code and DB drift apart while the lock stayed
 # green against a superseded snapshot.
-_PREP_MIGRATION = _VERSIONS / "criteria_scope_marking_jobtype.py"
+_PREP_MIGRATION = _VERSIONS / "m74_reply_answers.py"
 
 
 def _load_module(path: Path, name: str) -> ModuleType:

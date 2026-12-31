@@ -154,6 +154,22 @@ stage itself, which is why no path may list that stage: its cost would be
 summed with the screen's (:func:`validate_path_config`).
 """
 
+REPLY_ANSWER_STAGE: Final = "reply_answer"
+"""The model stage that answers one reply at once, with no new work (M-74).
+
+Defined in the file, listed by no path: the job of the answer runs it
+(``homework/reply_answering.py``), and its calls are recorded under this name.
+"""
+
+REPLY_ANSWER_SAFETY_ACTION: Final = "reply_answer_safety"
+REPLY_ANSWER_TOPIC_ACTION: Final = "reply_answer_topic"
+"""What the screen's two calls are recorded under inside that job (M-74).
+
+Not ``reply_safety`` and ``reply_topic``: those are the platform's cost
+(``billing.charging.REPLY_SCREEN_ACTIONS``), and here the price of the answer
+holds the judgment of the reply. The prompts and ladders are the same.
+"""
+
 
 class SubmissionState(StrEnum):
     """Where a submission stands, as far as choosing its path goes.
@@ -555,6 +571,11 @@ def validate_path_config(
                         f"Path '{key}' lists stage '{stage_name}': the reply "
                         f"screen runs it under that same name in the register, "
                         f"and its cost would be summed with the path's"
+                    )
+                if stage_name == REPLY_ANSWER_STAGE:
+                    errors.append(
+                        f"Path '{key}' lists stage '{stage_name}': it answers one "
+                        f"reply in a job of its own, never a submission"
                     )
                 if stage_name in seen:
                     errors.append(

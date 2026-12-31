@@ -39,7 +39,6 @@ from course_supporter.api.deps import (
 from course_supporter.api.routes._feedback_shared import (
     remark_comments,
     to_remark_comment,
-    to_remark_threads,
     to_touch,
 )
 from course_supporter.api.routes._portal_shared import (
@@ -54,6 +53,10 @@ from course_supporter.api.routes._test_shared import (
     require_published,
     structure_response,
 )
+from course_supporter.api.routes.portal_answer_now import (
+    PortalRemarkThreads,
+    to_portal_threads,
+)
 from course_supporter.api.schemas import (
     FeedbackTouch,
     OptionalLanguageForm,
@@ -67,11 +70,11 @@ from course_supporter.api.schemas import (
     PortalTestSubmitRequest,
     PortalTouchRequest,
     RemarkComment,
-    RemarkThreads,
     TestStructureResponse,
 )
 from course_supporter.auth.context import StudentContext
 from course_supporter.feedback_kinds import FeedbackTargetKind
+from course_supporter.homework.answer_now import answers_enabled, read_answer_now
 from course_supporter.homework.feedback_core import touch_review
 from course_supporter.homework.remark_comments import RemarkCommentRepository
 from course_supporter.homework.reply_core import post_reply, read_threads
@@ -903,6 +906,7 @@ async def reply_to_portal_remark(
         body=body.body,
         parent_id=body.parent_id,
         comments=comments,
+        about_the_work=answers_enabled(),
     )
     await session.commit()
     return to_remark_comment(reply)
@@ -910,7 +914,7 @@ async def reply_to_portal_remark(
 
 @router.get(
     "/portal/submissions/{submission_id}/comments",
-    response_model=RemarkThreads,
+    response_model=PortalRemarkThreads,
 )
 async def read_portal_remark_threads(
     student: StudentDep,
@@ -920,12 +924,13 @@ async def read_portal_remark_threads(
         uuid.UUID,
         Path(description="The submission whose review's threads are read."),
     ],
-) -> RemarkThreads:
+) -> PortalRemarkThreads:
     """The threads on the remarks of the review — the student's own (task 12a).
 
     Each thread runs through every attempt of the student at the same version
     of the task, oldest comment first. A type that takes no replies has none;
-    a submission the student cannot read is the read path's one 404.
+    a submission the student cannot read is the read path's one 404. With them,
+    whether a reply may be answered now, and at what price (M-74).
     """
     submission = await HomeworkRepository(session).get_owned(
         submission_id, student.student_id
@@ -935,5 +940,12 @@ async def read_portal_remark_threads(
         submission=submission,
         student_id=student.student_id,
         comments=comments,
+        about_the_work=answers_enabled(),
     )
-    return to_remark_threads(threads)
+    answers = await read_answer_now(
+        session,
+        submission=submission,
+        student_id=student.student_id,
+        replies=[c for thread in threads.threads for c in thread.comments],
+    )
+    return to_portal_threads(threads, answers)

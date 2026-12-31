@@ -67,6 +67,9 @@ class ActionKind(StrEnum):
     TASK_PREPARATION = "task_preparation"
     """One (task version, kind of preparation) pair."""
 
+    REPLY_ANSWER = "reply_answer"
+    """The Mentor's answer to one reply, given at once: one job (``jobs.id``)."""
+
 
 class EstimateError(ValueError):
     """The estimate cannot be computed: a model, a price or a setting is missing."""

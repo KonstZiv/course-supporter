@@ -30,6 +30,7 @@ from course_supporter.enqueue import enqueue_criteria_composition
 from course_supporter.homework.criteria_list_service import CriteriaListService
 from course_supporter.jobs.job_type import JobType
 from course_supporter.llm.error_categories import LadderExhaustedError, LadderStop
+from course_supporter.security.exceptions import ErrorCategory
 from course_supporter.storage.orm import (
     AuthoredDocument,
     BillingMovement,
@@ -166,6 +167,7 @@ async def _failed_again(
                 subject_type="authored_document",
                 subject_id=task_id,
                 status="failed",
+                error_category=ErrorCategory.PIPELINE_FAILURE.value,
                 input_params={
                     "again": True,
                     "content_hash": task.content_hash,
@@ -233,7 +235,7 @@ class TestTheReading:
                     "author_edit": False,
                     "composing_again": False,
                     "again_reason_code": None,
-                    "submissions_closed": False,
+                    "submissions_closed": True,
                     "compose_price_units": price,
                 }
             ],

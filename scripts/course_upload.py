@@ -30,6 +30,10 @@ Nothing is written to the server without ``--execute``: ``upload`` then shows
 the plan and the price of every new material, ``publish`` the price of every
 test, ``criteria`` what the tasks are checked by and what composing it costs.
 
+A task takes students' works only once its criteria are composed, and only the
+author has them composed: ``status`` names the tasks that wait for it, and a
+section with one is not ready.
+
 ``criteria`` is about the section and the sections inside it. ``--scope`` is the
 lists to compose: ``missing`` (the default) — the tasks without criteria;
 ``changed`` — those whose guide or section's description has changed since.
@@ -973,6 +977,16 @@ class Work:
                 cost = unknown if units is None else f"{units} юнітів"
                 self.say(f"+ {key}: буде опубліковано, {cost}")
 
+    async def without_criteria(self, section: Section) -> dict[str, Node]:
+        """The section's own tasks that take no works yet, by document id."""
+        node_id = self.state.sections[section.key]
+        found = await self.api.call("GET", f"/nodes/{node_id}/criteria")
+        return {
+            task["document_id"]: task
+            for task in found["tasks"]
+            if task["submissions_closed"] and task["node_id"] == node_id
+        }
+
     async def criteria(self, section: Section) -> None:
         """What the tasks are checked by; with ``--execute`` compose ``--scope``."""
         await self.course_id()
@@ -1020,6 +1034,7 @@ class Work:
         waiting = ["розділ не створено"] if absent else []
         guide_ready = False
         listed: set[str] = set()
+        closed = await self.without_criteria(section) if documents else {}
         for material in section.materials:
             key = material.key
             document = self.document_of(material, documents)
@@ -1039,6 +1054,8 @@ class Work:
                 state = base["state"] if base else "немає"
                 reason = (base["failure_reason"] if base else None) or ""
                 done, words = state == "ready", f"{words}; база: {state} {reason}"
+            if done and (task := closed.get(document["id"])):
+                done, words = False, f"{words}; {_closed(task)}"
             self.say(f"  {key}: {words}")
             if not done:
                 waiting.append(key)
@@ -1047,6 +1064,8 @@ class Work:
             if doc_id not in listed:
                 done, words = _progress(document)
                 name = document["title"] or document["filename"]
+                if done and (task := closed.get(doc_id)):
+                    done, words = False, f"{words}; {_closed(task)}"
                 self.say(f"! зайвий матеріал {doc_id} «{name}»: {words}")
                 if not done:
                     waiting.append(doc_id)
@@ -1094,6 +1113,11 @@ _COMPOSE_REFUSED: Final = {
 
 def _units(units: int | None) -> str:
     return "ціна невідома" if units is None else f"{units} юнітів"
+
+
+def _closed(task: Node) -> str:
+    """Why a task takes no works yet; the command that composes is ``criteria``."""
+    return f"ще не приймає робіт: критерії — {_criteria_state(task)}"
 
 
 def _criteria_state(task: Node) -> str:

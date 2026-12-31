@@ -51,6 +51,7 @@ from course_supporter.storage.orm import (
     StudentEnrollment,
 )
 from course_supporter.storage.s3 import S3Client
+from tests._helpers.criteria import give_criteria
 from tests._helpers.path_config import shipped_with_todays_mentor_for
 from tests.integration.test_attempt_dedup_db import (
     _WORK,
@@ -116,6 +117,7 @@ async def world(
                     status="ready",
                 )
             )
+        await give_criteria(session, project)
         session.add(
             StudentEnrollment(
                 student_id=world["student_id"], course_node_id=world["node_id"]
@@ -229,7 +231,7 @@ async def _review(
             return_value=_PortDouble(),
         ),
         patch(
-            "course_supporter.homework.criteria_evaluation.build_criteria_list_service",
+            "course_supporter.homework.criteria_evaluation.StoredCriteria",
             return_value=_ListSource(world["in_force"]),
         ),
         patch("course_supporter.homework.webhook.deliver_webhook", new=_webhook()),

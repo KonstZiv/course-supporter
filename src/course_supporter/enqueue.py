@@ -528,10 +528,11 @@ async def enqueue_criteria_composition(
     authored_document_id: uuid.UUID,
     again: bool = False,
     price_units: int | None = None,
+    in_place_of: uuid.UUID | None = None,
 ) -> Job:
     """Create the Job that composes a task's criteria list and enqueue it.
 
-    DD-SP-DR: the author asks for the list before any student's submission does.
+    DD-SP-DR, M-71: only the author asks for the list.
     Helper-owns-commit (QQ5, as the siblings above): the durable Job row is
     committed BEFORE the ARQ dispatch, so a hot worker never reads a Job the
     database has not seen.
@@ -557,6 +558,11 @@ async def enqueue_criteria_composition(
       was made for, so that the reading tells the failure of this version's
       request from that of an earlier text's.
 
+    ``in_place_of`` — an earlier composition nobody carries out any more
+    (``criteria_list_service.composition_is_lost``): it is closed as failed in
+    the same transaction, or it would hold the task's one slot. Should its
+    worker come back, the seam does not run a closed job.
+
     Raises:
         sqlalchemy.exc.IntegrityError: another job of this task is in flight.
             The transaction is void by then; the caller rolls its session back
@@ -567,6 +573,8 @@ async def enqueue_criteria_composition(
     """
     log = structlog.get_logger().bind(authored_document_id=str(authored_document_id))
     job_repo = JobRepository(session)
+    if in_place_of is not None:
+        await job_repo.close_lost(in_place_of)
     task = await session.get(AuthoredDocument, authored_document_id)
     job = await job_repo.create(
         tenant_id=tenant_id,

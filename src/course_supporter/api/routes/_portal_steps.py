@@ -32,9 +32,12 @@ import structlog
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from course_supporter.homework.criteria_edit_service import CRITERIA_TASK_TYPES
+from course_supporter.homework.criteria_door import is_closed
 from course_supporter.homework.criteria_form import author_musts
-from course_supporter.homework.criteria_list_service import author_edit_in_force
+from course_supporter.homework.criteria_list_service import (
+    CRITERIA_TASK_TYPES,
+    author_edit_in_force,
+)
 from course_supporter.homework.criteria_verdicts import (
     PASS_THRESHOLD_AUTHOR_MUSTS,
     PASS_THRESHOLD_NO_AUTHOR_MUSTS,
@@ -45,6 +48,9 @@ from course_supporter.models.source import SourceType
 from course_supporter.models.stored_read import problems_without_values
 from course_supporter.storage.job_repository import JobRepository
 from course_supporter.storage.orm import AuthoredDocument, TaskCriteriaOverride
+from course_supporter.storage.task_criteria_list_repository import (
+    TaskCriteriaListRepository,
+)
 from course_supporter.storage.task_criteria_override_repository import (
     TaskCriteriaOverrideRepository,
 )
@@ -60,6 +66,7 @@ class StepFacts:
     brief: str | None = None
     pass_threshold: int | None = None
     has_required_criteria: bool = False
+    accepts_submissions: bool = True
     duration_sec: int | None = None
     slide_count: int | None = None
     question_count: int | None = None
@@ -84,6 +91,7 @@ async def load_step_facts(
 
     openings = await load_task_openings(session, judged & texts)
     edits = await TaskCriteriaOverrideRepository(session).live_among(judged)
+    lists = await TaskCriteriaListRepository(session).live_heads(judged)
     durations = await JobRepository(session).latest_ingest_durations(videos)
 
     facts: dict[uuid.UUID, StepFacts] = {}
@@ -106,6 +114,11 @@ async def load_step_facts(
             brief=brief_of(openings.get(document.id, "")),
             duration_sec=None if duration is None else round(duration),
             slide_count=len(slides) if slides else None,
+            accepts_submissions=not is_closed(
+                document,
+                machine=lists.get(document.id),
+                override=edits.get(document.id),
+            ),
         )
     return facts
 

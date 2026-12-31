@@ -48,6 +48,7 @@ from course_supporter.storage.orm import (
     Job,
     ProjectBase,
 )
+from tests._helpers.criteria import give_criteria
 from tests._helpers.open_courses import FakeArq, World, drop_world, make_world
 from tests._helpers.work_cleanup import drop_work_of_tenant
 from tests.integration.test_criteria_routes_db import _processed as summary_of_a_task
@@ -1094,6 +1095,21 @@ async def test_publish_and_status_say_when_the_section_takes_work(
             )
             .values(state="ready")
         )
+        await session.commit()
+    # Processed, but its tasks have no criteria: they take no works (M-71).
+    closed = await bench.run("status", "--section", "01")
+    assert closed.code == 0, closed.text
+    assert "Розділ 01 не готовий: 01.5, 01.6" in closed.text
+    assert closed.text.count("ще не приймає робіт: критерії — немає") == 2
+
+    async with bench.sessions() as session:
+        for key in ("01.5", "01.6"):
+            await give_criteria(
+                session,
+                await session.get_one(
+                    AuthoredDocument, uuid.UUID(bench.state["materials"][key]["id"])
+                ),
+            )
         await session.commit()
     ready = await bench.run("status", "--section", "01")
 

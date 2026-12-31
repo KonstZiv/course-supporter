@@ -10,12 +10,12 @@ agent; only the model is a double — a router that renders each stage's real
 prompt from the shipped ladders (the decomposition's is v2) and answers it as a
 model would. What the locks watch:
 
-* the first submission of a text task makes one decomposition call and leaves
-  one ready row in ``task_criteria_lists``; the phase-1 prompt holds the list
+* the author's composition makes one decomposition call and leaves one ready row
+  in ``task_criteria_lists``; the phase-1 prompt of every review holds the list
   as pairs — the weight label first, the mandatory points after the evidence;
-  a second submission makes no call;
-* an exhausted decomposition ladder still gives a review, marked in its result,
-  and leaves no ready list;
+* no submission makes a decomposition call, with a list or without one (M-71):
+  a task that has none, or whose composition gave out, still gets a review,
+  marked in its result;
 * the author's edit in force reaches the phase-1 prompt instead of the model's
   list.
 """
@@ -37,6 +37,9 @@ from course_supporter.agents.criteria_decomposer import STAGE_NAME
 from course_supporter.agents.mentor_review import STAGE_NODE_COURSE
 from course_supporter.api.tasks import arq_process_homework
 from course_supporter.criteria_list_state import CriteriaListState
+from course_supporter.homework.criteria_list_service import (
+    build_criteria_list_service,
+)
 from course_supporter.llm.error_categories import LadderExhaustedError
 from course_supporter.llm.ladder_config import StageConfig, load_ladder_config
 from course_supporter.llm.prompt_loader_md import load_prompt
@@ -322,6 +325,14 @@ async def _submit(
     return reviewed
 
 
+async def _author_composes(
+    session_factory: async_sessionmaker[AsyncSession], course: _Course, model: _Model
+) -> None:
+    """The work the author's button queues, its service the production one."""
+    service = build_criteria_list_service(session_factory, model)  # type: ignore[arg-type]
+    await service.get_or_compose(course.ids["task_id"])
+
+
 async def _lists(
     session_factory: async_sessionmaker[AsyncSession], task_id: uuid.UUID
 ) -> list[TaskCriteriaList]:
@@ -357,11 +368,12 @@ class TestTheRoad:
         submit: Submit,
     ) -> None:
         model = _Model()
+        await _author_composes(session_factory, course, model)
 
         first = await submit(model)
         second = await submit(model)
 
-        # One decomposition, for the first submission only.
+        # One decomposition, the author's; none for the submissions.
         assert len(model.prompts[STAGE_NAME]) == 1
         # The decomposition read the v3 prompt — the ladder's since task 13b.
         assert "`check_method`" in model.prompts[STAGE_NAME][0]
@@ -393,17 +405,35 @@ class TestTheRoad:
         submit: Submit,
     ) -> None:
         model = _Model(decomposition_fails=True)
+        await _author_composes(session_factory, course, model)
 
         reviewed = await submit(model)
 
+        assert len(model.prompts[STAGE_NAME]) == 1, "the submission asked again"
         assert reviewed.status == "completed"
         assert reviewed.review_result is not None
-        assert reviewed.review_result["criteria_unavailable"] == "composition_failed"
+        assert reviewed.review_result["criteria_unavailable"] == "not_composed"
         [phase_1] = model.prompts[STAGE_NODE_COURSE]
         assert "(No cached criteria available" in phase_1
         [listed] = await _lists(session_factory, course.ids["task_id"])
         assert listed.state == CriteriaListState.FAILED.value
         assert listed.deleted_at is not None
+
+    async def test_a_task_nobody_composed_for_is_reviewed_without_a_list(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        course: _Course,
+        submit: Submit,
+    ) -> None:
+        """Only the author composes: the submission leaves no call and no row."""
+        model = _Model()
+
+        reviewed = await submit(model)
+
+        assert STAGE_NAME not in model.prompts
+        assert await _lists(session_factory, course.ids["task_id"]) == []
+        assert reviewed.review_result is not None
+        assert reviewed.review_result["criteria_unavailable"] == "not_composed"
 
     async def test_the_authors_edit_in_force_replaces_the_models_list(
         self,

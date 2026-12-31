@@ -245,11 +245,11 @@ async def listed(
     )
 
     class _Source:
-        async def get_or_compose(self, _document_id: uuid.UUID) -> CriteriaInForce:
+        async def in_force(self, _document_id: uuid.UUID) -> CriteriaInForce:
             return in_force
 
     monkeypatch.setattr(
-        "course_supporter.homework.criteria_evaluation.build_criteria_list_service",
+        "course_supporter.homework.criteria_evaluation.StoredCriteria",
         lambda *_args, **_kwargs: _Source(),
     )
     return in_force

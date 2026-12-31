@@ -8,13 +8,12 @@ stage ``review`` and persists the returned result.
 
 Flow (ratified decisions 1-7):
 
-1. **Context (live).** The criteria list in force from the criteria-list
-   service (task 08: the author's edit, else the model's list, composed once
-   per version), read as "what to check / evidence" pairs — or no list, with
-   the reason stored in the result; the task title/description/text; the node + course
-   ``NodeSummaryFinal`` (layers 1 + 2, None-tolerant — empty grounding
-   degrades, never hard-fails); ``author_mentor_notes`` (D6); the student's
-   prior attempts (D5/D10).
+1. **Context (live).** The criteria list in force (task 08: the author's edit,
+   else the model's list), read as "what to check / evidence" pairs — or no
+   list, which is stored in the result: a review composes none (M-71); the
+   task title/description/text; the node + course ``NodeSummaryFinal`` (layers
+   1 + 2, None-tolerant — empty grounding degrades, never hard-fails);
+   ``author_mentor_notes`` (D6); the student's prior attempts (D5/D10).
 2. **Phase 1 (two LLM calls, concurrent).** 1A node+course (course-grounded),
    1B industry (course-free, anti-anchored).
 3. **Phase 2 (code).** Weighted aggregate over the config weights.
@@ -43,9 +42,7 @@ from course_supporter.agents.mentor_review import (
     MentorReviewAgent,
 )
 from course_supporter.homework.criteria_list_service import (
-    CriteriaInForce,
-    CriteriaListService,
-    build_criteria_list_service,
+    StoredCriteria,
 )
 from course_supporter.homework.review_config import (
     MentorReviewConfig,
@@ -102,6 +99,10 @@ _TERMINAL_REVIEWED = {"completed", "delivered"}
 MENTOR_HISTORY_TASK_DEPTH: Final[int | None] = 3
 
 
+NO_CRITERIA: Final = "not_composed"
+"""``ReviewResult.criteria_unavailable`` of a review without a criteria list."""
+
+
 @dataclass(frozen=True)
 class MentorReviewOutput:
     """What the graph produces for the job to persist."""
@@ -119,12 +120,12 @@ class MentorReviewService:
         *,
         session: AsyncSession,
         agent: MentorReviewAgent,
-        criteria_service: CriteriaListService,
+        criteria_source: StoredCriteria,
         config: MentorReviewConfig,
     ) -> None:
         self._session = session
         self._agent = agent
-        self._criteria = criteria_service
+        self._criteria = criteria_source
         self._config = config
 
     async def review(
@@ -151,16 +152,16 @@ class MentorReviewService:
         # was the one circuit that did not.
         language_name = display_name(language) if language else None
 
-        listed = await self._criteria.get_or_compose(submission.authored_document_id)
-        if isinstance(listed, CriteriaInForce):
+        listed = await self._criteria.in_force(submission.authored_document_id)
+        if listed is not None:
             criteria = criteria_pairs(listed.criteria)
             criteria_unavailable = None
         else:
             # Reviewed without a list — the template's own fallback line — and
-            # told apart in the stored result (decision 7); the next
-            # submission tries again (TASK.md 3.7).
+            # told apart in the stored result (decision 7). Held it cannot be:
+            # today's Mentor knows no holds.
             criteria = []
-            criteria_unavailable = listed.reason.value
+            criteria_unavailable = NO_CRITERIA
             logger.warning(
                 "mentor_review_without_criteria",
                 submission_id=str(submission.id),
@@ -430,14 +431,13 @@ def build_mentor_review_service(
 
     The job (T6) constructs the service from its ``StageRouter`` (ESC rows are
     already tagged with the job id via the ContextVar set at job entry). The
-    session factory is the criteria-list service's: a list is committed in
-    transactions of its own, whatever becomes of the review's (task 08,
-    section 9, decision 5).
+    session factory is for the criteria: they are read as they are now, not as
+    the review's session first saw the task.
     """
     return MentorReviewService(
         session=session,
         agent=MentorReviewAgent(stage_router),
-        criteria_service=build_criteria_list_service(session_factory, stage_router),
+        criteria_source=StoredCriteria(session_factory),
         config=get_mentor_review_config(),
     )
 

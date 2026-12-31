@@ -22,7 +22,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from fastapi.routing import APIRoute
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select, text, update
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from structlog.testing import capture_logs
 
@@ -46,7 +46,6 @@ from course_supporter.cost_estimate.settings import get_estimate_settings
 from course_supporter.criteria_kinds import CriteriaLayer
 from course_supporter.homework import path_runner
 from course_supporter.homework.attempts import AttemptWork, attempt_snapshotter_for
-from course_supporter.homework.criteria_form import criteria_to_document
 from course_supporter.homework.evaluator_version import (
     EVALUATOR_VERSION_RECEIPT_KEY,
     evaluator_version,
@@ -71,6 +70,7 @@ from course_supporter.storage.orm import (
     HomeworkSubmission,
     Student,
     StudentEnrollment,
+    TaskCriteriaList,
     Tenant,
 )
 from course_supporter.storage.task_criteria_list_repository import (
@@ -79,11 +79,11 @@ from course_supporter.storage.task_criteria_list_repository import (
 from tests._helpers.author_guide import add_material
 from tests._helpers.billing_cleanup import drop_billing_of_tenant
 from tests._helpers.course_node_factory import make_root_course_node
+from tests._helpers.criteria import give_criteria
 from tests._helpers.path_config import shipped_without_replies
 from tests._helpers.public_numbers import serve_numbers_of
 from tests._helpers.remark_comments import a_stored_comment
 from tests._helpers.work_cleanup import drop_work_of_tenant
-from tests.integration.test_text_review_e2e_db import _CRITERIA
 
 pytestmark = pytest.mark.requires_db
 
@@ -138,6 +138,7 @@ async def world(
                     status="ready",
                 )
             )
+        await give_criteria(session, docs[0])
         session.add(StudentEnrollment(student_id=student.id, course_node_id=course.id))
         student_account = await get_or_create_student_account(
             session, tenant_id=tenant.id, student_id=student.id
@@ -743,6 +744,26 @@ class TestRefusal:
             )
         assert stored is None
 
+    async def test_a_task_without_criteria_is_refused_before_the_price(
+        self, session_factory: async_sessionmaker[AsyncSession], world: World
+    ) -> None:
+        """409, not the 402 of the test above: no unit is asked for (M-71)."""
+        async with session_factory() as session:
+            await session.execute(
+                delete(TaskCriteriaList).where(
+                    TaskCriteriaList.authored_document_id == world.task_id
+                )
+            )
+            await session.commit()
+        async with _client() as client:
+            response = await client.post(
+                f"/api/v1/portal/tasks/{world.task_id}/submissions",
+                files={"file": ("work.py", WORK, "text/x-python")},
+            )
+
+        assert response.status_code == 409, response.text
+        assert response.json()["detail"]["code"] == "criteria_not_ready"
+
     async def test_the_gate_takes_the_same_work_and_refuses_it_with_a_reply_waiting(
         self, session_factory: async_sessionmaker[AsyncSession], world: World
     ) -> None:
@@ -1328,23 +1349,8 @@ async def _earlier_review(
             .fingerprint
         )
         assert task.content_hash is not None
-        lists = TaskCriteriaListRepository(session)
-        claimed = await lists.claim(
-            authored_document_id=task.id,
-            source_content_hash=task.content_hash,
-            source_task_type="task",
-            form_version=2,
-        )
-        assert claimed is not None
-        assert await lists.mark_ready(
-            claimed.id,
-            claimed_at=claimed.claimed_at,
-            criteria=criteria_to_document(_CRITERIA),
-            contradictions=[],
-            concepts_in_input=False,
-            dropped_concept_count=0,
-            input_fingerprint="f" * 64,
-        )
+        listed = await TaskCriteriaListRepository(session).get_live(task.id)
+        assert listed is not None, "the world's task has its criteria"
         review = ReviewStructureV1(
             schema_version=REVIEW_SCHEMA_VERSION,
             language=language,
@@ -1389,7 +1395,7 @@ async def _earlier_review(
                 "tenant": world.tenant_id,
                 "submission": earlier.id,
                 "layer": CriteriaLayer.MODEL.value,
-                "source": claimed.id,
+                "source": listed.id,
             },
         )
         await session.commit()

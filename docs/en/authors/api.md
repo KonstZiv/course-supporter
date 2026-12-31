@@ -15,7 +15,7 @@ keywords:
   - refusal codes
   - course results
   - students and tasks
-last_updated: 2026-11-27
+last_updated: 2026-12-31
 ---
 
 # Tests and criteria via the API
@@ -373,14 +373,16 @@ draft and publish it.
 The system reviews students' work on a text assignment — a short assignment, an assignment or a
 project — against a list of criteria. The system puts the list together itself from the assignment's
 text, title and description, the section description and the core concepts of the section and the
-course. It does so once — after the first piece of work a student submits for review — and from then
-on every piece of work on this assignment is reviewed against the same list. You can correct it.
+course — when you ask for it (see [Put the list together](#criteria-compose)). From then on every
+piece of work on this assignment is reviewed against the same list, and you can correct it. Until
+there is a list, the assignment takes no work: the system answers a submission with
+[`criteria_not_ready`](../api/index.md#criteria_not_ready).
 
 The section description in the author app — the "Node description (Опис вузла)" window — gives the
 list the description of the assignment's section, and the core concepts (the "Core concepts (Основні
-концепти)" field) — those of the assignment's section and the course. If the list was put together
-when neither the section nor the course had a description, the system will put it together once more
-— after the first submission that arrives once a description has appeared — and only once.
+концепти)" field) — those of the assignment's section and the course. A list that has been put
+together does not change by itself: if you corrected the description later, put the list together
+again — with the same request and `?again=true`. The current list applies until the new one is ready.
 
 Each criterion carries:
 
@@ -425,7 +427,8 @@ curl https://api.pythoncourse.me/api/v1/documents/$TASK_ID/criteria -H "X-API-Ke
 The response carries `status` — whether there is a list, and if not, why:
 
 - `ready` — there is a list;
-- `awaiting_first_submission` — there is no list yet, and no student work is waiting for it;
+- `awaiting_first_submission` — there is no list yet, nobody is putting it together, and no student
+  work is waiting for it;
 - `composing` — the system is putting the list together right now; this takes a few minutes;
 - `not_composed` — there is no list, although students' work is waiting for it, or the last attempt to
   put it together failed.
@@ -447,30 +450,37 @@ students' work are waiting for the list in order to be reviewed against it (see
 
 The server returns the `message` texts in Ukrainian; each is followed here by an English translation.
 
-While no work is waiting for the list (`awaiting_first_submission`), the `message` is:
+While nobody is putting the list together (`awaiting_first_submission`), the `message` is:
 
-> Перелік критеріїв буде складено після першої подачі роботи студентом на перевірку, після цього його можна поправити. Ви можете скласти його й зараз, не чекаючи першої подачі.
+> Критеріїв цього завдання ще немає, тож студенти поки не можуть здавати роботи. Коли завдання готове, складіть, будь ласка, критерії — потім їх можна поправити.
 
-*In English: The list of criteria will be put together after a student first submits work for review; after that, it can be corrected. You can put it together now, without waiting for the first submission.*
+*In English: This assignment has no criteria yet, so students cannot submit work for now. When the assignment is ready, please compose the criteria — you can correct them afterwards.*
+
+And if you changed the assignment's text and the earlier criteria can be kept, it is this (here and
+for the reason `not_attempted`):
+
+> Ви змінили текст завдання, тож критерії треба оновити. Доти студенти не можуть здавати роботи. Якщо зміна дрібна, можна лишити ті самі критерії.
+
+*In English: You changed the assignment's text, so the criteria have to be updated. Until then students cannot submit work. If the change is small, you can keep the same criteria.*
 
 While the system is putting it together (`composing`):
 
-> Перелік критеріїв складається зараз. Роботи студентів, що чекають на нього, буде перевірено, щойно він буде готовий; після цього перелік можна поправити.
+> Складаємо критерії. Зазвичай це 2–3 хвилини; сторінку можна закрити.
 
-*In English: The list of criteria is being put together now. Students' work waiting for it will be reviewed as soon as it is ready; after that, the list can be corrected.*
+*In English: The criteria are being composed. It usually takes 2–3 minutes; you can close the page.*
 
 If there is no list for another reason (`not_composed`), `reason_code` names it, and `message` says
 what to do:
 
 | `reason_code` | `message` | in English |
 |---|---|---|
-| `task_not_processed` | Перелік критеріїв ще не складено: обробку тексту завдання не завершено. Якщо обробка ще триває — дочекайтеся її завершення; якщо вона завершилася з помилкою — запустіть її знову. Після цього перелік складеться автоматично, щойно хтось зі студентів подасть роботу на це завдання, і тоді ж буде перевірено роботи, що чекають. Якщо нових робіт найближчим часом не буде — зверніться до адміністратора системи, і він запустить повторну спробу. | The list of criteria has not been put together yet: processing of the assignment text has not finished. If processing is still running, wait for it to finish; if it ended with an error, run it again. After that, the list will be put together automatically as soon as one of the students submits work for this assignment, and the waiting work will be reviewed at the same time. If no new work is expected soon, contact the system administrator, and they will start another attempt. |
-| `models_unavailable` | Перелік критеріїв не вдалося скласти: сервіс, що його складає, був тимчасово недоступний. Від вас нічого не потрібно: повторна спроба відбудеться автоматично, щойно хтось зі студентів подасть роботу на це завдання, і тоді ж буде перевірено роботи, що чекають. Якщо нових робіт найближчим часом не буде або стан не зміниться — зверніться до адміністратора системи. | The list of criteria could not be put together: the service that puts it together was temporarily unavailable. Nothing is needed from you: another attempt will happen automatically as soon as one of the students submits work for this assignment, and the waiting work will be reviewed at the same time. If no new work is expected soon or the state does not change, contact the system administrator. |
-| `limit_reached` | Перелік критеріїв не вдалося скласти: завдання завелике для обмежень, що зараз діють у системі. Зверніться до адміністратора системи: після зміни обмежень він запустить повторну спробу, і тоді ж буде перевірено роботи, що чекають. Не правте заради цього текст завдання: правка створить нову версію завдання й не допоможе роботам, що вже чекають. | The list of criteria could not be put together: the assignment is too large for the limits currently in force in the system. Contact the system administrator: after the limits are changed, they will start another attempt, and the waiting work will be reviewed at the same time. Do not edit the assignment text for this: an edit creates a new version of the assignment and will not help the work that is already waiting. |
-| `composition_error` | Перелік критеріїв не вдалося скласти через внутрішню помилку системи. Зверніться до адміністратора системи: після виправлення він запустить повторну спробу, і тоді ж буде перевірено роботи, що чекають. | The list of criteria could not be put together because of an internal system error. Contact the system administrator: after the fix, they will start another attempt, and the waiting work will be reviewed at the same time. |
-| `not_attempted` | Перелік критеріїв для поточної версії завдання ще не складався, а роботи студентів уже чекають на нього. Він складеться автоматично, щойно хтось зі студентів подасть роботу на це завдання, і тоді ж буде перевірено роботи, що чекають. Якщо нових робіт найближчим часом не буде — зверніться до адміністратора системи, і він запустить повторну спробу. | The list of criteria for the current version of the assignment has not been put together yet, and students' work is already waiting for it. It will be put together automatically as soon as one of the students submits work for this assignment, and the waiting work will be reviewed at the same time. If no new work is expected soon, contact the system administrator, and they will start another attempt. |
+| `task_not_processed` | Завдання ще не оброблено, тож скласти критерії поки не можна. Зазирніть, будь ласка, трохи згодом. Якщо обробка завершилася з помилкою, запустіть її ще раз. | The assignment has not been processed yet, so the criteria cannot be composed for now. Please look in a little later. If processing ended with an error, run it again. |
+| `models_unavailable` | Скласти критерії не вдалося: сервіс тимчасово недоступний. Спробуйте, будь ласка, ще раз трохи згодом. | The criteria could not be composed: the service is temporarily unavailable. Please try again a little later. |
+| `limit_reached` | Скласти критерії не вдалося, і повтор тут не допоможе. Напишіть нам, будь ласка, — розберемося. | The criteria could not be composed, and trying again will not help. Please write to us — we will sort it out. |
+| `composition_error` | Скласти критерії не вдалося, і повтор тут не допоможе. Напишіть нам, будь ласка, — розберемося. | The criteria could not be composed, and trying again will not help. Please write to us — we will sort it out. |
+| `not_attempted` | Критеріїв цього завдання ще немає, тож студенти поки не можуть здавати роботи. Коли завдання готове, складіть, будь ласка, критерії — потім їх можна поправити. | This assignment has no criteria yet, so students cannot submit work for now. When the assignment is ready, please compose the criteria — you can correct them afterwards. |
 
-Student work for which there is no list waits until the list appears and gets its review at that point; `waiting_submissions` shows how many such pieces of work there are.
+Work submitted before you changed the assignment is not lost: it waits for the criteria, and the Mentor reviews it as soon as they appear. `waiting_submissions` shows how many such pieces of work there are.
 
 ### Correct the list {#criteria-edit}
 
@@ -508,8 +518,8 @@ curl -X PUT https://api.pythoncourse.me/api/v1/documents/$TASK_ID/criteria/overr
 - An edit does not change the contradictions.
 
 The edit applies to the assignment in the form it had when you made the edit. If the assignment's text
-or kind changes, the system puts together a new list after the next submission, and the previous edit
-stops applying and disappears from reading — correct the new list.
+or kind changes, the previous edit stops applying and disappears from reading, and the assignment
+takes no work until you put together a new list or keep the earlier criteria.
 
 ### Reset the edit {#criteria-reset}
 
@@ -522,10 +532,10 @@ system as a snapshot, but does not apply and is not shown in reading.
 
 All four requests respond with the same body as reading — so you can see what exactly applies now.
 
-### Put the list together now {#criteria-compose}
+### Put the list together {#criteria-compose}
 
-Normally the list is put together after the first submission. You can do it earlier — before any
-student has submitted — and correct it afterwards:
+The list is put together only at your request. As soon as it is ready, the assignment starts taking
+work, and you can correct the list:
 
 ```bash
 curl -X POST https://api.pythoncourse.me/api/v1/documents/$TASK_ID/criteria/compose -H "X-API-Key: $PREP_KEY"
@@ -535,11 +545,9 @@ The request has no body and answers with the same body as reading. It is your ow
 your package as the explanations of a test are; nothing else is charged for it.
 
 - **200** — a list already applies; nothing is started.
-- **202** — the list is being put together (by a student's submission or by your earlier request), or
-  the work has just been started: `status` is `composing`. The request does not start a second piece
-  of work. A put-together that stopped moving — the attempt that began it is gone, and the system
-  would hand it to the next submission after five minutes of silence — does not hold the request
-  back: it starts the work, which takes that attempt over the same way.
+- **202** — the list is being put together at your earlier request, or the work has just been started:
+  `status` is `composing`. The request does not start a second piece of work. If the work broke off,
+  the reading shows `not_composed` within minutes, and you can repeat the request.
 - **402** `insufficient_units` — you have no credit and fewer units available than the price. The
   body is `{"code": "insufficient_units", "details": {"price_units": …, "available_units": …,
   "missing_units": …}}`; nothing is started. With credit, nothing is checked.

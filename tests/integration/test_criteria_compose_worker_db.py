@@ -416,6 +416,34 @@ class TestTheWork:
         assert reading.status is CriteriaStatus.NOT_COMPOSED
         assert reading.reason_code is reason
 
+    async def test_a_call_cut_off_at_the_time_limit_charges_nothing(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        world: dict[str, Any],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The model never answered: its reserve goes back at once (M-71)."""
+
+        class _Hangs(_PaidComposer):
+            async def compose(self, **kwargs: Any) -> CriteriaComposition:
+                await asyncio.Event().wait()
+                raise AssertionError
+
+        monkeypatch.setattr(
+            "course_supporter.workers.criteria_compose.COMPOSITION_TIME_LIMIT",
+            timedelta(seconds=1),
+        )
+        await _buy(session_factory, world)
+        job = await _ask(session_factory, world, price_units=TWO_E)
+
+        done = await _run(session_factory, job, world, _Hangs(session_factory))
+
+        assert done.status == "complete"
+        moved = await _moved(session_factory, world)
+        assert moved["reserve"] == moved[MovementKind.RESERVE_RELEASE.value] > 0
+        assert MovementKind.DEBIT.value not in moved
+        assert await _available(session_factory, world) == 500
+
     async def test_a_defect_fails_the_job_and_records_the_failure_of_the_list(
         self,
         session_factory: async_sessionmaker[AsyncSession],

@@ -14,10 +14,9 @@ what lives here is HTTP: who may knock (``PrepDep`` — the author's scope, and
 only it), whose task it is, and how a refusal becomes a status code.
 
 The compose route composes nothing itself: it queues one ``criteria_composition``
-job, whose worker (``workers/criteria_compose.py``) calls the same
-``CriteriaListService`` a student's first submission calls, so the rules and the
-charge (``task_preparation``) are one. The author may use it or not; without it
-the first submission composes the list, as before.
+job, whose worker is ``workers/criteria_compose.py``. Nothing else composes a
+list, and until there is one the task takes no students' works (M-71,
+``homework/criteria_door.py``).
 
 A write that leaves a list in force puts back in the queue the students' works
 of the task that wait for one (task 09b, ``PRE-FLIGHT.md`` 9.2, entry 2) —
@@ -188,13 +187,11 @@ async def get_criteria(
     """The criteria of the task's current version: each layer apart.
 
     A task whose list is not composed yet answers **200**, not 404: this route
-    composes nothing. The list is composed by the first submission of a
-    student's work (``TASK.md`` section 9, decision 1) or by the author's
-    ``POST …/criteria/compose``, whichever asks first. The status says why
-    there is none —
-    ``awaiting_first_submission``, ``composing`` or ``not_composed`` with its
-    ``reason_code`` — beside how many works wait and a message saying what the
-    author can do (task 09b). Reading writes nothing.
+    composes nothing; the author's ``POST …/criteria/compose`` does, and until
+    then the task takes no works (``submissions_closed``). The status says why
+    there is none — ``awaiting_first_submission``, ``composing`` or
+    ``not_composed`` with its ``reason_code`` — beside how many works wait and
+    a message saying what the author can do (task 09b). Reading writes nothing.
     """
     await _require_tenant_task(session, document_id, tenant.tenant_id)
     try:
@@ -219,11 +216,10 @@ async def compose_criteria(
     ] = False,
     shown_price_units: ShownPrice = None,
 ) -> CriteriaViewResponse:
-    """Compose the task's criteria list now, before any student's submission does.
+    """Compose the task's criteria list: the only way one is composed (M-71).
 
-    The author may use this; without it the first submission composes the list.
-    The work is the same one — one composition per task version, charged to the
-    tenant as ``task_preparation`` — only earlier.
+    One composition per task version, charged to the tenant as
+    ``task_preparation``.
 
     * A list is in force: **200** with the body the reading returns; nothing is
       queued.
@@ -233,12 +229,11 @@ async def compose_criteria(
       one is stored, and stays if none is. The author's edit is not touched:
       it stays in force, and the new list is behind it until the edit is
       reset. Without a list in force ``again`` changes nothing.
-    * One is being composed already — by a submission, or by an earlier request
-      of this one: **202** with the current reading (``status = "composing"``);
-      nothing is queued. A claim whose claimer has been silent so long that a
-      submission would take it over (``claim_is_abandoned``, the service's own
-      rule) is not "being composed": the request queues the work, which takes
-      the claim over by the same road a submission does.
+    * One is being composed already, by an earlier request: **202** with the
+      current reading (``status = "composing"``); nothing is queued. A
+      composition nobody carries out any more — its claim is silent, its job is
+      past its time (``claim_is_abandoned``, ``composition_is_lost``) — is not
+      "being composed": the request queues a new one in its place.
     * Otherwise, if the author can pay for it, one composition is queued and
       the answer is **202** with
       ``status = "composing"``. It is truthful at once, not after the worker
@@ -248,8 +243,7 @@ async def compose_criteria(
       below the price P gets **402** ``{"code": "insufficient_units",
       "details": {"price_units", "available_units", "missing_units"}}`` — the
       body of a submission's refusal — and nothing is queued. An author with
-      credit, or charging off, is not checked. The composition a student's
-      submission starts has no threshold, as before.
+      credit, or charging off, is not checked.
     * P is also the most an author without credit is charged: the job keeps the
       price of this request and both the reserve and the charge stop at it,
       though the work may start later, at a higher one. It depends on the hour,
@@ -301,6 +295,7 @@ async def compose_criteria(
             # stays one composition, whoever asks for it first.
             again=ask.view.in_force is not None,
             price_units=ask.view.compose_price_units,
+            in_place_of=ask.lost_job_id,
         )
     except IntegrityError as exc:
         # Another job took the task's one slot between the read and the insert.
@@ -517,6 +512,7 @@ async def compose_section_criteria(
                 authored_document_id=document_id,
                 again=task.view.in_force is not None,
                 price_units=task.view.compose_price_units,
+                in_place_of=task.lost_job_id,
             )
         except IntegrityError:
             # Another job took the task's one slot since the reading.

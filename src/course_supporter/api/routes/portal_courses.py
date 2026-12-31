@@ -306,6 +306,7 @@ def _project_document(
         ),
         pass_threshold=facts.pass_threshold,
         has_required_criteria=facts.has_required_criteria,
+        accepts_submissions=facts.accepts_submissions,
         duration_sec=facts.duration_sec,
         slide_count=facts.slide_count,
         question_count=facts.question_count,

@@ -32,6 +32,7 @@ from course_supporter.homework.criteria_form import CriteriaComposition
 from course_supporter.homework.criteria_list_service import (
     CriteriaInForce,
     CriteriaListService,
+    StoredCriteria,
 )
 from course_supporter.homework.criteria_verdicts import score_percent
 from course_supporter.jobs.job_type import JobType
@@ -1351,7 +1352,7 @@ class TestTheStudentMeanwhile:
                     session,
                     stage._Router(stage._answer(verdict)),
                     submission,
-                    source=CriteriaListService(session_factory, routes._Composer()),  # type: ignore[arg-type]
+                    source=StoredCriteria(session_factory),  # type: ignore[arg-type]
                 )
                 submission.status = "delivered"
                 await session.commit()

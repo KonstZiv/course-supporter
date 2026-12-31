@@ -490,7 +490,7 @@ class _Run:
 class _ListInForce:
     """The criteria source of the evaluation stage: one list, already in force."""
 
-    async def get_or_compose(self, authored_document_id: uuid.UUID) -> Any:
+    async def in_force(self, authored_document_id: uuid.UUID) -> Any:
         from course_supporter.criteria_kinds import CriteriaLayer
         from course_supporter.homework.criteria_form import Criterion
         from course_supporter.homework.criteria_list_service import CriteriaInForce
@@ -549,8 +549,7 @@ async def _run(
             )
             stack.enter_context(
                 patch(
-                    "course_supporter.homework.criteria_evaluation."
-                    "build_criteria_list_service",
+                    "course_supporter.homework.criteria_evaluation.StoredCriteria",
                     new=MagicMock(return_value=_ListInForce()),
                 )
             )

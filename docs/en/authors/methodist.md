@@ -9,7 +9,7 @@ keywords:
   - Generate description
   - Approve
   - running again
-last_updated: 2026-12-15
+last_updated: 2026-12-31
 ---
 
 # Section descriptions: the Methodist
@@ -121,7 +121,7 @@ The "Compare with the previous version (Порівняти з попереднь
 
 ## When an edit of the description reaches the review {#timing}
 
-The Mentor reviews work against the assignment's list of criteria — for assignments of all types, including a project. The list is put together separately for each assignment — from the text of the assignment itself, the section's "Description" field and the core concepts of the section and the course — with the first submitted piece of work, and it is shared by all students. An edit of the "Description" field after that no longer reaches the list. More — [Assignments](tasks.md#criteria). The other description fields do not affect the review.
+The Mentor reviews work against the assignment's list of criteria — for assignments of all types, including a project. The list is put together separately for each assignment — from the text of the assignment itself, the section's "Description" field and the core concepts of the section and the course — when you press "Compose the list now (Скласти перелік зараз)" on the "Criteria (Критерії)" screen, and it is shared by all students. An edit of the "Description" field after that does not reach the list by itself. More — [Assignments](tasks.md#criteria). The other description fields do not affect the review.
 
 The practical conclusion: get the "Description" field of a section with an assignment right before students — or you yourself, on behalf of a test student — start submitting work.
 
@@ -135,7 +135,7 @@ In a rewritten section:
 - the approval is removed, and the description is a "Draft" again;
 - the previous version remains only for comparison; it cannot be restored.
 
-If students have already submitted work for an assignment of this section, the new description does not reach the review by itself: the assignment's list of criteria has already been put together. It is updated when the assignment itself changes; otherwise, correct the list on the "Criteria (Критерії)" screen ([Assignments](tasks.md#criteria)).
+If the assignment's list of criteria has already been composed, the new description does not reach the review by itself. Compose the list again or correct it on the "Criteria (Критерії)" screen ([Assignments](tasks.md#criteria)).
 
 The change goes upwards. If you added a material to a lesson, the descriptions of the lesson, the block above it and the whole course become outdated — and all three will be rewritten. Your edits in the lesson description do not get into the descriptions of the block and the course: those are written from what the Methodist wrote.
 

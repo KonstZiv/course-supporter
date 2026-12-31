@@ -10,7 +10,7 @@ keywords:
   - starter archive
   - list of criteria
   - methodological guide
-last_updated: 2026-12-15
+last_updated: 2026-12-31
 ---
 
 # Assignments
@@ -80,15 +80,17 @@ If the starter archive could not be prepared, the app shows the cause as a techn
 
 The Mentor reviews work on an assignment against a list of criteria. The platform puts the list together itself — from the assignment text, the section's "Description" field and the core concepts of the section and the course.
 
-It does so when the first piece of work arrives for the assignment — or earlier, if you press "Compose the list now (Скласти перелік зараз)" on the "Criteria (Критерії)" screen. Composing the list is paid for with units from your package, just as when a student’s first submission composes it. After that, all work on this assignment, from all students, is reviewed against the same list.
+You are the one who starts it: press "Compose the list now (Скласти перелік зараз)" on the "Criteria (Критерії)" screen. Composing is paid for with units from your package, so it never starts without you. It usually takes 2–3 minutes. After that, all work on this assignment, from all students, is reviewed against the same list.
 
-Important: an edit of the section's "Description" field after the first piece of work is submitted no longer reaches the list. So get the "Description" of a section with an assignment right before students — or you yourself, on behalf of a test student — start submitting work. The Mentor does not read the other description fields (more — [How the platform understands your course](how-it-works.md#summary)).
+Until there is a list, students cannot submit work: they see the assignment, but not the submission form. So please compose the list as soon as the assignment is ready.
+
+Important: a composed list does not change by itself, even if you correct the section's "Description" field later. So get the "Description" right first, and only then compose the list. If the description has changed since, you can compose the list again or correct it yourself. The Mentor does not read the other description fields (more — [How the platform understands your course](how-it-works.md#summary)).
 
 **Coming soon!** It is planned that the "Learning objectives", "Success criteria" and "Common mistakes" fields will become the basis of the list of criteria, so requirements written in these fields will make it into the review.
 
-The platform will put together a new list if the assignment itself changes — its text or type.
+If you change the assignment itself — its text or type — the criteria have to be updated: compose the list again, or, if the change to the text is small, keep the same criteria. Until then the assignment takes no new work. Work students have already submitted is not lost: it will be reviewed as soon as the criteria appear.
 
-You can view and edit the list in the author app: in the node panel, next to the assignment, press "Criteria (Критерії)". It shows the system’s list or yours, the pass rule and what the system noticed in the assignment; "Edit the list (Правити перелік)" opens editing, and "Return to the system’s list (Повернути перелік системи)" cancels your edit. The list appears after a student’s first submission — or earlier, if you compose it with the "Compose the list now (Скласти перелік зараз)" button. The same can be done with API requests — on the page [Tests and criteria via the API](api.md).
+You can view and edit the list in the author app: in the node panel, next to the assignment, press "Criteria (Критерії)". It shows the system’s list or yours, the pass rule and what the system noticed in the assignment; "Edit the list (Правити перелік)" opens editing, and "Return to the system’s list (Повернути перелік системи)" cancels your edit. The same can be done with API requests — on the page [Tests and criteria via the API](api.md).
 
 **Where it shows.** Every criterion without mandatory points and every mandatory point has the mark "Where it shows (Де видно виконання)": "In one place of the work (В одному місці роботи)" or "Across the whole work (У всій роботі)". The first means that being met shows in one place — in one function or paragraph, for example. The second means that checking it needs the whole work: how many of something there are, whether it is in every place, whether something is absent, whether two places agree. The system suggests the mark, and you can correct it while editing the list. If you set "In one place of the work" on a text whose wording usually concerns the whole work (words such as "every", "all", "at least", "without"), the editor warns you and asks whether to keep your mark; the decision stays yours. The mark matters for later attempts: a point marked "In one place of the work" is reviewed again only when the place of the work it refers to has changed, while a point marked "Across the whole work", or with no mark, is reviewed again as soon as the student changes any part of the work.
 

@@ -1392,8 +1392,8 @@ class CriteriaViewResponse(BaseModel):
     status: CriteriaStatus = Field(
         description=(
             "``ready`` — a list is in force; ``awaiting_first_submission`` — none "
-            "yet, and no student's work waits for one: it is composed after the "
-            "first submission; ``composing`` — one is being composed now; "
+            "yet, and no student's work waits for one: it is composed when the "
+            "author asks; ``composing`` — one is being composed now; "
             "``not_composed`` — none, though works wait for one or the last "
             "attempt failed: ``reason_code`` says why."
         )
@@ -3843,6 +3843,12 @@ class PortalMaterialItem(BaseModel):
         description="The score that passes this task, whole percent. A test: the "
         "pass mark of its latest published version, null when its author set "
         "none. Null for a material.",
+    )
+    accepts_submissions: bool = Field(
+        default=True,
+        description="False when the task takes no works yet, because its author has "
+        "not had its criteria composed: show no form, and say so — a submission is "
+        "refused with 409 ``criteria_not_ready``. True for every other document.",
     )
     has_required_criteria: bool = Field(
         default=False,

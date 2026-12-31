@@ -1,22 +1,20 @@
 """The work that composes a task's criteria list at the author's request (DD-SP-DR).
 
-Until now the list was composed only by the first student's submission, inside
-its review. The author may ask for it earlier — a button on the criteria screen,
-``POST /documents/{id}/criteria/compose`` — and this is the work that request
-queues. It decides nothing about composing and nothing about money: both belong
-to :class:`~course_supporter.homework.criteria_list_service.CriteriaListService`,
-the very service the evaluation stage calls, so a list composed here is claimed,
-paid for (``task_preparation``), recorded and failed exactly as one composed
-there. What this body adds is only the road around it:
+The author asks for a list by a button — ``POST /documents/{id}/criteria/compose``,
+or a section's — and this is the work that request queues; since M-71 nothing
+else composes a list. It decides nothing about composing and nothing about money:
+both belong to
+:class:`~course_supporter.homework.criteria_list_service.CriteriaListService`.
+What this body adds is only the road around it:
 
-1. **Compose** — ``get_or_compose`` with the shadow estimate on, as the review
-   path asks for it. A list already in force is returned as it is, without a
-   model call: a student's submission may have got there first. When the author
-   asked for a new list in the place of the one in force (``again`` in the
-   job's ``input_params``, M-67) — ``compose_again``: the old list stays in
-   force until the new one is stored, and stays if none is. Either way the
-   price of the moment the author asked (``price_units`` there) is the most the
-   work reserves, and so charges: it may start hours later, at another price.
+1. **Compose** — ``get_or_compose``. A list already in force is returned as it
+   is, without a model call. When the author asked for a new list in the place
+   of the one in force (``again`` in the job's ``input_params``, M-67) —
+   ``compose_again``: the old list stays in force until the new one is stored,
+   and stays if none is. Either way the price of the moment the author asked
+   (``price_units`` there) is the most the author is charged: the work may start
+   hours later, at another price. The work has ``COMPOSITION_TIME_LIMIT`` from
+   the first start of its job; run again after that, it composes nothing.
 2. **Continue the waiting** — the same rule the author's edit follows
    (:func:`~course_supporter.homework.path_continuation.resume_awaiting_criteria`):
    students' works held for this list are put back in the queue. Usually there
@@ -24,23 +22,25 @@ there. What this body adds is only the road around it:
    author's edit are the other entries.
 
 A model's refusal — funds or a ceiling — is not an error of this work: the
-service records it on the list row, the author reads it from the same reading
-as for a submission's refusal (``not_composed`` and its ``reason_code``), and
-the job ends ``complete`` with the outcome in its result. A list composed again
-has no row to record a refusal on — the live one is the old list's — so its
-``stop`` in the job's result is the record, and the author's reading takes
-``again_reason_code`` from it. A defect raises, and the seam fails the job.
+service records it on the list row, the author reads it (``not_composed`` and
+its ``reason_code``), and the job ends ``complete`` with the outcome in its
+result. A list composed again has no row to record a refusal on — the live one
+is the old list's — so its ``stop`` in the job's result is the record, and the
+author's reading takes ``again_reason_code`` from it. A defect raises, and the
+seam fails the job.
 """
 
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 from typing import Any
 
 import structlog
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from course_supporter.homework.criteria_list_service import (
+    COMPOSITION_TIME_LIMIT,
     CriteriaInForce,
     build_criteria_list_service,
 )
@@ -72,15 +72,19 @@ async def arq_compose_criteria(
     service = build_criteria_list_service(
         session_factory, ctx["stage_router"], shadow_estimate=True
     )
-    asked = await _what_was_asked(session_factory, uuid.UUID(job_id))
+    asked, started_at = await _what_was_asked(session_factory, uuid.UUID(job_id))
     price_cap_units: int | None = asked.get("price_units")
+    deadline = started_at + COMPOSITION_TIME_LIMIT if started_at is not None else None
     if asked.get("again"):
         outcome = await service.compose_again(
-            document_id, job_id=uuid.UUID(job_id), price_cap_units=price_cap_units
+            document_id,
+            job_id=uuid.UUID(job_id),
+            price_cap_units=price_cap_units,
+            deadline=deadline,
         )
     else:
         outcome = await service.get_or_compose(
-            document_id, price_cap_units=price_cap_units
+            document_id, price_cap_units=price_cap_units, deadline=deadline
         )
     if not isinstance(outcome, CriteriaInForce):
         stop = outcome.stop.value if outcome.stop is not None else None
@@ -100,11 +104,14 @@ async def arq_compose_criteria(
 
 async def _what_was_asked(
     session_factory: async_sessionmaker[AsyncSession], job_id: uuid.UUID
-) -> dict[str, Any]:
-    """The author's request, as ``enqueue_criteria_composition`` recorded it."""
+) -> tuple[dict[str, Any], datetime | None]:
+    """The author's request, as ``enqueue_criteria_composition`` recorded it, and
+    when its job started — first, if it runs again."""
     async with session_factory() as session:
         job = await JobRepository(session).get_by_id(job_id)
-    return (job.input_params if job is not None else None) or {}
+    if job is None:
+        return {}, None
+    return job.input_params or {}, job.started_at
 
 
 async def _continue_the_waiting(

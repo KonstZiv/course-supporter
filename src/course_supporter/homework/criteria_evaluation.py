@@ -15,14 +15,15 @@ Interface:
     stage done (``impl-rules#12``; ``homework/path_runner.py``).
 
     :class:`CriteriaSource` — where the list in force comes from. Production
-    composes it on a miss (:func:`build_criteria_list_service`); a test or
-    another source hands its own.
+    reads the stored one (:class:`StoredCriteria`); a test hands its own.
 
 Steps:
-    1. The list in force, composed on a miss. None — the revision is held with
+    1. The list in force. None — the author changed the task after the work was
+       taken — and the revision is held with
        :attr:`FreezeReason.CRITERIA_UNAVAILABLE` before this stage pays for
-       anything (decision 6). One — the other revisions of the task held for
-       it are put back in the queue (``PRE-FLIGHT.md`` 9.2, entry 1).
+       anything (decision 6): a review never composes a list, the author pays
+       for one and asks for it (M-71). One — the other revisions of the task
+       held for it are put back in the queue (``PRE-FLIGHT.md`` 9.2, entry 1).
     2. One request about every item of the list.
     3. The verdicts that cannot stand as given — a quote not found, too long,
        too short, of several lines, missing, or the author's (a project's
@@ -163,8 +164,7 @@ from course_supporter.criteria_kinds import VerdictItemKind, VerdictValue
 from course_supporter.homework import remark_comments
 from course_supporter.homework.criteria_list_service import (
     CriteriaInForce,
-    CriteriaUnavailable,
-    build_criteria_list_service,
+    StoredCriteria,
 )
 from course_supporter.homework.criteria_verdicts import (
     EvaluationAnswer,
@@ -249,11 +249,11 @@ types' two; a project's evaluation writes none."""
 
 
 class CriteriaSource(Protocol):
-    """Where the evaluation stage takes the list in force from."""
+    """Where a review takes the list in force from."""
 
-    async def get_or_compose(
+    async def in_force(
         self, authored_document_id: uuid.UUID
-    ) -> CriteriaInForce | CriteriaUnavailable: ...
+    ) -> CriteriaInForce | None: ...
 
 
 async def evaluate_criteria(
@@ -270,9 +270,8 @@ async def evaluate_criteria(
             read. For a project, ``door.base_files`` is the author's base its
             quotes are told apart from (chain K3).
         execution: The stage's description as the router runs it.
-        criteria_source: Where the list comes from; ``None`` — the production
-            service, which composes the list on a miss in sessions of its own
-            (``context.session_factory``).
+        criteria_source: Where the list comes from; ``None`` — the stored one,
+            read in a session of its own (``context.session_factory``).
         reply_source: Where the student's replies come from, on the stage
             with replies alone; ``None`` — the production source
             (:func:`~course_supporter.homework.reply_source.default_reply_source`).
@@ -291,13 +290,11 @@ async def evaluate_criteria(
     source = (
         criteria_source
         if criteria_source is not None
-        else build_criteria_list_service(
-            context.session_factory, context.router, shadow_estimate=True
-        )
+        else StoredCriteria(context.session_factory)
     )
-    listed = await source.get_or_compose(submission.authored_document_id)
-    if not isinstance(listed, CriteriaInForce):
-        log.info("criteria_evaluation_awaiting_criteria", reason=listed.reason.value)
+    listed = await source.in_force(submission.authored_document_id)
+    if listed is None:
+        log.info("criteria_evaluation_awaiting_criteria")
         return StageOutcome.freezes(FreezeReason.CRITERIA_UNAVAILABLE)
     await _continue_the_waiting(context, log=log)
 
@@ -753,9 +750,10 @@ def _marked(context: StageContext) -> str:
 async def _continue_the_waiting(context: StageContext, *, log: Any) -> None:
     """Put back the task's revisions that wait for the list this stage just got.
 
-    Entry 1 of three (``PRE-FLIGHT.md`` 9.2): the composition that ends their
-    wait is usually this very stage's. Right after the list is got, not after
-    the verdicts: the list is in force whatever this evaluation's fate.
+    Entry 1 of three (``PRE-FLIGHT.md`` 9.2), and a net under the other two: the
+    author's request and edit continue the works themselves. Right after the
+    list is got, not after the verdicts: it is in force whatever this
+    evaluation's fate.
 
     In a session of its own: the body's carries this stage's verdict rows to
     the commit that marks the stage done. Best-effort: a queue that refuses

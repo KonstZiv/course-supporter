@@ -413,7 +413,7 @@ class _ListSource:
     def __init__(self, in_force: CriteriaInForce) -> None:
         self._in_force = in_force
 
-    async def get_or_compose(self, authored_document_id: uuid.UUID) -> CriteriaInForce:
+    async def in_force(self, authored_document_id: uuid.UUID) -> CriteriaInForce:
         return self._in_force
 
 
@@ -673,8 +673,7 @@ class _Walk:
                 return_value=port,
             ),
             patch(
-                "course_supporter.homework.criteria_evaluation."
-                "build_criteria_list_service",
+                "course_supporter.homework.criteria_evaluation.StoredCriteria",
                 return_value=_ListSource(self.world["in_force"]),
             ),
             patch("course_supporter.homework.webhook.deliver_webhook", new=webhook),

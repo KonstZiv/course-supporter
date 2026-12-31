@@ -9,7 +9,7 @@ keywords:
   - test
   - webhook
   - replies
-last_updated: 2026-12-30
+last_updated: 2026-12-31
 ---
 
 # API
@@ -216,6 +216,20 @@ spaces do not get a name refused: they are only flagged.
 in UTF-8, or it has hidden, control or text direction characters. Ask the student to rename the file
 and send it again. If a file inside an archive has such a name, the submission is accepted, and the
 check refuses it later and names that file: it is the one to rename, not the archive.
+
+## An assignment without criteria {#criteria-not-ready}
+
+The Mentor reviews work on a short assignment, an assignment or a project against criteria, and the
+author of the assignment has them composed. While there are none, or the author has just changed the
+assignment's text, a file submission (`POST /api/v1/homework/submit`) is refused. Nothing from the
+refused submission is saved, and nothing is charged.
+
+#### `criteria_not_ready` {#criteria_not_ready}
+
+**409** `{"code": "criteria_not_ready", "details": {}}`. The assignment takes no work for now. Tell
+the student that they can submit the work a little later, and the author that the assignment's
+criteria have to be composed (see [Put the list together](../authors/api.md#criteria-compose)). Then
+send the work again.
 
 ## A student's comment {#student-note}
 

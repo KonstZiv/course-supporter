@@ -50,6 +50,7 @@ from course_supporter.storage.orm import (
     Student,
     Tenant,
 )
+from tests._helpers.criteria import give_criteria
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -448,7 +449,8 @@ async def waiting(
             for name in ("t", "u")
         )
         session.add_all([task, other_task])
-        await session.flush()
+        for document in (task, other_task):
+            await give_criteria(session, document)
         student = Student(tenant_id=tenant.id, external_id=f"s-{uuid.uuid4().hex[:6]}")
         stranger = Student(
             tenant_id=other_tenant.id, external_id=f"s-{uuid.uuid4().hex[:6]}"
@@ -536,8 +538,6 @@ async def _resume(
     arq: MagicMock,
     waiting: dict[str, Any],
     config: PathConfig,
-    *,
-    first_only: bool = False,
 ) -> int:
     async with session_factory() as session:
         return await resume_awaiting_criteria(
@@ -546,7 +546,6 @@ async def _resume(
             tenant_id=waiting["tenant_id"],
             authored_document_id=waiting["task_id"],
             config=config,
-            first_only=first_only,
         )
 
 
@@ -598,40 +597,11 @@ class TestResumeAwaitingCriteria:
         assert await _statuses(session_factory, waiting["held"]) == ["received"] * 3
         assert await _job_counts(session_factory, waiting["held"]) == [1, 1, 1]
 
-    async def test_first_only_continues_the_oldest_and_leaves_the_rest_to_it(
-        self,
-        session_factory: async_sessionmaker[AsyncSession],
-        waiting: dict[str, Any],
-    ) -> None:
-        arq = _arq()
-
-        assert (
-            await _resume(session_factory, arq, waiting, _NEW_PATH, first_only=True)
-            == 1
-        )
-
-        assert await _job_counts(session_factory, waiting["held"]) == [1, 0, 0]
-
-    async def test_first_only_holds_nothing_back_from_todays_mentor(
-        self,
-        session_factory: async_sessionmaker[AsyncSession],
-        waiting: dict[str, Any],
-    ) -> None:
-        """Nothing there continues the rest, so every one is sent."""
-        arq = _arq()
-
-        assert (
-            await _resume(
-                session_factory, arq, waiting, _TODAYS_MENTOR, first_only=True
-            )
-            == 3
-        )
-
 
 class TestTheStartupPassTakesTheNewReason:
-    """``PRE-FLIGHT.md`` 9.2, entry 3: at most one try per start and task version."""
+    """``PRE-FLIGHT.md`` 9.2, entry 3: the works whose criteria are there by now."""
 
-    async def test_one_waiting_revision_per_task_is_continued(
+    async def test_every_waiting_revision_with_criteria_is_continued(
         self,
         session_factory: async_sessionmaker[AsyncSession],
         waiting: dict[str, Any],
@@ -640,8 +610,7 @@ class TestTheStartupPassTakesTheNewReason:
 
         await sweep_frozen_revisions(session_factory, arq, config=_NEW_PATH)
 
-        assert await _job_counts(session_factory, waiting["held"]) == [1, 0, 0]
-        # The other task's waiting revision is its own task's one.
+        assert await _job_counts(session_factory, waiting["held"]) == [1, 1, 1]
         assert await _job_counts(session_factory, waiting["decoys"][2:3]) == [1]
 
     async def test_a_second_start_makes_no_second_job(
@@ -654,4 +623,4 @@ class TestTheStartupPassTakesTheNewReason:
         await sweep_frozen_revisions(session_factory, arq, config=_NEW_PATH)
         await sweep_frozen_revisions(session_factory, arq, config=_NEW_PATH)
 
-        assert await _job_counts(session_factory, waiting["held"]) == [1, 0, 0]
+        assert await _job_counts(session_factory, waiting["held"]) == [1, 1, 1]

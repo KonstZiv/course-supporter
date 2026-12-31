@@ -8,7 +8,7 @@ keywords:
   - attempts
   - file formats
   - units
-last_updated: 2026-12-30
+last_updated: 2026-12-31
 ---
 
 # Handing in work
@@ -22,6 +22,10 @@ Work is handed in on the assignment's page — in the "Submit your work" form. E
 3. Choose the "Review language" — the course's language or another one from the list.
 4. If you would like to ask the Mentor something or explain something, write it in the "Comment", up to 2000 characters.
 5. Press "Send for review". The portal will say "Submitted — awaiting review.", and the attempt will appear in "My attempts".
+
+### Why there may be no submission form {#no-form}
+
+Sometimes you can already see an assignment but cannot submit work yet. It means that the course author is still preparing the criteria the Mentor will review the work against, or has just changed the assignment and is updating them. Nothing is needed from you: please look in a little later — the form will appear as soon as the criteria are ready. Work you have already submitted will not disappear.
 
 ## What you can send {#formats}
 

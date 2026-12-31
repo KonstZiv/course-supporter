@@ -30,6 +30,7 @@ from typing import Any
 from sqlalchemy import String, and_, cast, exists, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from course_supporter.criteria_list_state import CriteriaListState
 from course_supporter.storage.orm import AuthoredDocument, TaskCriteriaList
@@ -81,6 +82,35 @@ class TaskCriteriaListRepository:
             .execution_options(populate_existing=True)
         )
         rows = (await self._session.execute(stmt)).scalars()
+        return {row.authored_document_id: row for row in rows}
+
+    async def live_heads(
+        self, authored_document_ids: Collection[uuid.UUID]
+    ) -> dict[uuid.UUID, TaskCriteriaList]:
+        """The live rows of the tasks without their criteria, by task: one query.
+
+        For a whole course at once: of each row only what says whether it is in
+        force (``criteria_list_service.has_list_in_force``) is loaded.
+        """
+        if not authored_document_ids:
+            return {}
+        rows = await self._session.scalars(
+            select(TaskCriteriaList)
+            .options(
+                load_only(
+                    TaskCriteriaList.authored_document_id,
+                    TaskCriteriaList.source_content_hash,
+                    TaskCriteriaList.source_task_type,
+                    TaskCriteriaList.state,
+                    TaskCriteriaList.deleted_at,
+                    raiseload=True,
+                )
+            )
+            .where(
+                TaskCriteriaList.authored_document_id.in_(authored_document_ids),
+                TaskCriteriaList.deleted_at.is_(None),
+            )
+        )
         return {row.authored_document_id: row for row in rows}
 
     async def get_by_id(self, list_id: uuid.UUID) -> TaskCriteriaList | None:

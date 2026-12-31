@@ -68,6 +68,7 @@ from course_supporter.storage.orm import (
     SubmissionCriterionVerdict,
     Tenant,
 )
+from tests._helpers.criteria import give_criteria
 from tests._helpers.priced import priced_exact
 
 pytestmark = pytest.mark.requires_db
@@ -1282,20 +1283,29 @@ class _ListSource:
     """The criteria source: none until the test says a list has appeared."""
 
     def __init__(self) -> None:
-        from course_supporter.homework.criteria_list_service import (
-            CriteriaUnavailable,
-            UnavailableReason,
-        )
-
-        self.answer: Any = CriteriaUnavailable(UnavailableReason.COMPOSITION_FAILED)
+        self.answer: Any = None
         self.asked = 0
 
     def appears(self) -> None:
         self.answer = _list_in_force()
 
-    async def get_or_compose(self, authored_document_id: uuid.UUID) -> Any:
+    async def in_force(self, authored_document_id: uuid.UUID) -> Any:
         self.asked += 1
         return self.answer
+
+
+async def _has_criteria(
+    session_factory: async_sessionmaker[AsyncSession], submission_id: uuid.UUID
+) -> None:
+    """The author composed the criteria of the work's task.
+
+    ``_ListSource`` answers the evaluation; a continuation asks the database.
+    """
+    async with session_factory() as session:
+        submission = await session.get_one(HomeworkSubmission, submission_id)
+        task = await session.get_one(AuthoredDocument, submission.authored_document_id)
+        await give_criteria(session, task)
+        await session.commit()
 
 
 def _queue() -> MagicMock:
@@ -1434,7 +1444,7 @@ class TestAListThatAppearsEndsTheWaitOnce:
                 )
 
         with patch(
-            "course_supporter.homework.criteria_evaluation.build_criteria_list_service",
+            "course_supporter.homework.criteria_evaluation.StoredCriteria",
             return_value=source,
         ):
             await _run(session_factory, router, port, seed, answers, config=config)
@@ -1443,6 +1453,7 @@ class TestAListThatAppearsEndsTheWaitOnce:
             assert router.count(CRITERIA_EVALUATION) == 0
 
             source.appears()
+            await _has_criteria(session_factory, seed["submission_id"])
             # Two entries in a row — the author's edit, say, then a worker start.
             assert await entry() == 1
             assert await entry() == 0
@@ -1484,8 +1495,7 @@ class TestAListThatAppearsEndsTheWaitOnce:
         other = await _second_revision(session_factory, seed)
         try:
             with patch(
-                "course_supporter.homework.criteria_evaluation."
-                "build_criteria_list_service",
+                "course_supporter.homework.criteria_evaluation.StoredCriteria",
                 return_value=source,
             ):
                 await _run(session_factory, router, port, other, answers, config=config)
@@ -1494,6 +1504,7 @@ class TestAListThatAppearsEndsTheWaitOnce:
                 ).status == "awaiting_criteria"
 
                 source.appears()
+                await _has_criteria(session_factory, seed["submission_id"])
                 await _run(
                     session_factory, router, port, seed, answers, config=config, arq=arq
                 )

@@ -922,7 +922,29 @@ async def _notify_homework_failed(
     await session.commit()
 
 
-@through_seam()
+async def _homework_on_terminal(
+    ctx: dict[str, Any],
+    job_id: str,
+    submission_id: str,
+    *_rest: Any,
+    outcome: SeamTerminal,
+    **_kwargs: Any,
+) -> None:
+    """A run that ended waiting for criteria looks for them once more (M-71).
+
+    After the seam's terminal write: until then the job is in flight, and
+    nothing may continue the revision
+    (:func:`~course_supporter.homework.path_continuation.resume_if_criteria_came`).
+    """
+    from course_supporter.homework.path_continuation import resume_if_criteria_came
+
+    arq = ctx.get("redis")
+    if arq is None or outcome.status != "complete":
+        return
+    await resume_if_criteria_came(ctx["session_factory"], arq, uuid.UUID(submission_id))
+
+
+@through_seam(on_terminal=_homework_on_terminal)
 async def arq_process_homework(
     ctx: dict[str, Any],
     job_id: str,

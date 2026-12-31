@@ -3983,18 +3983,17 @@ class TaskCriteriaList(SoftDeleteMixin, Base):
     lifecycle, so that several workers share one composition (``TASK.md``
     section 9, decision 2).
 
-    Lifecycle (``CriteriaListState``). The first submission of a version inserts
-    a ``pending`` row — a claim — and commits it; it calls the model holding no
-    lock and no connection, then marks the row ``ready`` in a transaction of its
-    own. While the model answers, the claimer renews ``claimed_at`` every so
-    often — its heartbeat. A second submission that finds the claim waits,
-    re-reading the row, and takes the ready list. A claim silent for longer than
-    the service's threshold counts as abandoned: a submission takes it over by a
-    conditional update of ``claimed_at``, so two submissions never hold one
+    Lifecycle (``CriteriaListState``). A composition the author asked for (M-71)
+    inserts a ``pending`` row — a claim — and commits it; it calls the model
+    holding no lock and no connection, then marks the row ``ready`` in a
+    transaction of its own. While the model answers, the claimer renews
+    ``claimed_at`` every so often — its heartbeat. A second composition that
+    finds the claim waits, re-reading the row, and takes the ready list. A claim
+    silent for longer than the service's threshold counts as abandoned: it is
+    taken over by a conditional update of ``claimed_at``, so two never hold one
     claim, and a claimer that lost its claim cannot write over the new
     claimer's list. A composition that gives up turns its row into history
-    (``failed`` and soft-deleted in one update), so the next submission may
-    claim again.
+    (``failed`` and soft-deleted in one update), so the next one may claim again.
 
     Version keys, as in ``TaskCriteria``: ``source_content_hash`` and
     ``source_task_type`` must both equal the document's current values for the

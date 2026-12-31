@@ -711,7 +711,7 @@ class TestTheStartupPassContinuesAHeldRevision:
             session_factory, content={CRITERIA_EVALUATION: e2e._SOLVED}
         )
         with patch(
-            "course_supporter.homework.criteria_evaluation.build_criteria_list_service",
+            "course_supporter.homework.criteria_evaluation.StoredCriteria",
             return_value=source,
         ):
             await _run(
@@ -723,6 +723,7 @@ class TestTheStartupPassContinuesAHeldRevision:
             assert frozen.frozen_reason is FreezeReason.CRITERIA_UNAVAILABLE
 
             source.appears()
+            await e2e._has_criteria(session_factory, submission_id)
             dispatched = await sweep_frozen_revisions(
                 session_factory, _queue(), config=config
             )
@@ -1042,7 +1043,7 @@ class TestP1OneReserveForTheSubmission:
         )
 
         with patch(
-            "course_supporter.homework.criteria_evaluation.build_criteria_list_service",
+            "course_supporter.homework.criteria_evaluation.StoredCriteria",
             return_value=source,
         ):
             await _run(
@@ -1061,6 +1062,7 @@ class TestP1OneReserveForTheSubmission:
 
             monkeypatch.setattr(path_runner, "review_e_usd", lambda **_: 2 * E)
             source.appears()
+            await e2e._has_criteria(session_factory, submission_id)
             async with session_factory() as session:
                 queued = await resume_awaiting_criteria(
                     session,

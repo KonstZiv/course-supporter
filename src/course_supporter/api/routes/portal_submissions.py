@@ -72,6 +72,7 @@ from course_supporter.api.schemas import (
 )
 from course_supporter.auth.context import StudentContext
 from course_supporter.feedback_kinds import FeedbackTargetKind
+from course_supporter.homework.criteria_door import refuse_without_criteria
 from course_supporter.homework.feedback_core import touch_review
 from course_supporter.homework.remark_comments import RemarkCommentRepository
 from course_supporter.homework.reply_core import post_reply, read_threads
@@ -269,6 +270,11 @@ async def submit_portal_homework(
     # 12) — once tests are on the new path. Before the upload, so a refused
     # file stores nothing; on today's Mentor a file stays a test's form. ---
     refuse_a_file_for_a_test(task_doc)
+
+    # --- A task without criteria takes no works (M-71). The last question
+    # about the task, and before anything of the work is checked, stored or
+    # charged. ---
+    await refuse_without_criteria(session, task_doc)
 
     # --- Resolve the session student (validated by get_current_student) ---
     student_obj = await session.get(Student, student.student_id)

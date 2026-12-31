@@ -17,7 +17,10 @@ Interface:
       held by a limit that an edit of the configuration may have raised, or
       waits for its task's criteria list.
     * :func:`resume_awaiting_criteria` — a criteria list is in force for a
-      task: the evaluation stage got one, or the author edited it (task 09b).
+      task: the author had it composed, kept the earlier one or edited it (task
+      09b, M-71).
+    * :func:`resume_if_criteria_came` — a run has just ended in that hold, and
+      the list came while it was ending.
     * the retry of a provider's bad minute is NOT here: the body re-queues
       itself while its job is still running (``arq.Retry``), so no new job is
       needed and no one has to find it.
@@ -38,8 +41,10 @@ from typing import TYPE_CHECKING
 
 import structlog
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from course_supporter.enqueue import create_homework_job, dispatch_homework
+from course_supporter.homework.criteria_door import task_is_closed
 from course_supporter.homework.path_checkpoint import (
     FreezeReason,
     PathCheckpoint,
@@ -116,18 +121,26 @@ async def start_continuation_job(
         )
         .limit(1)
     )
-    if in_flight.scalar_one_or_none() is not None:
+    job: Job | None = None
+    if in_flight.scalar_one_or_none() is None:
+        try:
+            async with session.begin_nested():
+                if leave_hold:
+                    await HomeworkRepository(session).update_status(
+                        submission_id, "received"
+                    )
+                job = await create_homework_job(
+                    session=session, tenant_id=tenant_id, submission_id=submission_id
+                )
+        except IntegrityError:
+            # Another entry made the job since the question above.
+            job = None
+    if job is None:
         logger.info(
             "path_continuation_skipped_job_in_flight",
             submission_id=str(submission_id),
         )
         return False
-
-    if leave_hold:
-        await HomeworkRepository(session).update_status(submission_id, "received")
-    job = await create_homework_job(
-        session=session, tenant_id=tenant_id, submission_id=submission_id
-    )
     await session.commit()
     await dispatch_homework(
         redis=arq, session=session, job_id=job.id, submission_id=submission_id
@@ -177,13 +190,14 @@ async def resume_awaiting_criteria(
     tenant_id: uuid.UUID,
     authored_document_id: uuid.UUID,
     config: PathConfig | None = None,
-    first_only: bool = False,
 ) -> int:
     """Continue the revisions of a task that wait for its criteria list.
 
-    Called where a list has just come into force — by the evaluation stage
-    that got one, and by the author's edit of one — and at worker start (task
-    09b, ``PRE-FLIGHT.md`` 9.2). Each revision gets a new job through
+    Called where a list has just come into force — by the work the author asked
+    for, by their edit and by a list kept — where a review found one, and at
+    worker start (task 09b, ``PRE-FLIGHT.md`` 9.2). While none is in force it
+    continues nothing: a review composes no list (M-71), so the run would only
+    end in the same hold. Each revision gets a new job through
     :func:`start_continuation_job`, so two entries in a row make one job, not
     two: the second finds the first one's job in flight. Once that run starts,
     it takes the revision out of ``awaiting_criteria`` before anything else,
@@ -196,12 +210,6 @@ async def resume_awaiting_criteria(
     ``config`` is the path configuration; ``None`` reads the one the process
     serves.
 
-    ``first_only`` continues the oldest revision and leaves the rest to it: at
-    worker start the list is usually still missing, so the one continuation
-    tries to compose it, and if it succeeds its evaluation stage continues the
-    others. A composition is not tried once per waiting revision. A task left
-    to today's Mentor gets all of them: nothing there continues the rest.
-
     Returns how many were dispatched.
     """
     document = await session.get(AuthoredDocument, authored_document_id)
@@ -210,18 +218,17 @@ async def resume_awaiting_criteria(
     )
     if document is None or not waiting:
         return 0
-    leave_hold = not _on_the_new_path(
-        config if config is not None else get_path_config(), document.task_type
-    )
-    if first_only and not leave_hold:
-        waiting = waiting[:1]
+    config = config if config is not None else get_path_config()
+    if await task_is_closed(session, document, config=config):
+        return 0
+    leave_hold = not _on_the_new_path(config, document.task_type)
     dispatched = 0
-    for submission in waiting:
+    for submission_id in [submission.id for submission in waiting]:
         if await start_continuation_job(
             session,
             arq,
             tenant_id=tenant_id,
-            submission_id=submission.id,
+            submission_id=submission_id,
             leave_hold=leave_hold,
         ):
             dispatched += 1
@@ -233,6 +240,36 @@ async def resume_awaiting_criteria(
             to_todays_mentor=leave_hold,
         )
     return dispatched
+
+
+async def resume_if_criteria_came(
+    session_factory: async_sessionmaker[AsyncSession],
+    arq: ArqRedis,
+    submission_id: uuid.UUID,
+) -> int:
+    """Continue a revision whose run has just ended waiting for criteria.
+
+    A list may come into force between the moment the run looked for one and the
+    end of its job: then the entry that brings the list finds the job still in
+    flight, or the hold not written yet, and passes the revision over. So the
+    end of the job looks once more. Whichever of the two comes second continues
+    it; the database allows one job, so never both.
+
+    Returns how many revisions of the task were dispatched.
+    """
+    async with session_factory() as session:
+        submission = await HomeworkRepository(session).get_by_id(submission_id)
+        if (
+            submission is None
+            or submission.status != HomeworkStatus.AWAITING_CRITERIA.value
+        ):
+            return 0
+        return await resume_awaiting_criteria(
+            session,
+            arq,
+            tenant_id=submission.tenant_id,
+            authored_document_id=submission.authored_document_id,
+        )
 
 
 def _on_the_new_path(config: PathConfig, task_type: str | None) -> bool:
@@ -261,11 +298,10 @@ async def sweep_frozen_revisions(
     so is every job of today's Mentor — those write no checkpoint at all, which
     is what makes them invisible here without a single special case.
 
-    Then the revisions that wait for their task's criteria list (task 09b):
-    one per task (:func:`resume_awaiting_criteria`, ``first_only``), so a
-    composition that failed is tried again at most once per start and task
-    version. ``config`` is the path configuration; ``None`` reads the one the
-    worker serves.
+    Then the revisions that wait for their task's criteria list (task 09b), where
+    it is in force by now (:func:`resume_awaiting_criteria`); the others go on
+    waiting for the author. ``config`` is the path configuration; ``None`` reads
+    the one the worker serves.
 
     Returns how many were dispatched. Best-effort by construction: a revision
     that cannot be continued now is simply not, and the next start tries again.
@@ -330,7 +366,6 @@ async def sweep_frozen_revisions(
                 tenant_id=tenant_id,
                 authored_document_id=authored_document_id,
                 config=config,
-                first_only=True,
             )
 
     if dispatched:

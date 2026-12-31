@@ -23,16 +23,19 @@ Interface:
     made mandatory themselves (2026-11-17). Pure, as :func:`apply_edit`.
 
 The rules:
-    * Nothing is composed here. A list is composed by the first submission of
-      a student's work (``TASK.md`` section 9, decision 1) or — since DD-SP-DR,
-      when the author asks — by the work :meth:`CriteriaEditService.compose_asked`
-      reads the state for; until one of them has, the reading says so and an
-      edit is refused — there is nothing to edit yet.
+    * Nothing is composed here. A list is composed by the work the author asks
+      for (:meth:`CriteriaEditService.compose_asked` reads the state for it) and
+      by nothing else (M-71); until it has, the reading says so, an edit is
+      refused — there is nothing to edit yet — and the task takes no students'
+      works (``criteria_door``).
     * While no list is in force, the reading says truthfully why — not yet
-      asked for, being composed (a composition's claim, or the author's request
-      queued and not yet claimed), or not composed and for what reason — how
-      many students' works wait for it, and what the author can do
-      (:class:`CriteriaReasonCode`; task 09b, ``PRE-FLIGHT.md`` 9.2).
+      asked for, being composed (the author's request queued or running, or a
+      composition's claim), or not composed and for what reason — how many
+      students' works wait for it, and what the author can do
+      (:class:`CriteriaReasonCode`; task 09b, ``PRE-FLIGHT.md`` 9.2). A
+      composition its worker left is not under way
+      (``criteria_list_service.composition_is_lost``): it is one that gave up
+      for a reason that may pass, and a new request takes its place.
     * What the database says of a task is read once, for all the rules
       together (:class:`_Facts`), and for many tasks at once: the status, what
       a request to compose does and its price are the same rules whoever asks —
@@ -99,6 +102,7 @@ from course_supporter.homework.composition_input import (
     input_changed,
     load_finals_among,
 )
+from course_supporter.homework.criteria_door import is_closed
 from course_supporter.homework.criteria_form import (
     CheckMethod,
     Criterion,
@@ -113,10 +117,12 @@ from course_supporter.homework.criteria_form import (
     point_id,
 )
 from course_supporter.homework.criteria_list_service import (
+    CRITERIA_TASK_TYPES,
     CriteriaInForce,
     UnavailableReason,
     choose_in_force,
     claim_is_abandoned,
+    composition_is_lost,
     recorded_stop,
 )
 from course_supporter.homework.earlier_criteria import (
@@ -127,7 +133,6 @@ from course_supporter.homework.earlier_criteria import (
 from course_supporter.homework.task_context import load_task_contexts
 from course_supporter.jobs.job_type import JOB_SUBJECT_TYPE, JobType
 from course_supporter.llm.error_categories import LadderStop
-from course_supporter.models.source import AssignmentType
 from course_supporter.storage.course_node_repository import CourseNodeRepository
 from course_supporter.storage.homework_repository import HomeworkRepository
 from course_supporter.storage.job_repository import IN_FLIGHT_STATUSES, JobRepository
@@ -148,16 +153,6 @@ from course_supporter.storage.task_criteria_override_repository import (
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
-
-
-CRITERIA_TASK_TYPES: Final = frozenset(
-    {
-        AssignmentType.SHORT_TASK.value,
-        AssignmentType.TASK.value,
-        AssignmentType.PROJECT.value,
-    }
-)
-"""The assignment types a criteria list belongs to — every one but the test."""
 
 
 class CriteriaRefusalCode(StrEnum):
@@ -245,7 +240,8 @@ class CriteriaStatus(StrEnum):
     """Whether a list is in force for the task's current version, and if not, why."""
 
     AWAITING_FIRST_SUBMISSION = "awaiting_first_submission"
-    """None yet, and nothing has asked for one: no student's work waits."""
+    """None yet, and nobody has asked for one: no student's work waits. The code
+    is from the time the first submission composed the list."""
 
     COMPOSING = "composing"
     """One is being composed for this version right now (task 09b)."""
@@ -272,7 +268,8 @@ class CriteriaReasonCode(StrEnum):
     """The task's text has no ready summary: there is nothing to compose from."""
 
     MODELS_UNAVAILABLE = "models_unavailable"
-    """The last attempt's ladder gave up for reasons that may pass."""
+    """The last attempt's ladder gave up for reasons that may pass, or its worker
+    was gone before the end."""
 
     LIMIT_REACHED = "limit_reached"
     """The last attempt met a ceiling — of output or of money; the same input
@@ -285,64 +282,44 @@ class CriteriaReasonCode(StrEnum):
     """Works wait, and no attempt was made for this version yet."""
 
 
+# The texts are the operator's, verbatim (M-71, 2026-12-31). Since only the
+# author starts a composition, each says what the author can do about it.
 AWAITING_FIRST_SUBMISSION_MESSAGE: Final = (
-    "Перелік критеріїв буде складено після першої подачі роботи студентом на "
-    "перевірку, після цього його можна поправити. Ви можете скласти його й "
-    "зараз, не чекаючи першої подачі."
+    "Критеріїв цього завдання ще немає, тож студенти поки не можуть здавати роботи. "
+    "Коли завдання готове, складіть, будь ласка, критерії — потім їх можна поправити."
 )
-"""What the author reads while no list is in force (``TASK.md`` section 9,
-decision 1) — Ukrainian, as the decision sets it; the status beside it is the
-code a surface picks its own words by. The last sentence is DD-SP-DR's (the
-operator, 2026-11-27): the author may compose the list before the first
-submission, and edit it after."""
+"""What the author reads while the task has no list and nobody composes one."""
+
+TEXT_CHANGED_MESSAGE: Final = (
+    "Ви змінили текст завдання, тож критерії треба оновити. Доти студенти не можуть "
+    "здавати роботи. Якщо зміна дрібна, можна лишити ті самі критерії."
+)
+"""The same, when an earlier version's criteria can be kept
+(:meth:`CriteriaEditService.keep`)."""
 
 COMPOSING_MESSAGE: Final = (
-    "Перелік критеріїв складається зараз. Роботи студентів, що чекають на "
-    "нього, буде перевірено, щойно він буде готовий; після цього перелік можна "
-    "поправити."
+    "Складаємо критерії. Зазвичай це 2–3 хвилини; сторінку можна закрити."
 )
-"""What the author reads while a list is being composed (task 09b)."""
+"""What the author reads while a list is being composed."""
 
-# The texts the operator and vision-side approved, verbatim (2026-10-02).
-# A retry comes without anyone's hand only with a new work's evaluation
-# (PRE-FLIGHT.md 9.2, entry 1); otherwise the advice names the one who can
-# start it — an administrator, whose restart of the worker runs the startup
-# pass (entry 3).
+_WRITE_TO_US: Final = (
+    "Скласти критерії не вдалося, і повтор тут не допоможе. Напишіть нам, будь "
+    "ласка, — розберемося."
+)
+
 NOT_COMPOSED_MESSAGES: Final[dict[CriteriaReasonCode, str]] = {
     CriteriaReasonCode.TASK_NOT_PROCESSED: (
-        "Перелік критеріїв ще не складено: обробку тексту завдання не завершено. Якщо "
-        "обробка ще триває — дочекайтеся її завершення; якщо вона завершилася з "
-        "помилкою — запустіть її знову. Після цього перелік складеться автоматично, "
-        "щойно хтось зі студентів подасть роботу на це завдання, і тоді ж буде "
-        "перевірено роботи, що чекають. Якщо нових робіт найближчим часом не буде — "
-        "зверніться до адміністратора системи, і він запустить повторну спробу."
+        "Завдання ще не оброблено, тож скласти критерії поки не можна. Зазирніть, "
+        "будь ласка, трохи згодом. Якщо обробка завершилася з помилкою, запустіть її "
+        "ще раз."
     ),
     CriteriaReasonCode.MODELS_UNAVAILABLE: (
-        "Перелік критеріїв не вдалося скласти: сервіс, що його складає, був тимчасово "
-        "недоступний. Від вас нічого не потрібно: повторна спроба відбудеться "
-        "автоматично, щойно хтось зі студентів подасть роботу на це завдання, і тоді ж "
-        "буде перевірено роботи, що чекають. Якщо нових робіт найближчим часом не буде "
-        "або стан не зміниться — зверніться до адміністратора системи."
+        "Скласти критерії не вдалося: сервіс тимчасово недоступний. Спробуйте, будь "
+        "ласка, ще раз трохи згодом."
     ),
-    CriteriaReasonCode.LIMIT_REACHED: (
-        "Перелік критеріїв не вдалося скласти: завдання завелике для обмежень, що "
-        "зараз діють у системі. Зверніться до адміністратора системи: після зміни "
-        "обмежень він запустить повторну спробу, і тоді ж буде перевірено роботи, що "
-        "чекають. Не правте заради цього текст завдання: правка створить нову версію "
-        "завдання й не допоможе роботам, що вже чекають."
-    ),
-    CriteriaReasonCode.COMPOSITION_ERROR: (
-        "Перелік критеріїв не вдалося скласти через внутрішню помилку системи. "
-        "Зверніться до адміністратора системи: після виправлення він запустить "
-        "повторну спробу, і тоді ж буде перевірено роботи, що чекають."
-    ),
-    CriteriaReasonCode.NOT_ATTEMPTED: (
-        "Перелік критеріїв для поточної версії завдання ще не складався, а роботи "
-        "студентів уже чекають на нього. Він складеться автоматично, щойно хтось зі "
-        "студентів подасть роботу на це завдання, і тоді ж буде перевірено роботи, що "
-        "чекають. Якщо нових робіт найближчим часом не буде — зверніться до "
-        "адміністратора системи, і він запустить повторну спробу."
-    ),
+    CriteriaReasonCode.LIMIT_REACHED: _WRITE_TO_US,
+    CriteriaReasonCode.COMPOSITION_ERROR: _WRITE_TO_US,
+    CriteriaReasonCode.NOT_ATTEMPTED: AWAITING_FIRST_SUBMISSION_MESSAGE,
 }
 """What the author reads when no list is composed — the state and what to do.
 
@@ -402,8 +379,8 @@ class CriteriaView:
             charged the fact. None when it cannot be priced — a task not
             processed yet or a guide that could not be read included.
         charging_enabled: Will that be charged to the author's account.
-        submissions_closed: Is the task closed to students for want of criteria.
-            Never yet: the door is M-71's.
+        submissions_closed: Is the task closed to students for want of criteria
+            (``criteria_door.is_closed``).
         composing_again: A new list is being composed while this one is in force.
         again_reason_code: Why the last request for a new list brought none
             (:func:`_why_not_again`); None when there is nothing to explain.
@@ -468,6 +445,20 @@ class _Facts:
     @property
     def asked(self) -> Job | None:
         """The author's request for a list, queued or running, if there is one."""
+        return None if self.lost else self._composition
+
+    @property
+    def lost(self) -> Job | None:
+        """The same, when nobody carries it out any more."""
+        job = self._composition
+        if job is None or not composition_is_lost(
+            job, claim=self.attempt, now=self.now
+        ):
+            return None
+        return job
+
+    @property
+    def _composition(self) -> Job | None:
         job = self.job
         if job is None or job.job_type != JobType.CRITERIA_COMPOSITION.value:
             return None
@@ -486,8 +477,9 @@ class _Facts:
     def under_way(self, *, beside_a_list: bool) -> bool:
         """Is a list for the task's version really being composed now?
 
-        A claim whose claimer has been silent so long that a submission would
-        take it over (:func:`claim_is_abandoned`) is not under way. Neither,
+        A claim whose claimer has been silent so long that the next one takes it
+        over (:func:`claim_is_abandoned`) is not under way, nor is a request
+        nobody carries out (:attr:`lost`). Neither,
         beside a list in force, is a request made before there was one: its
         work finds that list and composes nothing.
         """
@@ -525,10 +517,15 @@ class ComposeAction(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class ComposeAsk:
-    """What :meth:`CriteriaEditService.compose_asked` decided, and the reading."""
+    """What :meth:`CriteriaEditService.compose_asked` decided, and the reading.
+
+    ``lost_job_id`` — the request nobody carries out, whose place the new one
+    takes (``enqueue.enqueue_criteria_composition``).
+    """
 
     action: ComposeAction
     view: CriteriaView
+    lost_job_id: uuid.UUID | None = None
 
 
 class ComposeScope(StrEnum):
@@ -568,11 +565,13 @@ class SectionTask:
         document: The task.
         view: Its reading, without the count of its reviews.
         action: What ``compose_asked(again=True)`` answers for it now.
+        lost_job_id: See :class:`ComposeAsk`.
     """
 
     document: AuthoredDocument
     view: CriteriaView
     action: ComposeAction
+    lost_job_id: uuid.UUID | None = None
 
     def in_scope(self, scope: ComposeScope) -> bool:
         """Is the task one ``scope`` is about — whether or not it can be composed?"""
@@ -749,8 +748,8 @@ class CriteriaEditService:
         add; another job of the task in flight — it cannot be queued, the
         database allows one job per task; the task not processed — there is
         nothing to compose from; otherwise queue it. An abandoned claim is
-        taken over by the work this request queues, by the same road a
-        submission takes, and that is how the author's request gets past it.
+        taken over by the work this request queues, and a lost request gives
+        its place to it.
 
         Raises:
             CriteriaRefusedError: ``NOT_A_TEXT_TASK``; ``TASK_NOT_READY`` — the
@@ -767,7 +766,7 @@ class CriteriaEditService:
                 "the task has no ready summary yet — its text is not processed, "
                 "so there is nothing to compose a list from",
             )
-        return ComposeAsk(action, view)
+        return ComposeAsk(action, view, facts.lost.id if facts.lost else None)
 
     async def require_units_to_compose(
         self,
@@ -782,8 +781,7 @@ class CriteriaEditService:
         (``charging.threshold_applies``, ``own_action=True``): an author
         without credit starts it only when ``available >= P``, P the price the
         reading shows (``view.compose_price_units``). An author with credit is
-        never stopped; with charging off, nothing is checked. The work itself
-        is unchanged — a composition a submission starts has no threshold.
+        never stopped; with charging off, nothing is checked.
 
         ``shown_price_units`` is the price the author saw on the button, if the
         surface sends it. The price depends on the hour, and a dearer work is
@@ -827,13 +825,17 @@ class CriteriaEditService:
         rows: list[SectionTask] = []
         for document in documents:
             if document.id not in tasks:
-                rows.append(
-                    SectionTask(document, _NOT_PROCESSED, ComposeAction.NOT_READY)
+                unread = replace(
+                    _NOT_PROCESSED,
+                    submissions_closed=is_closed(document, machine=None, override=None),
                 )
+                rows.append(SectionTask(document, unread, ComposeAction.NOT_READY))
                 continue
-            view = _view_of(tasks[document.id], facts[document.id])
-            action = _compose_action(view, facts[document.id], again=True)
-            rows.append(SectionTask(document, view, action))
+            known = facts[document.id]
+            view = _view_of(tasks[document.id], known)
+            action = _compose_action(view, known, again=True)
+            lost = known.lost.id if known.lost else None
+            rows.append(SectionTask(document, view, action, lost))
         return CriteriaSection(
             tasks=tuple(rows),
             charging_enabled=quote.charging_enabled,
@@ -1045,6 +1047,7 @@ def _view_of(task: _Task, facts: _Facts) -> CriteriaView:
         root_final=facts.root_final,
     )
     of_model = live if model is not None else None
+    previous_criteria = in_force is None and facts.earlier is not None
     # Of a guide that could not be read neither a change nor a price is told:
     # both lead to a composition the author pays for.
     guide_known = not facts.guide.unread
@@ -1052,7 +1055,7 @@ def _view_of(task: _Task, facts: _Facts) -> CriteriaView:
         status=status,
         reason_code=reason,
         waiting_submissions=facts.waiting,
-        message=_message(status, reason),
+        message=_message(status, reason, text_changed=previous_criteria),
         model=model.criteria if model is not None else None,
         author=author.criteria if author is not None else None,
         in_force=in_force,
@@ -1068,11 +1071,12 @@ def _view_of(task: _Task, facts: _Facts) -> CriteriaView:
             if of_model is not None
             else None
         ),
-        previous_criteria=in_force is None and facts.earlier is not None,
+        previous_criteria=previous_criteria,
         compose_price_units=(
             _price_units(given) if facts.context is not None and guide_known else None
         ),
         charging_enabled=facts.charging_enabled,
+        submissions_closed=is_closed(document, machine=live, override=facts.edit),
         composing_again=in_force is not None and facts.under_way(beside_a_list=True),
         again_reason_code=_why_not_again(task, facts),
         author_guide_cut=facts.guide.cut,
@@ -1101,7 +1105,7 @@ def _compose_action(view: CriteriaView, facts: _Facts, *, again: bool) -> Compos
         return ComposeAction.ALREADY_IN_FORCE
     if facts.under_way(beside_a_list=in_force):
         return ComposeAction.UNDER_WAY
-    if facts.job is not None:
+    if facts.job is not None and facts.lost is None:
         return ComposeAction.TASK_BUSY
     if facts.context is None:
         return ComposeAction.NOT_READY
@@ -1150,14 +1154,19 @@ def _why_not_again(task: _Task, facts: _Facts) -> CriteriaReasonCode | None:
     """Why the author's last request for a new list left the old one in force.
 
     From the last job with ``again`` (``workers/criteria_compose.py``): a
-    failed job broke on a defect, a finished one says in its result how the
-    model gave up. None — nothing to explain: no such request, one in flight,
+    failed job broke on a defect — unless nobody carried it to its end: a job
+    still in flight and lost, or one the worker's start closed, which alone
+    fails a job without a category; a finished one says in its result how the
+    model gave up. None — nothing to explain: no such request, one under way,
     cancelled or made for another version of the task; or a model's list stored
     since the request, by it or after it. The author's edit is not that list:
     it does not say that the request succeeded.
     """
     job, live = facts.again, facts.live
-    if job is None or job.status in IN_FLIGHT_STATUSES:
+    if job is None:
+        return None
+    lost = facts.lost is not None and facts.lost.id == job.id
+    if job.status in IN_FLIGHT_STATUSES and not lost:
         return None
     asked = job.input_params or {}
     if (asked.get("content_hash"), asked.get("task_type")) != (
@@ -1171,6 +1180,8 @@ def _why_not_again(task: _Task, facts: _Facts) -> CriteriaReasonCode | None:
         and live.created_at > job.queued_at
     ):
         return None
+    if lost or (job.status == "failed" and job.error_category is None):
+        return CriteriaReasonCode.MODELS_UNAVAILABLE
     if job.status == "failed":
         return CriteriaReasonCode.COMPOSITION_ERROR
     result = job.result_data or {}
@@ -1184,14 +1195,16 @@ def _why_not_again(task: _Task, facts: _Facts) -> CriteriaReasonCode | None:
 def _why_none(facts: _Facts) -> tuple[CriteriaStatus, CriteriaReasonCode | None]:
     """Why no list is in force for the task's version.
 
-    In this order: the author's request queued or running (a ``Job`` of its
-    own, so the state is truthful before the work has claimed the list); an
-    attempt under way; the last attempt failed — by how it ended; works wait
-    with no attempt — by whether the task is processed; otherwise nothing has
-    asked for a list yet.
+    In this order: a composition under way — the author's request queued or
+    running (a ``Job`` of its own, so the state is truthful before the work has
+    claimed the list), or a live claim; one nobody carried to its end; the last
+    attempt failed — by how it ended; works wait with no attempt — by whether
+    the task is processed; otherwise nobody has asked for a list yet.
     """
-    if facts.asked is not None or facts.claimed:
+    if facts.under_way(beside_a_list=False):
         return CriteriaStatus.COMPOSING, None
+    if facts.lost is not None or facts.claimed:
+        return CriteriaStatus.NOT_COMPOSED, CriteriaReasonCode.MODELS_UNAVAILABLE
     attempt = facts.attempt
     if attempt is not None and attempt.state == CriteriaListState.FAILED:
         return CriteriaStatus.NOT_COMPOSED, _reason_of(
@@ -1206,12 +1219,20 @@ def _why_none(facts: _Facts) -> tuple[CriteriaStatus, CriteriaReasonCode | None]
     return CriteriaStatus.AWAITING_FIRST_SUBMISSION, None
 
 
-def _message(status: CriteriaStatus, reason: CriteriaReasonCode | None) -> str | None:
-    """The sentence the author reads for a state; None when a list is in force."""
+def _message(
+    status: CriteriaStatus, reason: CriteriaReasonCode | None, *, text_changed: bool
+) -> str | None:
+    """The sentence the author reads for a state; None when a list is in force.
+
+    ``text_changed`` — an earlier version's criteria can be kept: said while
+    nobody has tried to compose this version's.
+    """
     if status is CriteriaStatus.READY:
         return None
     if status is CriteriaStatus.COMPOSING:
         return COMPOSING_MESSAGE
+    if reason in (None, CriteriaReasonCode.NOT_ATTEMPTED) and text_changed:
+        return TEXT_CHANGED_MESSAGE
     if reason is not None:
         return NOT_COMPOSED_MESSAGES[reason]
     return AWAITING_FIRST_SUBMISSION_MESSAGE

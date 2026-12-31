@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import uuid
+from collections.abc import Iterator
 from contextlib import ExitStack
 from datetime import UTC, datetime
 from typing import Any
@@ -110,6 +111,19 @@ def _mock_job(job_id: uuid.UUID | None = None) -> MagicMock:
     job = MagicMock()
     job.id = job_id or uuid.uuid4()
     return job
+
+
+@pytest.fixture(autouse=True)
+def task_has_criteria() -> Iterator[None]:
+    """Every task of this module has its criteria (M-71).
+
+    The session is a mock and holds no list to find; the door itself is tested
+    on a database (``test_submissions_need_criteria_db.py``).
+    """
+    with patch(
+        "course_supporter.homework.criteria_door.has_list_in_force", return_value=True
+    ):
+        yield
 
 
 @pytest.fixture()

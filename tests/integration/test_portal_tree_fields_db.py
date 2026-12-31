@@ -14,6 +14,8 @@ Locks:
 * a verdict carries the rule its review recorded: the score needed, and
   whether a mandatory criterion is what failed it;
 * the tree takes the same number of queries for 3 tasks and for 30;
+* a task without criteria in force is said to take no works, and the whole tree
+  asks for the lists once;
 * a refused file is named with its reason, as a stored attempt names it.
 """
 
@@ -72,6 +74,7 @@ from course_supporter.storage.task_criteria_override_repository import (
 )
 from course_supporter.storage.test_object_repository import TestObjectRepository
 from tests._helpers.course_node_factory import make_root_course_node
+from tests._helpers.criteria import give_criteria
 from tests._helpers.work_cleanup import drop_work_of_tenant
 
 pytestmark = pytest.mark.requires_db
@@ -692,6 +695,61 @@ async def test_the_number_of_queries_does_not_grow_with_the_course(
         assert len((await world.tree()).json()["documents"]) == 120
     assert len(small) == len(large)
     assert not [s for s in large if "test_versions.body," in s], "no questions read"
+
+
+class TestWhatTakesWorks:
+    async def test_only_a_task_without_criteria_does_not(self, world: World) -> None:
+        bare = await world.add(task_type="task")
+        project = await world.add(task_type="project")
+        edited = await world.add(task_type="task")
+        await world.edit(edited, [_criterion("c1")])
+        outdated = await world.add(task_type="task")
+        await world.edit(outdated, [_criterion("c1")], content_hash="b" * 64)
+        listed = await world.add(task_type="short_task")
+        async with world.sessions() as session:
+            await give_criteria(
+                session, await session.get_one(AuthoredDocument, listed)
+            )
+            await session.commit()
+        test = await world.add("test_object", task_type="test")
+        await world.publish(test, questions=1, pass_threshold=50)
+        material = await world.add("video")
+
+        takes = {
+            document: (await world.item(document))["accepts_submissions"]
+            for document in (bare, project, edited, outdated, listed, test, material)
+        }
+
+        assert takes == {
+            bare: False,
+            project: False,
+            edited: True,
+            outdated: False,
+            listed: True,
+            test: True,
+            material: True,
+        }
+
+    async def test_two_hundred_tasks_take_one_query_more(self, world: World) -> None:
+        """The edits were read before (the threshold); the lists are the one."""
+        for number in range(200):
+            task = await world.add(task_type="task")
+            if number % 2:
+                async with world.sessions() as session:
+                    await give_criteria(
+                        session, await session.get_one(AuthoredDocument, task)
+                    )
+                    await session.commit()
+
+        with _statements(world.sessions) as seen:
+            documents = (await world.tree()).json()["documents"]
+
+        assert [d["accepts_submissions"] for d in documents] == [False, True] * 100
+        assert sum("FROM task_criteria_lists" in s for s in seen) == 1
+        assert sum("FROM task_criteria_overrides" in s for s in seen) == 1
+        # The criteria themselves stay in the database.
+        [heads] = [s for s in seen if "FROM task_criteria_lists" in s]
+        assert "task_criteria_lists.criteria," not in heads
 
 
 async def test_another_courses_student_gets_the_same_404(world: World) -> None:

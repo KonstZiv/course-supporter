@@ -1,17 +1,24 @@
 """Tests for TextProcessor."""
 
 import hashlib
+import threading
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from docx import Document
 
 from course_supporter.ingestion.base import (
     CategorisedProcessingError,
     UnsupportedFormatError,
 )
 from course_supporter.ingestion.text import TextProcessor
-from course_supporter.models.source import ChunkType, SourceDocument, SourceType
+from course_supporter.models.source import (
+    ChunkType,
+    ContentChunk,
+    SourceDocument,
+    SourceType,
+)
 from course_supporter.security.charset_recovery import MIN_RECOVERABLE_BYTES
 from course_supporter.security.exceptions import ErrorCategory
 
@@ -59,50 +66,49 @@ class TestMarkdownProcessing:
 
 
 class TestDocxProcessing:
-    async def test_docx_extraction(self) -> None:
-        """Mock docx.Document → correct chunks."""
-        mock_heading = MagicMock()
-        mock_heading.text = "Chapter 1"
-        mock_heading.style.name = "Heading 1"
-
-        mock_para = MagicMock()
-        mock_para.text = "Body text"
-        mock_para.style.name = "Normal"
-
-        mock_doc = MagicMock()
-        mock_doc.paragraphs = [mock_heading, mock_para]
-
-        with patch("docx.Document", return_value=mock_doc):
-            proc = TextProcessor()
-            doc = await proc.process_raw(
-                _make_source(url="file:///d.docx", filename="d.docx")
-            )
-
-        assert len(doc.chunks) == 2
-        assert doc.chunks[0].chunk_type == ChunkType.HEADING
-        assert doc.chunks[1].chunk_type == ChunkType.PARAGRAPH
-
-    async def test_docx_heading_styles(self) -> None:
+    async def test_docx_heading_styles(self, tmp_path: Path) -> None:
         """'Heading 1' style → level=1, 'Heading 3' → level=3."""
-        mock_h1 = MagicMock()
-        mock_h1.text = "H1"
-        mock_h1.style.name = "Heading 1"
+        document = Document()
+        document.add_heading("H1", level=1)
+        document.add_paragraph("Body text")
+        document.add_heading("H3", level=3)
+        path = tmp_path / "d.docx"
+        document.save(str(path))
 
-        mock_h3 = MagicMock()
-        mock_h3.text = "H3"
-        mock_h3.style.name = "Heading 3"
+        doc = await TextProcessor().process_raw(
+            _make_source(url=str(path), filename="d.docx")
+        )
 
-        mock_doc = MagicMock()
-        mock_doc.paragraphs = [mock_h1, mock_h3]
-
-        with patch("docx.Document", return_value=mock_doc):
-            proc = TextProcessor()
-            doc = await proc.process_raw(
-                _make_source(url="file:///d.docx", filename="d.docx")
-            )
-
+        assert [(c.chunk_type, c.text) for c in doc.chunks] == [
+            (ChunkType.HEADING, "H1"),
+            (ChunkType.PARAGRAPH, "Body text"),
+            (ChunkType.HEADING, "H3"),
+        ]
         assert doc.chunks[0].metadata["level"] == 1
-        assert doc.chunks[1].metadata["level"] == 3
+        assert doc.chunks[2].metadata["level"] == 3
+
+
+async def test_word_and_html_are_parsed_beside_the_event_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A big file takes seconds: the worker's other jobs go on meanwhile."""
+    threads: list[int] = []
+
+    def parsing(_: object) -> list[ContentChunk]:
+        threads.append(threading.get_ident())
+        return []
+
+    for name in ("_process_docx", "_parse_html_text"):
+        monkeypatch.setattr(TextProcessor, name, staticmethod(parsing))
+    page = tmp_path / "d.html"
+    page.write_text("<p>a</p>", encoding="utf-8")
+    for path in (tmp_path / "d.docx", page):
+        await TextProcessor().process_raw(
+            _make_source(url=str(path), filename=path.name)
+        )
+
+    assert len(threads) == 2
+    assert threading.get_ident() not in threads
 
 
 class TestHTMLProcessing:

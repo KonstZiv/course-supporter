@@ -323,7 +323,8 @@ class TestTheTimeOfTheWork:
         await _ask(client, task_id)
         model = _Hangs()
 
-        job = await routes._run_the_work(session_factory, queue, task_id, model)
+        async with asyncio.timeout(20):  # a call nobody cuts off fails, not hangs
+            job = await routes._run_the_work(session_factory, queue, task_id, model)
 
         assert (job.status, model.calls) == ("complete", 1)
         assert _is_lost(await _get(client, task_id))

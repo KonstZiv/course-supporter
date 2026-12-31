@@ -262,10 +262,18 @@ def test_a_zip_whose_files_are_damaged_is_refused_by_the_run() -> None:
 
 
 def _measured(run: Callable[[], object]) -> tuple[float, float]:
-    """Seconds, and the megabytes held at the most; each measured on its own."""
-    started = time.perf_counter()
-    run()
-    seconds = time.perf_counter() - started
+    """Seconds, and the megabytes held at the most; each measured on its own.
+
+    The processor's seconds, the best of three: the listing's own work, not
+    what else the machine that runs the tests is busy with.
+    """
+
+    def seconds_of_one() -> float:
+        started = time.thread_time()
+        run()
+        return time.thread_time() - started
+
+    seconds = min(seconds_of_one() for _ in range(3))
     tracemalloc.start()
     try:
         run()

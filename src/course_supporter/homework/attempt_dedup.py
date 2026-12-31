@@ -86,6 +86,20 @@ The version of a criteria list:
     author's edit of a project's list reviews the same archive anew, as it
     does a text task's file.
 
+The doors decide, the run carries out:
+    A work the portal's doors took at 0 as the same work names the attempt
+    whose review it is given (``homework_submissions.copy_of_submission_id``;
+    the rule above, asked by ``billing/quotes.py`` before the work is stored).
+    The run then gives the review of THAT attempt, in its own language: no
+    search and none of the conditions above, for each may have changed while
+    the work waited — a reply, the student's language, the author's list or
+    task, the evaluator, the rules of the normalizer — and the student was told
+    0. The replies are not screened, read or answered; they wait for the next
+    submission, which is priced with them. The attempt is named by its id: its
+    number may be another work's too (the ledger's known limit). A submission
+    that names none — the partner's API, an author who pays, charging off, a
+    row from before the column — is decided here, by the rule above.
+
 What the submission gets:
     The earlier attempt's review — its structure, with
     ``unchanged_from_attempt`` set to that attempt's number and without the
@@ -154,7 +168,9 @@ Failure:
     warning with the submission's id and the work is reviewed as usual — a
     missed repeat costs a review, a broken one would cost the student theirs.
     The copy and the receipt are written after the decision, as any write of
-    the body is: if they fail, the submission fails the body's way.
+    the body is: if they fail, the submission fails the body's way. So does a
+    review the doors promised and the run cannot read (:func:`_promised`): an
+    ordinary review instead would be free, or charged above the 0 shown.
 
 One rule of the same work (product owner's decision, 2026-11-12):
     For a type this dedup serves, nothing before it turns the same work away.
@@ -181,7 +197,7 @@ Interface:
 from __future__ import annotations
 
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Any, Final
@@ -308,20 +324,30 @@ async def repeat_unchanged_review(
     submission_id: uuid.UUID,
     *,
     config: PathConfig,
+    promised: uuid.UUID | None = None,
 ) -> int | None:
     """Give the submission its earlier attempt's review, if the work is the same.
 
     Call right after the attempt ledger, before any stage. ``config`` is the
     submission-path file the submission is served by: the type's evaluator is
-    read from it. On a match the copy and the receipt are flushed into
-    ``session`` for the caller to commit with its status; nothing else is
-    written. Returns the number of the attempt repeated — also when an earlier
-    run of this submission already repeated it — or ``None`` for an ordinary
-    review.
+    read from it. ``promised`` is the attempt the doors named on the submission
+    (``copy_of_submission_id``): its review is given, and nothing is searched or
+    compared (:func:`_promised`); ``None`` — the run looks for one itself. On a
+    match the copy and the receipt are flushed into ``session`` for the caller
+    to commit with its status; nothing else is written. Returns the number of
+    the attempt repeated — also when an earlier run of this submission already
+    repeated it — or ``None`` for an ordinary review.
+
+    Raises:
+        LookupError: the promised review cannot be given (:func:`_promised`).
     """
-    looked_up = await _in_a_savepoint(
-        session, submission_id, partial(_look_up, config=config)
-    )
+    looked_up: tuple[dict[str, Any] | None, UnchangedAttempt | None] | None
+    if promised is not None:
+        looked_up = await _promised(session, submission_id, promised)
+    else:
+        looked_up = await _in_a_savepoint(
+            session, submission_id, partial(_look_up, config=config)
+        )
     if looked_up is None:
         return None
     receipt, source = looked_up
@@ -421,6 +447,41 @@ async def _in_a_savepoint[T](
         return None
 
 
+async def _promised(
+    session: AsyncSession, submission_id: uuid.UUID, source_id: uuid.UUID
+) -> tuple[dict[str, Any], UnchangedAttempt | None]:
+    """The submission's receipt, and the attempt the doors promised it, by its id.
+
+    Nothing is weighed again: the doors did, when they took the work at 0
+    (``billing/quotes.py``). The student's replies are not read — they wait for
+    the next submission — and a receipt the ledger failed to write is an empty
+    one. Not in the savepoint of the search, whose failure is an ordinary
+    review: here that would be a full review for nothing or a charge above the
+    0 shown. So what fails is raised, the submission fails, and the student is
+    charged nothing.
+    """
+    receipt = await _receipt_of(session, submission_id) or {}
+    if DEDUP_RECEIPT_KEY in receipt:
+        return receipt, None
+    source = await session.get(HomeworkSubmission, source_id)
+    found = _unchanged(source, submission_id) if source is not None else None
+    if found is None:
+        msg = f"submission {submission_id} was promised a review that is gone"
+        raise LookupError(msg)
+    return receipt, found
+
+
+async def _receipt_of(
+    session: AsyncSession, submission_id: uuid.UUID
+) -> dict[str, Any] | None:
+    receipt: dict[str, Any] | None = await session.scalar(
+        select(HomeworkSubmission.attempt_receipt).where(
+            HomeworkSubmission.id == submission_id
+        )
+    )
+    return receipt
+
+
 async def _look_up(
     session: AsyncSession,
     submission_id: uuid.UUID,
@@ -433,11 +494,7 @@ async def _look_up(
     receipt already names the attempt repeated (a run re-entered after its
     copy was committed).
     """
-    receipt = await session.scalar(
-        select(HomeworkSubmission.attempt_receipt).where(
-            HomeworkSubmission.id == submission_id
-        )
-    )
+    receipt = await _receipt_of(session, submission_id)
     if receipt is None or DEDUP_RECEIPT_KEY in receipt:
         return receipt, None
     return receipt, await _find(session, submission_id, config=config)
@@ -525,7 +582,16 @@ async def _find(
         evaluator_version=version,
         review_language=review_language,
     )
-    if source is None or source.attempt_no is None:
+    return _unchanged(source, submission_id, replies) if source is not None else None
+
+
+def _unchanged(
+    source: HomeworkSubmission,
+    submission_id: uuid.UUID,
+    replies: Sequence[CommentRecord] = (),
+) -> UnchangedAttempt | None:
+    """What ``submission_id`` is given of ``source``; ``None``: no review to give."""
+    if source.attempt_no is None:
         return None
     review = _version_1_review(source.review_result, submission_id=source.id)
     if review is None:

@@ -8,7 +8,8 @@ refused a copy that costs nothing. The archive is now known by its bytes —
 
 * free: the same bytes, everything the copy asks for unchanged — in the price
   and at the doors, for a student without units;
-* the usual price: any one of the conditions broken, on its own;
+* the usual price: any one of the conditions broken, on its own — the kind of
+  archive the bytes are read as among them;
 * the whole way: a first project through the doors and the real run, the same
   archive again through both — the run makes the copy, and nothing is charged.
 
@@ -17,8 +18,10 @@ Run with ``--run-db --run-redis``.
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import io
+import tarfile
 import uuid
 import zipfile
 from collections.abc import AsyncGenerator, Awaitable, Callable
@@ -36,7 +39,7 @@ from course_supporter.api.app import app
 from course_supporter.api.deps import get_current_student, get_s3_client
 from course_supporter.auth.context import StudentContext
 from course_supporter.billing import funds, quotes
-from course_supporter.billing.kinds import ActionKind
+from course_supporter.billing.kinds import ActionKind, MovementKind
 from course_supporter.criteria_kinds import CriteriaLayer
 from course_supporter.homework.criteria_form import criteria_to_document
 from course_supporter.homework.evaluator_version import (
@@ -69,7 +72,7 @@ from tests._helpers.recorded_project import PROJECT
 from tests._helpers.remark_comments import a_stored_comment
 from tests._helpers.work_cleanup import drop_work_of_tenant
 from tests.integration import test_project_review_e2e_db as project_walk
-from tests.integration.test_billing_charging_db import balance, reservations
+from tests.integration.test_billing_charging_db import balance, reservations, sums
 from tests.integration.test_billing_quotes_routes_db import (
     World,
     _charging_on,  # noqa: F401 - the fixture: charging on, test mode off
@@ -121,12 +124,14 @@ class Project:
     sessions: Sessions
     attempt_id: uuid.UUID
 
-    async def price(self, data: bytes = ARCHIVE, **form: str) -> dict[str, Any]:
+    async def price(
+        self, data: bytes = ARCHIVE, *, name: str = "project.zip", **form: str
+    ) -> dict[str, Any]:
         """What the form shows for the archive."""
         async with _client() as client:
             response = await client.post(
                 f"/api/v1/portal/tasks/{self.world.task_id}/estimate",
-                files={"file": ("project.zip", data, "application/zip")},
+                files={"file": (name, data, "application/zip")},
                 data=form,
             )
         assert response.status_code == 200, response.text
@@ -134,12 +139,17 @@ class Project:
         return body
 
     async def send(
-        self, data: bytes = ARCHIVE, *, base: str = BASE_1, **form: str
+        self,
+        data: bytes = ARCHIVE,
+        *,
+        name: str = "project.zip",
+        base: str = BASE_1,
+        **form: str,
     ) -> Response:
         async with _client() as client:
             return await client.post(
                 f"/api/v1/portal/tasks/{self.world.task_id}/submissions",
-                files={"file": ("project.zip", data, "application/zip")},
+                files={"file": (name, data, "application/zip")},
                 data={"base_snapshot_hash": base, **form},
             )
 
@@ -281,6 +291,7 @@ class TestTheSameArchive:
             )
         assert taken is not None
         assert taken.price_cap_units == 0
+        assert taken.copy_of_submission_id == project.attempt_id
 
     async def test_another_archive_has_the_usual_price(self, project: Project) -> None:
         await _is_paid(project, data=_zip(b"print('bye')\n" * 50))
@@ -415,6 +426,29 @@ async def test_another_version_of_the_base_is_the_usual_price(
     assert (await project.send(base=BASE_1)).status_code == 202
 
 
+@pytest.mark.parametrize(
+    ("before", "now"),
+    [("project.zip", "project.tar.gz"), ("project.tgz", "project.zip")],
+)
+async def test_the_same_bytes_as_another_kind_of_archive_are_another_work(
+    project: Project, before: str, now: str
+) -> None:
+    """One file can be a zip of one project and a tar.gz of another: the kind
+    the doors read it as is part of the same work."""
+    await project.attempt(original_filename=before)
+
+    assert (await project.price(name=before))["price_units"] == 0
+    await _is_paid(project, name=now)
+
+
+async def test_another_name_of_the_same_kind_is_the_same_work(
+    project: Project,
+) -> None:
+    await project.attempt(original_filename="project.tgz")
+
+    assert (await project.price(name="Work 2.TAR.GZ"))["price_units"] == 0
+
+
 async def test_the_archive_is_looked_up_among_the_students_own_attempts(
     project: Project,
 ) -> None:
@@ -424,13 +458,15 @@ async def test_the_archive_is_looked_up_among_the_students_own_attempts(
         "student_id": project.world.student_id,
         "authored_document_id": project.world.task_id,
         "file_hash": hashlib.sha256(ARCHIVE).hexdigest(),
+        "archive_kind": "zip",
         "base_id": await _base_of(project),
     }
     async with project.sessions() as session:
         read = HomeworkRepository(session).fingerprint_of_file
         assert await read(**asked) == FINGERPRINT
         for key in asked:
-            another = "0" * 64 if key == "file_hash" else uuid.uuid4()
+            strings = {"file_hash": "0" * 64, "archive_kind": "tar.gz"}
+            another = strings.get(key) or uuid.uuid4()
             assert await read(**{**asked, key: another}) is None, key
 
 
@@ -478,11 +514,15 @@ async def _base_of(project: Project) -> uuid.UUID | None:
 
 
 async def _is_paid(
-    project: Project, *, data: bytes = ARCHIVE, base: str = BASE_1
+    project: Project,
+    *,
+    data: bytes = ARCHIVE,
+    name: str = "project.zip",
+    base: str = BASE_1,
 ) -> None:
     """The usual price is shown, and a student without units is refused."""
-    shown = await project.price(data)
-    refused = await project.send(data, base=base)
+    shown = await project.price(data, name=name)
+    refused = await project.send(data, name=name, base=base)
 
     assert shown["price_units"] > 0
     assert shown["enough"] is False
@@ -529,14 +569,84 @@ async def course(
     await drop_billing_of_tenant(session_factory, project_world["tenant_id"])
 
 
-async def test_the_same_project_through_the_doors_and_the_run(
+@dataclass
+class Sender:
+    """The student of the recorded project: the real doors, then the real run."""
+
+    sessions: Sessions
+    s3: S3Client
+    course: dict[str, Any]
+    walk: project_walk._Walk
+    account: uuid.UUID
+    base_hash: str
+    archive: bytes = b""
+    name: str = "p.zip"
+
+    @property
+    def url(self) -> str:
+        return f"/api/v1/portal/tasks/{self.course['doc_id']}"
+
+    async def price(self, archive: bytes, name: str = "p.zip") -> int:
+        async with _client() as client:
+            shown = await client.post(
+                f"{self.url}/estimate",
+                files={"file": (name, archive, "application/octet-stream")},
+            )
+        assert shown.status_code == 200, shown.text
+        units: int = shown.json()["price_units"]
+        return units
+
+    async def send(self, archive: bytes, name: str = "p.zip") -> project_walk._Outcome:
+        """Shown its price, taken by the doors at it, and run to the end."""
+        self.archive, self.name = archive, name
+        return await self.walk.run(PROJECT)
+
+    async def through_the_doors(self, *_: Any) -> _Submitted:
+        """In the place of the walk's own insert: the portal's route."""
+        shown = await self.price(self.archive, self.name)
+        async with _client() as client:
+            sent = await client.post(
+                f"{self.url}/submissions",
+                files={"file": (self.name, self.archive, "application/octet-stream")},
+                data={
+                    "base_snapshot_hash": self.base_hash,
+                    "shown_price_units": str(shown),
+                },
+            )
+        assert sent.status_code == 202, sent.text
+        submission_id = uuid.UUID(sent.json()["submission_id"])
+        self.course["submissions"].append(submission_id)
+        async with self.sessions() as session:
+            stored = await session.get(HomeworkSubmission, submission_id)
+            assert stored is not None
+            key = self.s3.extract_key(stored.file_url)
+            job_id = await session.scalar(
+                select(Job.id).where(Job.subject_id == submission_id)
+            )
+        assert key is not None
+        assert job_id is not None
+        self.course["s3_keys"] += [key, _submission_snapshot_key(key)]
+        return _Submitted(submission_id, job_id)
+
+    async def was_given_the_copy(self, given: project_walk._Outcome) -> None:
+        """The first attempt's review, no model asked, nothing reserved."""
+        assert given.submission.status == "completed"
+        assert given.submission.price_cap_units == 0
+        assert given.submission.review_result is not None
+        assert given.submission.review_result["unchanged_from_attempt"] == 1
+        assert not self.walk.router.calls, "the copy calls no model"
+        assert not await reservations(
+            self.sessions, ActionKind.REVIEW, str(given.submission.id)
+        )
+
+
+@pytest.fixture()
+async def sender(
     session_factory: Sessions,
     s3_client: S3Client,  # noqa: F811
     course: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """(14) A first project is charged; the same archive again is shown 0, taken
-    from a student who has no units left, and answered with the copy."""
+) -> Sender:
     from course_supporter.billing.accounts import get_or_create_student_account
 
     async with session_factory() as session:
@@ -544,70 +654,102 @@ async def test_the_same_project_through_the_doors_and_the_run(
             session, tenant_id=course["tenant_id"], student_id=course["student_id"]
         )
         await session.commit()
-        echo = (await ProjectBaseRepository(session).get_by_id(course["base_id"])) or (
-            pytest.fail("the project has a base")
-        )
-    archive = project_walk._zip(PROJECT)
-    url = f"/api/v1/portal/tasks/{course['doc_id']}"
-
-    async def price() -> int:
-        async with _client() as client:
-            shown = await client.post(
-                f"{url}/estimate", files={"file": ("p.zip", archive, "application/zip")}
-            )
-        assert shown.status_code == 200, shown.text
-        units: int = shown.json()["price_units"]
-        return units
-
-    async def through_the_doors(*_: Any) -> _Submitted:
-        """In the place of the walk's own insert: the portal's route."""
-        async with _client() as client:
-            sent = await client.post(
-                f"{url}/submissions",
-                files={"file": ("p.zip", archive, "application/zip")},
-                data={
-                    "base_snapshot_hash": str(echo.snapshot_hash),
-                    "shown_price_units": str(await price()),
-                },
-            )
-        assert sent.status_code == 202, sent.text
-        submission_id = uuid.UUID(sent.json()["submission_id"])
-        course["submissions"].append(submission_id)
-        async with session_factory() as session:
-            stored = await session.get(HomeworkSubmission, submission_id)
-            assert stored is not None
-            key = s3_client.extract_key(stored.file_url)
-            job_id = await session.scalar(
-                select(Job.id).where(Job.subject_id == submission_id)
-            )
-        assert key is not None
-        assert job_id is not None
-        course["s3_keys"] += [key, _submission_snapshot_key(key)]
-        return _Submitted(submission_id, job_id)
-
-    monkeypatch.setattr(project_walk, "_submit", through_the_doors)
+        base = await ProjectBaseRepository(session).get_by_id(course["base_id"])
+    assert base is not None
+    made = Sender(
+        session_factory,
+        s3_client,
+        course,
+        project_walk._Walk(session_factory, s3_client, course),
+        account.id,
+        str(base.snapshot_hash),
+    )
+    monkeypatch.setattr(project_walk, "_submit", made.through_the_doors)
     monkeypatch.setattr(
         project_walk, "_PortDouble", lambda: funds.LedgerFundsPort(session_factory)
     )
-    walk = project_walk._Walk(session_factory, s3_client, course)
-    usual = await price()
-    await buy(session_factory, account.id, usual)
+    return made
 
-    first = await walk.run(PROJECT)
-    left = await balance(session_factory, account.id)
+
+async def test_the_same_project_through_the_doors_and_the_run(sender: Sender) -> None:
+    """(14) A first project is charged; the same archive again is shown 0, taken
+    from a student who has no units left, and answered with the copy."""
+    archive = project_walk._zip(PROJECT)
+    usual = await sender.price(archive)
+    await buy(sender.sessions, sender.account, usual)
+
+    first = await sender.send(archive)
+    left = await balance(sender.sessions, sender.account)
     assert first.submission.status == "completed"
     assert first.submission.price_cap_units == usual > 0
     assert left.available < usual
-    assert walk.router.calls, "the first review calls its models"
+    assert sender.walk.router.calls, "the first review calls its models"
 
-    again = await walk.run(PROJECT)
+    await sender.was_given_the_copy(await sender.send(archive))
+    assert await balance(sender.sessions, sender.account) == left
 
-    assert again.submission.status == "completed"
-    assert again.submission.price_cap_units == 0
-    assert again.submission.review_result is not None
-    assert again.submission.review_result["unchanged_from_attempt"] == 1
-    assert not walk.router.calls, "the copy calls no model"
-    assert await balance(session_factory, account.id) == left
-    assert not await reservations(
-        session_factory, ActionKind.REVIEW, str(again.submission.id)
-    )
+
+async def test_other_rules_of_the_normalizer_do_not_take_the_copy_back(
+    sender: Sender,
+) -> None:
+    """The first attempt was fingerprinted by earlier rules: the doors know the
+    archive by its bytes, and the run gives what they promised."""
+    archive = project_walk._zip(PROJECT)
+    await buy(sender.sessions, sender.account, 2_000)
+    first = await sender.send(archive)
+    async with sender.sessions() as session:
+        await session.execute(
+            update(HomeworkSubmission)
+            .where(HomeworkSubmission.id == first.submission.id)
+            .values(fingerprint=FINGERPRINT)
+        )
+        await session.commit()
+
+    again = await sender.send(archive)
+
+    assert again.submission.fingerprint not in (None, FINGERPRINT)
+    await sender.was_given_the_copy(again)
+
+
+def _two_projects_in_one_file() -> bytes:
+    """Bytes that are a zip of the recorded project and a tar.gz of another one.
+
+    The zip is the last member of an uncompressed tar.gz: a zip is read from its
+    end, a tar.gz from its start.
+    """
+    zipped = project_walk._zip(PROJECT)
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        members = {**PROJECT, "more.py": b"print('another project')\n", "z.zip": zipped}
+        for name, content in members.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(content)
+            tar.addfile(info, io.BytesIO(content))
+    return gzip.compress(buf.getvalue(), compresslevel=0)
+
+
+@pytest.mark.parametrize("names", [("p.zip", "p.tar.gz"), ("p.tar.gz", "p.zip")])
+async def test_one_file_as_two_projects_is_paid_for_twice(
+    sender: Sender, names: tuple[str, str]
+) -> None:
+    """The first project was paid for and reviewed; the same bytes under the
+    other name are another project, with its own review and its own price."""
+    both = _two_projects_in_one_file()
+    await buy(sender.sessions, sender.account, 2_000)
+
+    one = await sender.send(both, names[0])
+    assert sender.walk.router.calls
+    other = await sender.send(both, names[1])
+
+    assert one.submission.file_hash == other.submission.file_hash
+    assert one.submission.snapshot_hash != other.submission.snapshot_hash
+    for sent in (one.submission, other.submission):
+        assert sent.status == "completed"
+        assert sent.price_cap_units
+        assert sent.copy_of_submission_id is None
+        assert sent.review_result is not None
+        assert "unchanged_from_attempt" not in sent.review_result
+        moved = await sums(sender.sessions, ActionKind.REVIEW, str(sent.id))
+        assert moved[MovementKind.DEBIT.value] > 0
+    # Each is the same work under its own name.
+    await sender.was_given_the_copy(await sender.send(both, names[0]))

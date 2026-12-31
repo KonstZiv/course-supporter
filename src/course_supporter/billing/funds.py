@@ -273,12 +273,11 @@ class LedgerFundsPort:
                 else await charging.price_cap_units(session, context.submission_id)
             )
             if cap == 0:
-                logger.warning(
-                    "billing_review_free_by_cap",
+                # 0 is the price of a copy, which never asks the port: this
+                # work would be reviewed for nothing. It goes on at its price.
+                logger.error(
+                    "billing_free_review_reached_funds",
                     submission_id=str(context.submission_id),
-                    price_units=charging.ceiling_units(ceiling)
-                    if at_ceiling
-                    else charging.price_of(e_usd),
                 )
             threshold = charging.bounded(threshold, cap)
             found = await charging.quote(

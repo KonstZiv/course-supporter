@@ -815,16 +815,19 @@ async def _run_path(
         # anything is paid for; never a refusal of the work. On every run up
         # to the result (a review already complete never comes here): only a
         # reply not judged yet is judged, and a type that takes no replies
-        # reads nothing at all.
-        screened = await screen_replies(
-            session,
-            submission=submission,
-            task_type=choice.key.task_type,
-            router=router,
-            config=config,
-        )
-        if screened.judged:
-            await session.commit()
+        # reads nothing at all. Not for the same work the doors took at 0: it is
+        # given its copy whatever the student wrote, and the replies wait for
+        # the next submission.
+        if submission.copy_of_submission_id is None:
+            screened = await screen_replies(
+                session,
+                submission=submission,
+                task_type=choice.key.task_type,
+                router=router,
+                config=config,
+            )
+            if screened.judged:
+                await session.commit()
         # ── The same work again (task 13, K3): its review, nothing paid ──
         # Before the estimate, the funds port and every stage: a repeated
         # review calls no model and costs nothing. Asked only on a run with no
@@ -1095,7 +1098,12 @@ async def _repeat_unchanged(
     Raises:
         arq.Retry: the finish raised and is asked again.
     """
-    repeated = await repeat_unchanged_review(session, submission.id, config=config)
+    repeated = await repeat_unchanged_review(
+        session,
+        submission.id,
+        config=config,
+        promised=submission.copy_of_submission_id,
+    )
     if repeated is None:
         return False
     if entered_as not in _RESULT_UNDER_WAY:

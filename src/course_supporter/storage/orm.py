@@ -1932,7 +1932,7 @@ class HomeworkSubmission(SoftDeleteMixin, Base):
         "submission (free text).",
     )
 
-    # Billing: the bound of the charge (billing/charging.py states the rule)
+    # Billing: what the doors decided (billing/charging.py states the rule)
     price_cap_units: Mapped[int | None] = mapped_column(
         Integer,
         comment="The price of the review, in units, at which the portal took "
@@ -1940,6 +1940,12 @@ class HomeworkSubmission(SoftDeleteMixin, Base):
         "work sent again. NULL: no such bound — the author pays, a test, "
         "charging off, a submission of the partner's API, a row from before "
         "the column.",
+    )
+    copy_of_submission_id: Mapped[uuid.UUID | None] = mapped_column(
+        comment="The same work sent again: the student's earlier submission "
+        "whose review the portal's doors, taking this work at 0, decided to "
+        "give again; the run gives it and decides nothing. No foreign key. "
+        "NULL: any other work — the run itself looks for an earlier attempt.",
     )
 
     # Error & tracking

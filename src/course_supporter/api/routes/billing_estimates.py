@@ -96,6 +96,7 @@ from course_supporter.homework.test_object import (
 from course_supporter.homework.test_object_service import TestObjectService
 from course_supporter.models.source import AssignmentType, SourceType
 from course_supporter.reference_kinds import ReferenceKind
+from course_supporter.security.stage1 import archive_kind_for_filename
 from course_supporter.storage.orm import (
     AuthoredDocument,
     CourseNode,
@@ -306,8 +307,9 @@ async def file_for_quote(
 ) -> FileForQuote:
     """:func:`read_for_quote`, any failure but the doors' own kept as an error.
 
-    A project is not read: it is named by the hash of its bytes and ``base_id``,
-    the version of the base it is sent on (:class:`~.quotes.SentArchive`).
+    A project is not read: it is named by the hash of its bytes, the kind of
+    archive its name says and ``base_id``, the version of the base it is sent on
+    (:class:`~.quotes.SentArchive`).
 
     Raises :class:`~course_supporter.security.exceptions.SecurityRejectedError`
     when the doors refuse the file — the file's problem, not the price's. The
@@ -317,7 +319,10 @@ async def file_for_quote(
 
     if task.task_type == AssignmentType.PROJECT.value:
         digest = await asyncio.to_thread(hashlib.sha256, data)
-        return FileForQuote(None, archive=SentArchive(digest.hexdigest(), base_id))
+        kind = archive_kind_for_filename(filename)
+        return FileForQuote(
+            None, archive=SentArchive(digest.hexdigest(), kind, base_id)
+        )
     try:
         async with session.begin_nested():
             reading = await read_for_quote(

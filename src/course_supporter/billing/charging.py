@@ -36,9 +36,12 @@ The rules (operator 2026-10-30, 2026-11-04, 2026-11-11, 2026-11-15):
       (:func:`.held.price_of_held`) and the charge are each the smaller of
       what they would be and C (:func:`bounded`); the rest is
       ``platform_covered``. The estimate row keeps the run's own price. C is
-      0 for the same work sent again, and stays 0 when the run finds it is not
-      a copy after all (a reply came between): the review runs, nothing is
-      charged, one WARNING ``billing_review_free_by_cap``. For a project C is
+      0 for the same work sent again: the doors decide that and keep the
+      attempt whose review is given again
+      (``homework_submissions.copy_of_submission_id``), the run gives it and
+      never asks for funds (``homework/attempt_dedup.py``). So a C of 0 at the
+      start is a defect: an ERROR ``billing_free_review_reached_funds``, and it
+      bounds nothing — no review is written for free. For a project C is
       the task's typical price, its archive not being read for the price — or
       0, as for any work, when the same archive is sent again. No C
       (``NULL``) — no such bound: the author pays, a test, charging off, a
@@ -479,8 +482,9 @@ async def quote(
 
 
 def bounded(units: int, cap_units: int | None) -> int:
-    """``units``, at most C; ``None`` is no C (:func:`price_cap_units`)."""
-    return units if cap_units is None else min(units, cap_units)
+    """``units``, at most C; ``None`` is no C (:func:`price_cap_units`), and 0
+    bounds nothing here: it is the price of a copy, which asks for no units."""
+    return min(units, cap_units) if cap_units else units
 
 
 async def reserve_for(
@@ -602,7 +606,7 @@ async def _charge_cap(
     )
     if shown is not None:
         return bounded(shown, cap)
-    if cap is not None:
+    if cap:
         return cap
     logger.warning(
         "billing_review_cap_from_reserve",

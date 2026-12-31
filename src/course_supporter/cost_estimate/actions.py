@@ -16,7 +16,9 @@ The rule for every LLM step::
 
 Speech-to-text is priced by the duration, on the first model of the
 ``transcribe`` chain, rounded up to its billing granularity. Fallback rungs and
-fallback STT models are not in E.
+fallback STT models are not in E. ``at`` — when the estimate is made — goes into
+its ``inputs`` and moves no price: every step is at its model's highest price
+(``cost_estimate.platform_tariff``).
 
 Interface:
     :func:`estimate_review` — one submission on the new path.
@@ -148,8 +150,6 @@ def llm_step(
     *,
     catalog: Catalog,
     material_tokens: int,
-    at: datetime,
-    guard_minutes: int,
     calls: Decimal | None = None,
 ) -> StepEstimate:
     """Price one LLM step at its expected size (the module's rule)."""
@@ -166,8 +166,6 @@ def llm_step(
         model_id=entry.model,
         tokens_in=tokens_in,
         tokens_out=tokens_out,
-        at=at,
-        guard_minutes=guard_minutes,
         calls=step.calls if calls is None else calls,
     )
 
@@ -227,8 +225,6 @@ def estimate_review(
                 step,
                 catalog=catalog,
                 material_tokens=tokens_for_chars(submission_chars + guide_chars),
-                at=at,
-                guard_minutes=settings.guard_minutes,
             )
         )
     guide = {"author_guide_chars": author_guide_chars} if author_guide_chars else {}
@@ -273,8 +269,6 @@ def estimate_task_preparation(
         step,
         catalog=catalog,
         material_tokens=tokens_for_chars(task_chars),
-        at=at,
-        guard_minutes=settings.guard_minutes,
     )
     return ActionEstimate.of(
         ActionKind.TASK_PREPARATION,
@@ -368,14 +362,8 @@ class _Steps:
         settings: EstimateSettings,
         catalog: Catalog,
         ladders: Mapping[str, LadderStage],
-        at: datetime,
     ) -> None:
-        self.settings, self.catalog, self.ladders, self.at = (
-            settings,
-            catalog,
-            ladders,
-            at,
-        )
+        self.settings, self.catalog, self.ladders = settings, catalog, ladders
         self.steps: list[StepEstimate] = []
         self.flags: list[bool] = []
 
@@ -390,8 +378,6 @@ class _Steps:
             step,
             catalog=self.catalog,
             material_tokens=material_tokens,
-            at=self.at,
-            guard_minutes=self.settings.guard_minutes,
             calls=calls,
         )
         self.steps.append(estimate)
@@ -408,8 +394,6 @@ class _Steps:
                 provider=first.provider,
                 model_id=first.model_id,
                 duration_sec=duration_sec,
-                at=self.at,
-                guard_minutes=self.settings.guard_minutes,
             )
         )
 
@@ -469,7 +453,7 @@ def estimate_processing(
     * code — safety; per file: the skeleton on its share of files and the
       description; one summary.
     """
-    s = _Steps(settings, catalog, ladders, at)
+    s = _Steps(settings, catalog, ladders)
     if kind in ("audio", "video"):
         duration = _need(factors.duration_sec, "duration_sec", kind)
         s.stt(duration)
@@ -608,7 +592,7 @@ def estimate_node_summary_regeneration(
     repeat rate goes. A node whose summary is fresh costs nothing: the
     orchestrator skips it before any call.
     """
-    s = _Steps(settings, catalog, ladders, at)
+    s = _Steps(settings, catalog, ladders)
     s.flags.append(settings.processing.node_summary.calibrated)
     for chars in factors.bottomup_chars:
         s.llm("methodist_bottomup", tokens_for_chars(chars))

@@ -30,7 +30,9 @@ The rules (operator 2026-10-30, 2026-11-04, 2026-11-11, 2026-11-15):
       (:func:`reserve_for`; the ledger caps it by what is available, so it
       may be 0).
     * End: the fact F — the cost of the action's calls in the register that
-      the payer pays (:data:`PAID_BY_PAYER`, operator 2026-11-17), in units
+      the payer pays (:data:`PAID_BY_PAYER`, operator 2026-11-17) at the
+      platform's tariff, each model's highest price whatever the hour of the
+      call (:func:`_facts_usd`, the owner 2026-12-31), in units
       (:func:`fact_of`) — is settled (:func:`finish`). A payer without
       credit (every student, an author without credit) is charged at most the
       reserve R; the excess is ``platform_covered``. A review is also never
@@ -74,7 +76,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
 
 import structlog
 from sqlalchemy import ColumnElement, and_, func, not_, or_, select
@@ -102,7 +104,9 @@ from course_supporter.billing.payer import (
 )
 from course_supporter.call_outcome import CallOutcome, RequestKind
 from course_supporter.cost_estimate.core import fact_units, price_units, reserve_units
+from course_supporter.cost_estimate.platform_tariff import platform_costs
 from course_supporter.cost_estimate.settings import get_estimate_settings
+from course_supporter.cost_estimate.shadow import load_catalog
 from course_supporter.homework.path_config import (
     REPLY_SAFETY_ACTION,
     REPLY_TOPIC_ACTION,
@@ -122,6 +126,7 @@ if TYPE_CHECKING:
     from collections.abc import Collection
 
     from sqlalchemy.ext.asyncio import AsyncSession
+    from sqlalchemy.orm import InstrumentedAttribute
 
     from course_supporter.config import Settings
 
@@ -780,32 +785,44 @@ report (``scripts/cost_estimate_report.py``) read this one condition.
 """  # noqa: RUF001 - the operator's words, quoted as said
 
 
+async def _facts_usd(
+    session: AsyncSession, key: InstrumentedAttribute[Any], *rows: ColumnElement[bool]
+) -> dict[Any, Decimal]:
+    """The payer's fact in dollars, by ``key`` — THE one way to ask for it.
+
+    The register rows the payer pays for (:data:`PAID_BY_PAYER`) at the
+    platform's tariff: a row priced in a cheaper window counts at its model's
+    highest price (:mod:`course_supporter.cost_estimate.platform_tariff`, the
+    owner 2026-12-31). The rows keep what the provider billed. A key without
+    such rows is not in the answer.
+    """
+    call = ExternalServiceCall
+    costs = await session.execute(
+        select(key, call.model_id, call.tariff_window, func.sum(call.cost_usd))
+        .join(Job, Job.id == call.job_id)
+        .where(_PRICED_CALL, PAID_BY_PAYER, call.cost_usd.is_not(None), *rows)
+        .group_by(key, call.model_id, call.tariff_window)
+    )
+    return platform_costs(costs.tuples(), load_catalog().models)
+
+
 async def review_facts_usd(
     session: AsyncSession, submission_ids: Collection[uuid.UUID]
 ) -> dict[uuid.UUID, Decimal]:
-    """What each review's calls cost the payer (:data:`PAID_BY_PAYER`): every
+    """What each review's calls cost the payer (:func:`_facts_usd`): every
     job of the submission, without the task's preparation run inside them (as
     the cost report, ``billing.costs``). One query, grouped by submission; a
     submission without such calls is 0."""
     if not submission_ids:
         return {}
-    rows = await session.execute(
-        select(Job.subject_id, func.sum(ExternalServiceCall.cost_usd))
-        .join(Job, Job.id == ExternalServiceCall.job_id)
-        .where(
-            Job.subject_type == JOB_SUBJECT_TYPE[JobType.HOMEWORK_PROCESSING],
-            Job.subject_id.in_(submission_ids),
-            _PRICED_CALL,
-            PAID_BY_PAYER,
-            ExternalServiceCall.action.not_in(PREPARATION_STAGES),
-        )
-        .group_by(Job.subject_id)
+    facts = await _facts_usd(
+        session,
+        Job.subject_id,
+        Job.subject_type == JOB_SUBJECT_TYPE[JobType.HOMEWORK_PROCESSING],
+        Job.subject_id.in_(submission_ids),
+        ExternalServiceCall.action.not_in(PREPARATION_STAGES),
     )
-    facts = dict.fromkeys(submission_ids, Decimal(0))
-    for submission_id, total in rows.tuples():
-        if submission_id is not None:  # matched the IN; the column is nullable
-            facts[submission_id] = Decimal(total or 0)
-    return facts
+    return dict.fromkeys(submission_ids, Decimal(0)) | facts
 
 
 async def review_fact_usd(session: AsyncSession, submission_id: uuid.UUID) -> Decimal:
@@ -816,11 +833,9 @@ async def review_fact_usd(session: AsyncSession, submission_id: uuid.UUID) -> De
 async def job_fact_usd(
     session: AsyncSession, job_id: uuid.UUID, *, action: str | None = None
 ) -> Decimal:
-    """What one job's calls cost the payer (:data:`PAID_BY_PAYER`) — all of
+    """What one job's calls cost the payer (:func:`_facts_usd`) — all of
     them, or those of one ``action``."""
-    stmt = select(func.coalesce(func.sum(ExternalServiceCall.cost_usd), 0)).where(
-        ExternalServiceCall.job_id == job_id, _PRICED_CALL, PAID_BY_PAYER
-    )
+    rows = [ExternalServiceCall.job_id == job_id]
     if action is not None:
-        stmt = stmt.where(ExternalServiceCall.action == action)
-    return Decimal(await session.scalar(stmt) or 0)
+        rows.append(ExternalServiceCall.action == action)
+    return (await _facts_usd(session, Job.id, *rows)).get(job_id, Decimal(0))

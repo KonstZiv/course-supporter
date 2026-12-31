@@ -8,7 +8,9 @@ nothing of the price or the reserve; the one thing read from it at the end of
 a review is its ``p_units``, the cap of the charge of a payer without credit
 (``billing.charging.shown_price_units``).
 
-* :mod:`.core` — pricing one step, peak hours, units and their rounding.
+* :mod:`.core` — pricing one step, units and their rounding.
+* :mod:`.platform_tariff` — the payer's tariff: a model's highest price at any
+  hour, in the estimate, the payer's fact and the reports beside them.
 * :mod:`.actions` — the estimate of each kind of action.
 * :mod:`.settings` — ``config/cost_estimate.yaml``.
 * :mod:`.shadow` — the write: a failed estimate never stops the action; a

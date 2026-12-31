@@ -271,12 +271,16 @@ class FundsPort(Protocol):
         actual_usd: float,
         outcome: SubmissionOutcome = SubmissionOutcome.COMPLETED,
     ) -> None:
-        """After the work finishes: its actual price, how it ended, the end of it.
+        """After the work finishes: the payer's fact, how it ended, the end of it.
+
+        ``actual_usd`` is the payer's fact (``billing.charging.job_fact_usd``):
+        the calls the payer pays for, at the platform's tariff — not what the
+        providers billed, which stays in the register.
 
         This operation is FINAL for the work, and an implementation that placed
         a hold settles or releases it here. There is deliberately no third
         operation: a work-once-per-version has one result, not two (ratified
-        2026-09-19). A work that failed reports what it spent before failing
+        2026-09-19). A work that failed reports the fact it had by then
         with ``outcome=FAILED``: a failure is released whole and charged
         nothing (KD19; operator 2026-11-15, S4) — the spend stays in the
         register as the platform's.

@@ -2,8 +2,9 @@
 # src/course_supporter/cost_estimate/settings.py. Read once per process.
 #
 # An estimate prices every step of an action once, on the first rung of its
-# ladder the input fits by the router's input_budget_ratio rule, at the catalog
-# prices (config/external_services.yaml) — fallback rungs are not in E. What it
+# ladder the input fits by the router's input_budget_ratio rule, at the model's
+# highest catalog price (config/external_services.yaml; the owner 2026-12-31: the
+# hour does not move the payer's price) — fallback rungs are not in E. What it
 # cannot read from the material it takes from here.
 #
 # Every number below is "не калібровано" (calibrated: false) and names its
@@ -24,7 +25,6 @@ margin: 0.20          # P = E x (1 + margin)
 # margin) and the reserve follow from E; E is to be calibrated before
 # charging is switched on (DD-BIL-CAL).
 units_per_usd: 900
-guard_minutes: 15     # a peak that starts within this many minutes prices as peak
 
 # ── The typical size of a student's work (BIL-E) ──
 # The price shown before a submission without its file (basis "typical") and the student's reminders without history use it when the task has no earlier review estimates.

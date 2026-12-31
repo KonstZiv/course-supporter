@@ -1,23 +1,21 @@
-"""The arithmetic of a shadow price estimate (BIL-D): steps, peak, units.
+"""The arithmetic of a shadow price estimate (BIL-D): steps and units.
 
 Purpose:
     Before an action runs, the platform will show its user an expected price.
     This module prices one step of an action from the catalog
     (``config/external_services.yaml``) and turns the action's expected cost E
-    into units. It is pure — no I/O, no clock, no network: the moment of the
-    estimate is passed in, so a test pins it.
+    into units. It is pure — no I/O, no clock, no network.
 
 Interface:
-    :func:`window_with_guard` — peak or off-peak for an estimate made at an
-    instant: peak inside the peak hours and ``guard_minutes`` before they start.
     :func:`price_token_step` / :func:`price_audio_step` — one step at its
     expected size, on the model of the first rung of its ladder.
     :class:`ActionEstimate` — the result: E, the steps, the catalog version, the
     inputs, the "uncalibrated parameters" flag.
     :func:`price_units`, :func:`reserve_units`, :func:`fact_units` — dollars to
     units, rounded once per action.
-    :func:`expected_call_cost` — what one attempt of a step is expected to cost,
-    for register rows whose cost is ``unknown`` (the calibration report).
+    :func:`expected_call_cost` — what the provider is expected to have billed for
+    one attempt, for register rows whose cost is ``unknown`` (the calibration
+    report).
 
 The formulas::
 
@@ -28,19 +26,22 @@ The formulas::
     reserve_units = ceil(2 * E * K)
     fact_units    = round_half_up(usd * K), at least 1 when usd > 0
 
-with prices multiplied by the model's peak multiplier when the window is peak.
+with every price the model's highest one (``platform_tariff.top_window``, the
+owner 2026-12-31): the hour, a weekend or a holiday does not move an estimate.
 """
 
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime
 from decimal import ROUND_CEILING, ROUND_HALF_EVEN, ROUND_HALF_UP, Decimal
 from enum import StrEnum
 from typing import Any, Final
 
+from course_supporter.cost_estimate.platform_tariff import top_window
 from course_supporter.cost_kinds import TariffWindow
+from course_supporter.llm.pricing import window_at
 from course_supporter.llm.registry import ModelConfig
 
 MONEY_QUANTUM: Final = Decimal("1e-12")
@@ -74,33 +75,6 @@ class EstimateError(ValueError):
 
 def _money(value: Decimal) -> Decimal:
     return value.quantize(MONEY_QUANTUM, rounding=ROUND_HALF_EVEN)
-
-
-# ── Peak hours with the guard interval ──
-
-
-def window_with_guard(
-    model: ModelConfig, at: datetime, guard_minutes: int
-) -> TariffWindow:
-    """The window an estimate made at ``at`` prices ``model`` in.
-
-    Peak when ``at`` is inside the model's peak hours, or a peak starts within
-    the next ``guard_minutes`` (the action may run into it). Every minute of
-    the guard interval is looked at, so a peak span shorter than the guard is
-    not stepped over. Uses the tariff's own window logic
-    (:meth:`~course_supporter.llm.registry.TariffConfig.window_at`). On a
-    tariff off-peak date (holiday), no peak and no guard interval applies
-    (DD-BIL-HOL).
-    """
-    tariff = model.tariff
-    if tariff is None:
-        return TariffWindow.FLAT
-    if tariff.is_off_peak_date(at):
-        return TariffWindow.OFF_PEAK
-    for minute in range(guard_minutes + 1):
-        if tariff.window_at(at + timedelta(minutes=minute)) is TariffWindow.PEAK:
-            return TariffWindow.PEAK
-    return TariffWindow.OFF_PEAK
 
 
 def _applied(model: ModelConfig, price: Decimal, window: TariffWindow) -> Decimal:
@@ -178,12 +152,12 @@ def price_token_step(
     model_id: str,
     tokens_in: int,
     tokens_out: int,
-    at: datetime,
-    guard_minutes: int,
     calls: Decimal | int = 1,
+    window: TariffWindow | None = None,
 ) -> StepEstimate:
     """Price ``calls`` LLM calls of ``tokens_in`` + ``tokens_out`` each.
 
+    ``window`` — the tariff window to price in; ``None`` — the highest one.
     Cached input is not assumed: an estimate does not know what the provider
     will have cached, so every input token is priced at the full rate.
 
@@ -194,7 +168,7 @@ def price_token_step(
     p_in, p_out = model.prices.in_per_1k, model.prices.out_per_1k
     if p_in is None or p_out is None:
         raise EstimateError(f"step {step!r}: model {model_id!r} has no token price")
-    window = window_with_guard(model, at, guard_minutes)
+    window = window or top_window(model)
     p_in, p_out = _applied(model, p_in, window), _applied(model, p_out, window)
     cost = (tokens_in * p_in + tokens_out * p_out) / _PER_1K * calls
     return StepEstimate(
@@ -230,10 +204,11 @@ def price_audio_step(
     provider: str,
     model_id: str,
     duration_sec: float,
-    at: datetime,
-    guard_minutes: int,
+    window: TariffWindow | None = None,
 ) -> StepEstimate:
     """Price one speech-to-text pass over ``duration_sec`` of audio.
+
+    ``window`` as in :func:`price_token_step`.
 
     Raises:
         EstimateError: the model is not in the catalog or has no minute price.
@@ -242,7 +217,7 @@ def price_audio_step(
     per_minute = model.prices.per_minute
     if per_minute is None:
         raise EstimateError(f"step {step!r}: model {model_id!r} has no minute price")
-    window = window_with_guard(model, at, guard_minutes)
+    window = window or top_window(model)
     per_minute = _applied(model, per_minute, window)
     seconds = billed_seconds(model, duration_sec)
     return StepEstimate(
@@ -359,19 +334,21 @@ def expected_call_cost(
     model: ModelConfig | None,
     *,
     at: datetime,
-    guard_minutes: int,
     tokens_in: int | None = None,
     tokens_out: int | None = None,
     duration_sec: float | None = None,
 ) -> Decimal | None:
-    """What one attempt is expected to cost, by the formula of the estimate.
+    """What the provider is expected to have billed for one attempt, by the
+    formula of the estimate.
 
-    For a register row whose cost is ``unknown``: the model the row names, the
-    instant it was sent, and the step's expected sizes (tokens, or the audio
-    duration). ``None`` when the model or the sizes give no number.
+    For a register row whose cost is ``unknown``: the model the row names, in
+    the window of the instant it was sent (``llm.pricing.window_at``), and the
+    step's expected sizes (tokens, or the audio duration). ``None`` when the
+    model or the sizes give no number.
     """
     if model is None:
         return None
+    window = window_at(model, at)
     try:
         if duration_sec is not None:
             return price_audio_step(
@@ -380,8 +357,7 @@ def expected_call_cost(
                 provider=model.provider,
                 model_id="m",
                 duration_sec=duration_sec,
-                at=at,
-                guard_minutes=guard_minutes,
+                window=window,
             ).cost_usd
         if tokens_in is None or tokens_out is None:
             return None
@@ -392,8 +368,7 @@ def expected_call_cost(
             model_id="m",
             tokens_in=tokens_in,
             tokens_out=tokens_out,
-            at=at,
-            guard_minutes=guard_minutes,
+            window=window,
         ).cost_usd
     except EstimateError:
         return None

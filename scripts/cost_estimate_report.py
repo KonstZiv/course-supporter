@@ -4,7 +4,9 @@ Read-only. For every action with a shadow estimate (``action_cost_estimates``)
 it prints E against the fact from ``external_service_calls``, the deviation per
 step and the share of calls whose cost is unknown. The fact is the payer's —
 the rows of ``billing.charging.PAID_BY_PAYER``, the definition the journal
-charges by. The arithmetic and the rule of which rows belong to which action
+charges by — and both E and the fact are at the platform's tariff, each model's
+highest price; ``real_cost_usd`` is what the providers billed for the same
+calls. The arithmetic and the rule of which rows belong to which action
 are in ``course_supporter.cost_estimate.report``.
 
 Test students (BIL-5, DD-BIL-CAL): the review of a submission whose student is
@@ -67,6 +69,7 @@ _COLUMNS = (
     "e_usd",
     "fact_usd",
     "deviation_usd",
+    "real_cost_usd",
     "calls",
     "unknown_calls",
     "unknown_share",
@@ -168,6 +171,7 @@ async def _load(
                     unit_out=c.unit_out,
                     unit_out_estimate=c.unit_out_estimate,
                     call_started_at=c.call_started_at,
+                    tariff_window=c.tariff_window,
                 )
             )
 

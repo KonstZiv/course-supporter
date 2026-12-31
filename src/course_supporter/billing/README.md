@@ -34,6 +34,14 @@ BIL-E2, BIL-TESTMARK; рішення оператора — у docstring кож�
 
 ## Правила списання (`charging.py`)
 
+* **Тариф платформи** (рішення власника 31.12): для платника вартість дії — фактичний обсяг роботи за
+  **найвищою** ціною моделі, хоч би о котрій ішла робота; різниця з рахунком постачальника — заробіток
+  платформи. Одне означення — `cost_estimate/platform_tariff.py`: за ним рахують кожен крок оцінки E,
+  факт платника (`charging._facts_usd`: рядок, порахований за дешевшим вікном тарифу, перераховано на
+  найвище), публічні числа й звіт калібрування. Година, вихідні й свята ціни та списання не міняють.
+  Модель, якої вже немає в каталозі, — вартість рядка як є, з попередженням
+  `platform_tariff_model_not_in_catalog`. Рядки реєстру й облік платформи в доларах (`costs.py`,
+  `earnings.py`, `partner_report.py`) — справжня вартість: скільки взяв постачальник.
 * **Ціна** `P = ceil(E × (1 + margin) × K)`; **стеля** `N = ceil(стеля шляху USD × K)` — без запасу,
   та сама величина, що обмежує резерв (`ceiling_units`).
 * **Поріг** `available ≥ P` (`threshold_applies`): студент за власну перевірку; автор без кредиту — за
@@ -45,7 +53,7 @@ BIL-E2, BIL-TESTMARK; рішення оператора — у docstring кож�
   дозволяє його, не читаючи платника; ціна — 0, `enough = true`; утриманий раніше тест
   `resume_funded` продовжує одразу, а в `missing_units` автора він не додає.
 * **Резерв** на старті — `min(2E, стеля, доступне)`; **факт** — вартість викликів реєстру, які оплачує
-  платник (`charging.PAID_BY_PAYER`, рішення оператора 17.11): `request_kind` `first`, `item_repeat`
+  платник (`charging.PAID_BY_PAYER`, рішення оператора 17.11), за тарифом платформи: `request_kind` `first`, `item_repeat`
   і рядки без виду (`NULL`: STT, старі рядки); `structural_retry`, `infra_retry` і будь-яку спробу,
   що сама впала на інфраструктурі (`outcome = 'transport_error'`, зокрема `NULL`), несе платформа. Окремо, незалежно
   від виду, — виклики екрана реплік (`charging.REPLY_SCREEN_CALL`, `action = 'reply_safety'`): у факт
@@ -447,9 +455,10 @@ money, gift_units}]}], unlinked: {reviews, units, money, gift_units}}`.
 * `review_cost.homework` (`task`, `short_task`) і `review_cost.project` — вибірка: подачі останніх
   `PUBLIC_NUMBERS_WINDOW_DAYS` (типово 90) днів у стані `completed` / `delivered`, показується від
   `PUBLIC_NUMBERS_MIN_SAMPLE` (типово 10) перевірок з фактом. `actual` — факт
-  кожної (`charging.review_facts_usd` одним запитом, `charging.fact_of`), нульові відкинуто: min,
+  кожної за тарифом платформи (`charging.review_facts_usd` одним запитом, `charging.fact_of`), нульові відкинуто: min,
   медіана (округлена, як факт при списанні, — половина вгору, `core.round_half_up`), max.
-  `start_threshold` — P оцінки кожної перевірки з фактом, чинна `charging.price_of` її `e_usd` (не
+  `start_threshold` — P оцінки кожної перевірки з фактом, чинна `charging.price_of` її `e_usd` за тарифом
+  платформи (`platform_estimate`: оцінку, записану за ціною години, зведено за її кроками; не
   збережений `p_units`): медіана, округлена вгору (`core.round_up`: поріг не применшується), і max. `smallest_package_reviews` —
   `outlook.reviews_left` для юнітів найменшого пакета: `typical` — з типових P і F групи; `low` /
   `high` — найменше й найбільше з того самого числа по завданнях вибірки (медіани P і F завдання,

@@ -148,7 +148,8 @@ def _money(value: Decimal) -> Decimal:
     return value.quantize(MONEY_QUANTUM, rounding=ROUND_HALF_EVEN)
 
 
-def _window(model: ModelConfig | None, started_at: datetime) -> TariffWindow:
+def window_at(model: ModelConfig | None, started_at: datetime) -> TariffWindow:
+    """The window the provider bills a call sent at ``started_at`` in."""
     if model is None or model.tariff is None:
         return TariffWindow.FLAT
     return model.tariff.window_at(started_at)
@@ -260,7 +261,7 @@ def price_token_call(
       none), when cached tokens have no cached price, before
       ``price_effective_from``, or above ``price_holds_to_input_tokens``.
     """
-    window = _window(model, started_at)
+    window = window_at(model, started_at)
     prices = _token_prices(model, window)
     if usage is None and failure is not None and failure_bills_nothing(failure):
         return _token_row(
@@ -369,7 +370,7 @@ def price_audio_call(
     failure the provider may have billed; unknown without a duration or a
     price; exact 0 for a failure the provider does not bill.
     """
-    window = _window(model, started_at)
+    window = window_at(model, started_at)
     per_minute = (
         _applied(model, model.prices.per_minute, window) if model is not None else None
     )

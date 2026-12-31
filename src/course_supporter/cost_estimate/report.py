@@ -4,10 +4,15 @@ Pure: the CLI (``scripts/cost_estimate_report.py``) reads the rows — only thos
 the payer pays for (``billing.charging.PAID_BY_PAYER``) — and this module
 compares them. For one action with a shadow estimate:
 
-* the fact is the sum of its register rows — ``exact`` and ``estimated`` as
-  written, ``unknown`` by ``core.expected_call_cost`` (the row's model and
+* the real cost is the sum of its register rows — ``exact`` and ``estimated``
+  as written, ``unknown`` by ``core.expected_call_cost`` (the row's model and
   moment, its own token counts where it has them, the step's expected sizes
   from the estimate where it has not);
+* the fact is the same rows at the platform's tariff, each model's highest
+  price (``platform_tariff``, the owner 2026-12-31) — the payer's fact. The
+  estimate beside it is at that tariff too: one made since is as written, one
+  priced by the hour is brought to it by its steps. So the deviation is of
+  sizes and calls, never of the hour;
 * the deviation per step is fact minus estimate for each stage name;
 * the share of unknown calls is unknown rows over priced rows.
 
@@ -33,7 +38,6 @@ different students" condition).
 from __future__ import annotations
 
 import uuid
-from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -41,6 +45,11 @@ from decimal import Decimal
 from typing import Any, Final
 
 from course_supporter.cost_estimate.core import ActionKind, expected_call_cost
+from course_supporter.cost_estimate.platform_tariff import (
+    platform_costs,
+    platform_estimate,
+)
+from course_supporter.llm.pricing import window_at
 from course_supporter.llm.registry import ModelConfig
 
 PREPARATION_STAGES: Final = frozenset({"criteria_decomposition", "key_explanation"})
@@ -62,6 +71,7 @@ class CallRow:
     unit_out: int | None
     unit_out_estimate: int | None
     call_started_at: datetime | None
+    tariff_window: str | None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -79,13 +89,15 @@ class EstimateRow:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ReportRow:
-    """One action: estimate, fact, and where they part."""
+    """One action: estimate, fact, and where they part — all at the platform's
+    tariff; ``real_cost_usd`` is what the providers billed for it."""
 
     action_kind: str
     action_key: str
     e_usd: Decimal
     fact_usd: Decimal
     deviation_usd: Decimal
+    real_cost_usd: Decimal
     calls: int
     unknown_calls: int
     unknown_share: Decimal
@@ -101,6 +113,7 @@ class ReportRow:
             "e_usd": str(self.e_usd),
             "fact_usd": str(self.fact_usd),
             "deviation_usd": str(self.deviation_usd),
+            "real_cost_usd": str(self.real_cost_usd),
             "calls": str(self.calls),
             "unknown_calls": str(self.unknown_calls),
             "unknown_share": str(self.unknown_share),
@@ -200,7 +213,6 @@ def _expected(
         return expected_call_cost(
             model,
             at=at,
-            guard_minutes=0,
             duration_sec=float(step["billed_seconds"]),
         )
     tokens_in = row.unit_in or row.unit_in_estimate
@@ -211,7 +223,6 @@ def _expected(
     return expected_call_cost(
         model,
         at=at,
-        guard_minutes=0,
         tokens_in=tokens_in,
         tokens_out=tokens_out,
     )
@@ -225,15 +236,20 @@ def compare(
 ) -> ReportRow:
     """Estimate against the fact of one action.
 
-    An unknown row is priced at the moment it was sent, so without the guard
-    interval: the window it fell in is known.
+    An unknown row is priced at the moment it was sent: the window it fell in
+    is known, and brings it to the platform's tariff as a written sum's does.
     """
     steps: dict[str, Mapping[str, Any]] = {}
-    estimated_by_step: dict[str, Decimal] = defaultdict(Decimal)
     for s in estimate.breakdown:
         steps.setdefault(str(s["step"]), s)
-        estimated_by_step[str(s["step"])] += Decimal(str(s["cost_usd"]))
-    fact_by_step: dict[str, Decimal] = defaultdict(Decimal)
+    estimated_by_step = platform_costs(
+        (
+            (str(s["step"]), s.get("model"), s.get("window"), Decimal(s["cost_usd"]))
+            for s in estimate.breakdown
+        ),
+        models,
+    )
+    costs: list[tuple[str, str | None, str | None, Decimal]] = []
     calls = unknown = 0
     for row in rows:
         if row.provider is None:
@@ -241,24 +257,24 @@ def compare(
         calls += 1
         if row.cost_kind == "unknown" or row.cost_usd is None:
             unknown += 1
-            value = _expected(
-                row,
-                steps.get(row.action),
-                models,
-                row.call_started_at or estimate.created_at,
-            )
-            fact_by_step[row.action] += value or Decimal(0)
+            at = row.call_started_at or estimate.created_at
+            value = _expected(row, steps.get(row.action), models, at) or Decimal(0)
+            window: str | None = window_at(models.get(row.model_id or ""), at)
         else:
-            fact_by_step[row.action] += row.cost_usd
+            value, window = row.cost_usd, row.tariff_window
+        costs.append((row.action, row.model_id, window, value))
+    fact_by_step = platform_costs(costs, models)
     fact = sum(fact_by_step.values(), Decimal(0))
+    e_usd = platform_estimate(estimate.e_usd, estimate.breakdown, models)
     names = set(fact_by_step) | set(estimated_by_step)
     return ReportRow(
         action_kind=estimate.action_kind,
         job_type=estimate.job_type,
         action_key=estimate.action_key,
-        e_usd=estimate.e_usd,
+        e_usd=e_usd,
         fact_usd=fact,
-        deviation_usd=fact - estimate.e_usd,
+        deviation_usd=fact - e_usd,
+        real_cost_usd=sum((usd for *_, usd in costs), Decimal(0)),
         calls=calls,
         unknown_calls=unknown,
         unknown_share=(Decimal(unknown) / calls) if calls else Decimal(0),

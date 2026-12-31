@@ -31,10 +31,11 @@ Order of the body, and why each step is where it is:
    never sees "still writing" for work that has already stopped. A success
    stores the explanations, the doubted questions and the prompt that wrote
    them — the prompt read from this job's register rows, like the cost below.
-5. **Account the actual cost** — after success AND after a failure that already
+5. **Account the payer's fact** — after success AND after a failure that already
    spent something, because a failed generation is not a free one. The number
-   is summed from the register rows of THIS job, so it is what was really
-   charged rather than what was estimated.
+   is of the register rows of THIS job, at the platform's tariff, by the one
+   definition every charge asks (``billing.charging.job_fact_usd``). What the
+   calls really cost is the job's own result (``cost_usd``) and its log.
 """
 
 from __future__ import annotations
@@ -202,10 +203,9 @@ async def arq_explain_key(
             await session.commit()
             # (5) What a failed generation spent is reported, and it is
             # charged nothing: a failure releases its reserve (KD19, BIL-E S4).
+            fact = await job_fact_usd(session, uuid.UUID(job_id), action=STAGE_NAME)
             await port.account_version_work_cost(
-                context,
-                await _spent_on(session, uuid.UUID(job_id)),
-                SubmissionOutcome.FAILED,
+                context, float(fact), SubmissionOutcome.FAILED
             )
             log.warning(
                 "key_explanation.failed",
@@ -365,11 +365,11 @@ async def _spent_on(session: AsyncSession, job_id: uuid.UUID) -> float:
     """What this job actually paid, summed from the register rows it wrote.
 
     The register is the authority on cost, not the estimate and not the agent:
-    a rung that failed and a rung that succeeded both left a row, and the port
-    is owed the sum of them — exact and estimated sums alike (BIL-C). Rows with
-    no sum are skipped: those that record no call (the funds-port row itself)
-    and those whose cost is unknown. The register keeps NUMERIC; the port
-    speaks in float.
+    a rung that failed and a rung that succeeded both left a row, and the job's
+    result is the sum of them — exact and estimated sums alike (BIL-C), as the
+    providers billed. Not the payer's fact: the funds port is told that. Rows
+    with no sum are skipped: those that record no call (the funds-port row
+    itself) and those whose cost is unknown.
     """
     stmt = select(func.coalesce(func.sum(ExternalServiceCall.cost_usd), 0)).where(
         ExternalServiceCall.job_id == job_id,

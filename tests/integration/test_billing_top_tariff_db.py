@@ -33,7 +33,7 @@ from course_supporter.billing.kinds import ActionKind, MovementKind
 from course_supporter.billing.partner_report import partner_report
 from course_supporter.cost_kinds import TariffWindow
 from course_supporter.funds_port import SubmissionOutcome
-from course_supporter.storage.orm import ActionCostEstimate, ExternalServiceCall
+from course_supporter.storage.orm import ActionCostEstimate, ExternalServiceCall, Job
 from tests._helpers.billing_cleanup import drop_billing_of_tenant
 from tests._helpers.tariff_rows import DEEPSEEK, MOMENTS, move_to_window, sent_at
 from tests.integration import test_billing_charging_db as bil
@@ -325,8 +325,8 @@ async def _finished_review(
     async with session_factory() as session:
         job_id = await session.scalar(
             select(ExternalServiceCall.job_id)
-            .join(bil.Job, bil.Job.id == ExternalServiceCall.job_id)
-            .where(bil.Job.subject_id == sid)
+            .join(Job, Job.id == ExternalServiceCall.job_id)
+            .where(Job.subject_id == sid)
         )
         row = await session.scalar(
             select(ActionCostEstimate).where(ActionCostEstimate.submission_id == sid)

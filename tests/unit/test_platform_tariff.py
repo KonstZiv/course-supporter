@@ -2,7 +2,8 @@
 
 The one definition (``cost_estimate/platform_tariff.py``) behind the payer's
 fact, the public numbers and the calibration report — over the repository's own
-catalog, where the DeepSeek models alone have a time-of-day tariff (the peak is twice the rest).
+catalog, where the DeepSeek models alone have a time-of-day tariff: the peak is
+twice the rest.
 """
 
 from __future__ import annotations
@@ -11,13 +12,13 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
+from structlog.testing import capture_logs
+
 from course_supporter.cost_estimate.platform_tariff import (
     platform_costs,
     platform_estimate,
     top_window,
 )
-from structlog.testing import capture_logs
-
 from course_supporter.cost_kinds import TariffWindow
 from course_supporter.llm.registry import ModelConfig, load_registry
 

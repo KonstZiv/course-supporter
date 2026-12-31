@@ -112,6 +112,11 @@ catalog:
 # tariff's off-peak prices, and a call SENT inside the peak window pays them
 # times ``peak_multiplier``. Hour spans are half-open: "01:00-04:00" is peak
 # from 01:00:00 up to 03:59:59.
+#
+# The hours are the provider's bill: what the register and the platform's cost
+# reports hold. The payer's price and charge do not follow them — both are at the
+# model's highest price at any hour (the owner 2026-12-31;
+# src/course_supporter/cost_estimate/platform_tariff.py).
 tariffs:
   deepseek_peak:
     # DeepSeek peak/off-peak billing (since 2026-08-16; rule verified

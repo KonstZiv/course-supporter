@@ -666,13 +666,13 @@ class TestTheRun:
         assert held.units == moved[MovementKind.RESERVE.value] == shown
         assert moved[MovementKind.DEBIT.value] == shown
 
-    async def test_a_project_larger_than_the_typical_one_costs_the_typical_price(
+    async def test_a_project_dearer_than_its_price_costs_its_price(
         self,
         session_factory: Sessions,
         world: World,  # noqa: F811
     ) -> None:
-        """(10) The archive is not read for the price: what was shown is the
-        task's typical price, and the platform carries the difference."""
+        """(10) What was shown for this archive is the most its review costs,
+        and the platform carries the difference."""
         await _make_it_a_project(session_factory, world)
         await buy(session_factory, world.student, 2_000)
         archive = _zip({"main.py": b"print('hi')\n" * 4_000})

@@ -529,25 +529,20 @@ async def course(
     await drop_billing_of_tenant(session_factory, project_world["tenant_id"])
 
 
-async def test_the_same_project_through_the_doors_and_the_run(
+async def walk_through_the_doors(
     session_factory: Sessions,
     s3_client: S3Client,  # noqa: F811
     course: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """(14) A first project is charged; the same archive again is shown 0, taken
-    from a student who has no units left, and answered with the copy."""
-    from course_supporter.billing.accounts import get_or_create_student_account
-
+    files: dict[str, bytes],
+) -> Callable[[], Awaitable[int]]:
+    """The walk's submissions go through the portal's route, on the ledger; the
+    answer reads the price the form shows for ``files``."""
     async with session_factory() as session:
-        account = await get_or_create_student_account(
-            session, tenant_id=course["tenant_id"], student_id=course["student_id"]
-        )
-        await session.commit()
         echo = (await ProjectBaseRepository(session).get_by_id(course["base_id"])) or (
             pytest.fail("the project has a base")
         )
-    archive = project_walk._zip(PROJECT)
+    archive = project_walk._zip(files)
     url = f"/api/v1/portal/tasks/{course['doc_id']}"
 
     async def price() -> int:
@@ -588,6 +583,27 @@ async def test_the_same_project_through_the_doors_and_the_run(
     monkeypatch.setattr(project_walk, "_submit", through_the_doors)
     monkeypatch.setattr(
         project_walk, "_PortDouble", lambda: funds.LedgerFundsPort(session_factory)
+    )
+    return price
+
+
+async def test_the_same_project_through_the_doors_and_the_run(
+    session_factory: Sessions,
+    s3_client: S3Client,  # noqa: F811
+    course: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """(14) A first project is charged; the same archive again is shown 0, taken
+    from a student who has no units left, and answered with the copy."""
+    from course_supporter.billing.accounts import get_or_create_student_account
+
+    async with session_factory() as session:
+        account = await get_or_create_student_account(
+            session, tenant_id=course["tenant_id"], student_id=course["student_id"]
+        )
+        await session.commit()
+    price = await walk_through_the_doors(
+        session_factory, s3_client, course, monkeypatch, PROJECT
     )
     walk = project_walk._Walk(session_factory, s3_client, course)
     usual = await price()

@@ -26,8 +26,11 @@ The rule:
 
 What it is not for:
     The copy of a review given to an unchanged work (``attempt_dedup.py``)
-    compares the address alone: the task's text is another one, so the review
-    of the earlier attempt is not this one's.
+    compares the address alone. Criteria kept for a corrected text have another
+    one, and rightly: the review of the earlier attempt was of another task. An
+    edit saved at the same text has another one too, even with nothing changed
+    in it: there the copy is only not given, the work is reviewed anew — and
+    what the Mentor remembers of the earlier attempt goes on by the rule here.
 """
 
 from __future__ import annotations

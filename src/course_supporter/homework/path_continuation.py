@@ -45,6 +45,7 @@ from sqlalchemy.exc import IntegrityError
 
 from course_supporter.enqueue import create_homework_job, dispatch_homework
 from course_supporter.homework.criteria_door import task_is_closed
+from course_supporter.homework.criteria_list_service import load_in_force
 from course_supporter.homework.path_checkpoint import (
     FreezeReason,
     PathCheckpoint,
@@ -255,6 +256,11 @@ async def resume_if_criteria_came(
     end of the job looks once more. Whichever of the two comes second continues
     it; the database allows one job, so never both.
 
+    A list must really be in force: that the task is not closed is not enough.
+    A task whose type the author took off is never closed, yet its revisions
+    walk the path of their checkpoint, find no list there and end in this same
+    hold — continued from here, they would run for ever.
+
     Returns how many revisions of the task were dispatched.
     """
     async with session_factory() as session:
@@ -262,6 +268,7 @@ async def resume_if_criteria_came(
         if (
             submission is None
             or submission.status != HomeworkStatus.AWAITING_CRITERIA.value
+            or await load_in_force(session, submission.authored_document_id) is None
         ):
             return 0
         return await resume_awaiting_criteria(

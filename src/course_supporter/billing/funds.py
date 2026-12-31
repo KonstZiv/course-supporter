@@ -718,8 +718,8 @@ async def preparation_started(
     and the end charges an author without credit no more than it, even if the
     work starts hours later, in the models' peak hours. The end needs it apart
     from the reserve: a start that finds the reserve of an earlier one, lost
-    before its end, keeps that reserve, however high. None — nobody was shown
-    a price: a preparation a submission started.
+    before its end, keeps that reserve, however high. None — a work queued
+    before the price was kept with it, or one that could not be priced.
     """
     if not charging.charging_possible():
         return None

@@ -413,6 +413,21 @@ class TestTheWorksThatWait:
         assert await resume_if_criteria_came(session_factory, queue, work) == 0
         assert await _homework_jobs(session_factory, [work]) == [1]
 
+    async def test_a_run_of_a_task_without_a_type_is_not_continued_for_ever(
+        self, world: World, session_factory: Factory, queue: MagicMock
+    ) -> None:
+        """Such a task is not closed, yet its run finds no list and waits again."""
+        task_id = world["text_task"]
+        await one._composed(session_factory, task_id)
+        [work] = await routes._waiting(session_factory, world, task_id)
+        async with session_factory() as session:
+            task = await session.get_one(AuthoredDocument, task_id)
+            task.task_type = None
+            await session.commit()
+
+        assert await resume_if_criteria_came(session_factory, queue, work) == 0
+        assert await _homework_jobs(session_factory, [work]) == [0]
+
     async def test_a_run_that_ended_otherwise_is_left_alone(
         self, world: World, session_factory: Factory, queue: MagicMock
     ) -> None:

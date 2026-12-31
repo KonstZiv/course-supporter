@@ -17,11 +17,11 @@ The rules (operator 2026-10-30, 2026-11-04, 2026-11-11, 2026-11-15):
       than their ceiling (:func:`key_explanation_price`, the same for both). An
       action may start only while its payer has ``available >= P`` — where the
       threshold applies (:func:`threshold_applies`): a student paying for their
-      own review; an author without credit paying for their own action or for a student's
-      review under a payment rule (operator 2026-11-15, 5a, item 2: the platform
-      does not work on credit — the review waits for the author's units). A
-      task preparation a student's submission started never waits for the
-      author's units; an author with credit is never stopped.
+      own review; an author without credit paying for their own action or for a
+      student's review under a payment rule (operator 2026-11-15, 5a, item 2:
+      the platform does not work on credit — the review waits for the author's
+      units). A task preparation a student's submission started never waits for
+      the author's units; an author with credit is never stopped.
     * Before, when the estimate failed: the price shown is the ceiling N
       (:func:`ceiling_units`) — the most the reserve can hold, so "no more
       than N" is true; the threshold is the task's typical price, else

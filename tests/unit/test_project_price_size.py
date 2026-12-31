@@ -24,6 +24,7 @@ from typing import BinaryIO
 import pytest
 
 from course_supporter.billing.quotes import SentArchive
+from course_supporter.homework.mentor_context import DOCUMENT_MOST_CHARS
 from course_supporter.homework.project_submission import listed_project_chars
 from course_supporter.homework.text_budget import project_context_budget_chars
 from course_supporter.normalizer import (
@@ -122,6 +123,22 @@ def test_the_listing_is_the_runs_manifest(folder: str) -> None:
 
 
 # ── The size is the run's ─────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("name", ["report.docx", "report.pdf"])
+def test_the_pictures_of_a_report_are_not_read_as_text(name: str) -> None:
+    """A report with screenshots is megabytes of what no review reads."""
+    with_a_report = _chars(_zip({"main.py": CODE, name: os.urandom(3_000_000)}))
+
+    without = _chars(_zip({"main.py": CODE}))
+    assert without < with_a_report < without + DOCUMENT_MOST_CHARS + 200
+    assert with_a_report < project_context_budget_chars() / 4
+
+
+def test_a_short_document_counts_as_large_as_it_is() -> None:
+    sizes = [_chars(_zip({"a.docx": b"PK" + b"x" * size})) for size in (1_100, 6_100)]
+
+    assert sizes[1] - sizes[0] == 5_000
 
 
 @pytest.mark.parametrize(

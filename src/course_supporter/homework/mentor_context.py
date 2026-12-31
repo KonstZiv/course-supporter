@@ -54,6 +54,10 @@ from course_supporter.normalizer import Delta, EntryClass, Manifest, ManifestEnt
 # it with: the reserved ``kept_single_max_bytes`` knob that once invited the
 # confusion was removed in step E, unused.
 H_C_WHOLE_MAX_BYTES: Final[int] = 64 * 1024
+# The most a docx or a pdf counts for in the size of a project told without a
+# text (:func:`context_chars`): about ten pages. Its megabytes are pictures,
+# which no review reads; the text of a longer one is the platform's to pay.
+DOCUMENT_MOST_CHARS: Final[int] = 20_000
 
 
 Side = Literal["base", "sub"]
@@ -137,12 +141,13 @@ def context_chars(
     The frame is the builder's own, made with every body unread; in the place
     of each body -- a new or a changed file that is not binary -- stands its
     size in bytes. A byte is counted as a character: in none of the encodings
-    the screen reads is a text longer in characters than in bytes, so a text is
-    never understated, and Cyrillic in UTF-8 counts about twice.
+    the screen reads is a text longer in characters than in bytes, so a file
+    shown whole is never understated, and Cyrillic in UTF-8 counts about twice.
 
-    What the sizes cannot tell is left out or taken as it is: the unchanged
-    files a changed one names (NEIGHBOR), the diff a large changed file is
-    shown as, and the text inside a docx or a pdf, whose own size is counted.
+    What the sizes cannot tell: the unchanged files a changed one names
+    (NEIGHBOR) are left out; a changed file shown as a diff counts by its own
+    size, though the diff also holds the lines taken out; a docx or a pdf
+    counts by its size up to :data:`DOCUMENT_MOST_CHARS`.
     """
     frame = build_mentor_context(
         base_manifest=base_manifest,
@@ -154,7 +159,12 @@ def context_chars(
     )
     shown = {*delta.changed, *delta.new}
     return len(frame) + sum(
-        entry.size - len(_BODY_UNAVAILABLE)
+        (
+            min(entry.size, DOCUMENT_MOST_CHARS)
+            if entry.cls is EntryClass.DOCUMENT
+            else entry.size
+        )
+        - len(_BODY_UNAVAILABLE)
         for entry in sub_manifest.included
         if entry.path in shown and entry.cls is not EntryClass.BINARY
     )

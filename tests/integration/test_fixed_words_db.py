@@ -180,7 +180,6 @@ class _History:
                     submission=submission,
                     submission_text="",
                     review_language=None,
-                    redis=None,
                 )
             )
         return list(built.structure.fixed)
@@ -453,9 +452,7 @@ class TestTheNumberOfQueries:
             async with session_factory() as session:
                 submission = await session.get(HomeworkSubmission, current)
                 assert submission is not None
-                context = BuildContext(
-                    session, session_factory, submission, "", None, None
-                )
+                context = BuildContext(session, session_factory, submission, "", None)
                 statements.clear()
                 event.listen(engine, "before_cursor_execute", count)
                 try:

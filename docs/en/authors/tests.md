@@ -12,7 +12,7 @@ keywords:
   - publishing
   - pass mark
   - explanations
-last_updated: 2026-12-15
+last_updated: 2026-12-31
 ---
 
 # Tests
@@ -169,6 +169,14 @@ new version, see [What creates a new version](#versions).
 
 *Publishing an unchecked draft: the window warns that the model's explanations will appear only after
 publishing.*
+
+### Explanations in Ukrainian or English {#editor-explanation-languages}
+
+The platform writes the explanations in the course's language. If your course is in another language
+and your students read their reviews in Ukrainian or English, order the explanations in that language
+in the editor of the published test: the price is on the button, and no more than that is deducted.
+This is done once for a version of the test: when you change the questions, the options or the marks
+and publish again, order them again. Until then students see the explanations in the course's language.
 
 ### YAML and hiding {#editor-yaml}
 

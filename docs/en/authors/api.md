@@ -15,7 +15,7 @@ keywords:
   - refusal codes
   - course results
   - students and tasks
-last_updated: 2026-11-27
+last_updated: 2026-12-31
 ---
 
 # Tests and criteria via the API
@@ -211,13 +211,82 @@ curl https://api.pythoncourse.me/api/v1/documents/$TEST_ID/reference -H "X-API-K
 
 The response carries `status`: `awaiting_key` — the test is not published yet, `generating` — the
 explanations are being written, `ready` — everything is ready, `failed` — the explanations could not
-be written (the cause is named in `failure_reason`; to try again, publish the test once more). If the
-explanations were not written because your package ran out of units, `failure_code` is
+be written (the cause is named in `failure_reason`; to try again, publish the test once more or
+[order them](#explanation-languages) in the course language). If the explanations were not written because your package ran out of units, `failure_code` is
 `insufficient_units`: buy a package in the author app and publish the test again; for other causes, `failure_code` is `null`. Next to it — `answers` (the letters
 of the correct options of the current version), `pass_threshold`, `explanations` (your own and those
 the system wrote) and `doubts` (see [Doubt](tests.md#doubt)). What the check found for a draft that is
 not yet published, this request does not show — reading the draft shows that (`check`, see
 [What reading the draft shows](#draft)).
+
+### Explanations in Ukrainian or English {#explanation-languages}
+
+If the course is in another language and your students read their reviews in Ukrainian or English, order
+the explanations in that language. They are not ordered by themselves: until they are there, students
+see the explanations in the course language. In which languages the published version in force is
+explained, and what ordering the rest costs:
+
+```bash
+curl https://api.pythoncourse.me/api/v1/tests/$TEST_ID/explanations -H "X-API-Key: $PREP_KEY"
+```
+
+```json
+{
+  "version": 3,
+  "explained_by_author": false,
+  "languages": [
+    {"language": "deu", "course_language": true, "status": "ready", "failure_code": null, "price_units": null},
+    {"language": "ukr", "course_language": false, "status": "none", "failure_code": null, "price_units": 72},
+    {"language": "eng", "course_language": false, "status": "failed", "failure_code": "insufficient_units", "price_units": 72}
+  ],
+  "charging_enabled": true,
+  "available_units": 1200
+}
+```
+
+- `version` — the number of the version in force; `null` — the test is not published yet, and then
+  `languages` is empty;
+- `explained_by_author` — you explained every question yourself: students see your words, and there is
+  nothing to order;
+- `languages` — the languages explanations can be ordered in: the course language first, then Ukrainian
+  and English;
+- `status` — `none` (never ordered for these questions, options and marks), `in_progress` (being
+  written), `ready` (written), `failed` (not written, and nothing is writing them — order them again);
+- `failure_code` — `insufficient_units` if the explanations were not written for want of units;
+  otherwise `null`;
+- `price_units` — the price of ordering now; `null` — the explanations are there or being written, you
+  explained everything yourself, or the price cannot be told now;
+- `charging_enabled` — whether the price is deducted from your account; `available_units` — the units you
+  have, `null` while the account is not charged.
+
+Reading orders nothing and costs nothing. To order the explanations in one language:
+
+```bash
+curl -X POST "https://api.pythoncourse.me/api/v1/tests/$TEST_ID/explanations?language=eng&shown_price_units=72" \
+  -H "X-API-Key: $PREP_KEY"
+```
+
+`language` is a language from the list, `shown_price_units` the price you saw in the reading. The request
+answers with the same body as reading.
+
+- **202** — the explanations are ordered or already being written; the request does not start a second
+  piece of work. Failed ones are ordered again, in the course language too — no new publication needed.
+- **200** — the explanations are there; nothing is started.
+- **402** `insufficient_units` — you have no credit and fewer units available than the price. The
+  body is `{"code": "insufficient_units", "details": {"price_units": …, "available_units": …,
+  "missing_units": …}}`; nothing is started.
+- **409** `price_changed` — the price is now above `shown_price_units` or cannot be told
+  (`price_units` is `null`). The body is `{"code": "price_changed", "details": {"price_units": …,
+  "shown_price_units": …, "available_units": …}}`; nothing is started. Show the new price and repeat
+  the request with it.
+- **409** [`GENERATION_IN_PROGRESS`](#GENERATION_IN_PROGRESS) — another piece of work on this test is
+  running, for instance explanations in another language are being written.
+- **422** [`TEST_NOT_PUBLISHED`](#TEST_NOT_PUBLISHED),
+  [`EXPLANATION_LANGUAGE_NOT_OFFERED`](#EXPLANATION_LANGUAGE_NOT_OFFERED),
+  [`EXPLANATIONS_NOT_NEEDED`](#EXPLANATIONS_NOT_NEEDED).
+
+No more than the price at the moment of the request is deducted, whenever the work starts; if the
+explanations could not be written — nothing.
 
 ## Download a test as YAML {#export}
 
@@ -320,8 +389,23 @@ or the publication.
 ### `GENERATION_IN_PROGRESS` {#GENERATION_IN_PROGRESS}
 
 **409.** The system is writing explanations for this test right now — for another state of the draft,
-for the current version or in the language of one of the students. Nothing from the check or
-publication is saved. Wait until it finishes and repeat the request.
+for the current version or in another language you ordered. Nothing from the check, the publication or
+the order is saved. Wait until it finishes and repeat the request.
+
+### `TEST_NOT_PUBLISHED` {#TEST_NOT_PUBLISHED}
+
+**422.** An order of explanations for a test that is not published yet. Publish the test: the system
+writes the explanations in the course language by itself; order another language after publishing.
+
+### `EXPLANATION_LANGUAGE_NOT_OFFERED` {#EXPLANATION_LANGUAGE_NOT_OFFERED}
+
+**422.** Explanations are not written in this language. `details` names the languages that can be ordered
+for this test: the course language, `ukr` and `eng`.
+
+### `EXPLANATIONS_NOT_NEEDED` {#EXPLANATIONS_NOT_NEEDED}
+
+**422.** You explained every question of the published version yourself, and students see your words.
+There is nothing to order.
 
 ## Refusals when uploading and changing a material {#material-refusals}
 

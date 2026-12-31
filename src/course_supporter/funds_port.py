@@ -185,6 +185,9 @@ class VersionWorkContext:
             the work: it never waits for the author's units (operator
             2026-11-15). False — the author asked.
         expected_usd: The expected cost E; ``None`` — the ceiling stands for it.
+        price_cap_units: The price the author was shown and asked at: the most
+            the work needs to start, reserves and is charged. ``None`` — the
+            author was shown none.
     """
 
     tenant_id: uuid.UUID
@@ -194,6 +197,7 @@ class VersionWorkContext:
     reference_id: uuid.UUID | None = None
     requested_by_submission: bool = False
     expected_usd: Decimal | None = None
+    price_cap_units: int | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

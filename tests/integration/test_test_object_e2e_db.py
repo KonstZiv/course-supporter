@@ -32,11 +32,8 @@ Three things the register alone could not show:
   routes and from the worker alike. Step 11 reads every such call against the
   queue map of hot fix 5's lock (``tests/unit/test_queue_completeness.py``): a
   job goes to a queue whose worker runs it, and the explanations to arq's
-  default one — the two a publication asks for, and the one a review asks for
-  from the worker after delivery, in the student's language: the path of
-  defect 1 of task 07. That is why the student answers step 8 in English, as
-  the form lets them. Task 07's walk ran its jobs straight from their rows,
-  and so could not see the queue its explanations went to.
+  default one — the two a publication asks for, and the one the author orders
+  in English. The student's review in English, step 8, asks for none (31.12).
 - A version published while an attempt waits does not re-grade it (decision
   14). So the attempt of step 8 is answered under version 2 and waits in the
   queue while step 9 publishes a change of the pass mark alone; only then does
@@ -641,8 +638,8 @@ async def _run_submissions(
 ) -> list[uuid.UUID]:
     """Run every queued submission the way the worker would; their job ids.
 
-    The worker is handed the walk's one queue, so what a review asks for after
-    delivery is recorded beside what the routes put on it.
+    The worker is handed the walk's one queue, so anything a review asked for
+    would be recorded beside what the routes put on it.
     """
     jobs = await _queued(session_factory, tenant_id, JobType.HOMEWORK_PROCESSING)
     for job in jobs:
@@ -1139,15 +1136,8 @@ class TestAcceptance:
             assert "## Passed" in markdown, (
                 "step 8: graded by version 2 — its pass mark of 80, not version 3's 90"
             )
-            asked_after = [
-                (language, form)
-                for job_id, language, form in await _generations(
-                    session_factory, test_id
-                )
-                if (job_id, language, form) not in generations_before
-            ]
-            assert asked_after == [("eng", version_2)], (
-                "step 8: after delivery, one generation asked for, for (version 2, eng)"
+            assert await _generations(session_factory, test_id) == generations_before, (
+                "step 8: the review asks for no explanations"
             )
 
             # ── 10. The same draft published again: no version, no job ────────
@@ -1165,8 +1155,12 @@ class TestAcceptance:
             ], "step 10: no new version"
             await _nothing_asked(session_factory, tenant_id, before, dropped, 10)
 
-            # ── 11. Every job went to a queue whose worker runs it — the
-            #        publications' and the review's after delivery alike ────────
+            # ── 11. The author orders English; every job of the walk went to
+            #        a queue whose worker runs it ─────────────────────────────
+            ordered = await ac.post(
+                f"/api/v1/tests/{test_id}/explanations", params={"language": "eng"}
+            )
+            assert ordered.status_code == 202, f"step 11: {ordered.text}"
             served = _served()
             put = [
                 (call.args[0], call.kwargs.get("_queue_name"))

@@ -18,9 +18,9 @@ Interface:
     because another job of the task is in flight.
     :class:`ExplanationQueue` — the seam a generation request goes through;
     :class:`ReadOnlyQueue` — the one to hand a service that must only read.
-    :class:`ReferenceService` — read, replace, clear; and for a submission,
-    whether the key applies, its explanations in a given language, and the
-    request for them in the student's language once the review is out.
+    :class:`ReferenceService` — read, replace, clear; for a submission, whether
+    the key applies and its explanations in a given language; and the order for
+    a written test's explanations, which only its author gives.
 
 The lazy path, and why the reader writes:
     There is no event that says "this task has a new version". The content hash
@@ -36,8 +36,7 @@ The lazy path, and why the reader writes:
     version appears. Two readers never write: :meth:`ReferenceService.key_applies`
     and :meth:`ReferenceService.explanations_for`, what a submission asks before
     its review is delivered. They answer from the same test the carry-over runs
-    and leave the carrying to the next read that may write — for a submission,
-    :meth:`ReferenceService.request_explanations`, after delivery.
+    and leave the carrying to the next read that may write.
 
 Replacing the generation seam:
     :class:`ExplanationQueue` is the whole contract: a request, with one pair of
@@ -56,17 +55,16 @@ A test written in the system (task 07b):
     explanations are asked for by two axes — the visible digest and the key's
     digest — through :meth:`ReferenceService.order_explanations`: by a check
     of the draft (task 07c) and by a publication, both in the course language,
-    and by a submission in its review's — when the portal speaks it
-    (``test_result.EXPLANATION_LANGUAGES``) or it is the course's — for the
-    version it was taken for (``TestObjectService.request_explanations``),
-    unless the author explained every question of that version. A review reads
-    them for that version (:meth:`ReferenceService.explanations_of`). A version left
-    ``pending`` with no job of the task in flight is stuck, and all three ask
-    for it again; a ``failed`` one only the author's check or publication does
-    (task 07b, decision 13). The author reads the state of the version in force
-    (:meth:`ReferenceService.read`) and of the draft's check
-    (:meth:`ReferenceService.explanation_version`, by the draft's axes), and
-    neither read writes anything.
+    and by the author's order in another one
+    (:mod:`course_supporter.homework.test_explanations`). A student's
+    submission orders nothing (the owner, 30.12): its review reads what is
+    written for the version it was taken for
+    (:meth:`ReferenceService.explanations_of`). A version left ``pending`` with
+    no job of the task in flight is stuck, and all three ask for it again, as
+    for a ``failed`` one (task 07b, decision 13). The author reads the state of
+    the version in force (:meth:`ReferenceService.read`) and of the draft's
+    check (:meth:`ReferenceService.explanation_version`, by the draft's axes),
+    and neither read writes anything.
 """
 
 from __future__ import annotations
@@ -326,9 +324,7 @@ class ReferenceService:
 
     A submission asks two more questions: whether the key applies to the test
     as the student sees it (:meth:`key_applies`), and what the key's
-    explanations are in a given language (:meth:`explanations_for`). Once its
-    review is delivered it asks for them in the student's language
-    (:meth:`request_explanations`).
+    explanations are in a given language (:meth:`explanations_for`).
     """
 
     def __init__(
@@ -380,10 +376,9 @@ class ReferenceService:
         would ride on the submission's own transaction and could meet another
         job of the task (task 07, decision 9). So the key is the one
         :meth:`key_applies` sees — written for the current text, or one that
-        would be carried onto it — and the carrying, like the asking for work,
-        waits for :meth:`request_explanations`. Nothing is lost by waiting: a
-        version made now would still be ``pending`` when this review is sent.
-        A language without a version comes back with the model's side empty.
+        would be carried onto it — and the carrying waits for the author's
+        :meth:`read`. A language without a version comes back with the model's
+        side empty.
         """
         document = await self._require_test_task(authored_document_id)
         override = await self._repo.get_override(authored_document_id, self._kind)
@@ -427,36 +422,6 @@ class ReferenceService:
             model=dict(explanation.explanations or {}) if explanation else {},
             doubts=dict(explanation.doubts or {}) if explanation else {},
         )
-
-    async def request_explanations(
-        self, authored_document_id: uuid.UUID, language: str
-    ) -> None:
-        """Ask for the key's explanations in ``language``, once per version.
-
-        A submission's step after its review is delivered (task 07, decision 9).
-        The key is carried onto the current text as :meth:`read` carries it —
-        which asks for its explanations in the course language when the text
-        moved — and then, if ``language`` has no version of this key yet, one is
-        made and its generation asked for. A version that exists asks for
-        nothing, whatever its state: a failed one is not retried from here, so
-        a generation that keeps failing is not paid for once per submission.
-
-        A test written in the system has no layer to carry, and nothing is
-        asked here: its submission asks by the version it was taken for,
-        through the object's service (task 07b, decision 14;
-        ``TestObjectService.request_explanations``).
-
-        Raises:
-            GenerationInProgressError: another job of the task is in flight. The
-                caller rolls its session back; the next submission asks again.
-        """
-        document = await self._require_test_task(authored_document_id)
-        override = await self._applicable_override(document)
-        if override is None:
-            return
-        if await self._latest_version(document, override, language) is not None:
-            return
-        await self._ensure_version(document, override, language)
 
     async def key_applies(self, authored_document_id: uuid.UUID) -> bool:
         """Whether the author's key applies to the task as it stands — read-only.
@@ -542,7 +507,6 @@ class ReferenceService:
         content_digest: str,
         answers_digest: str,
         language: str,
-        retry_failed: bool,
     ) -> TaskReference:
         """Ask for the explanations of a written test in ``language``, when due.
 
@@ -555,16 +519,11 @@ class ReferenceService:
 
         The asking is task 06's step: a generation is asked for only when a
         version is created, so a ``ready`` version, or a ``pending`` one whose
-        job is in flight, comes back as it is. Two rules of decision 13
-        (PRE-FLIGHT section 8.5) come first:
-
-        * ``pending`` with no job of the task in flight is stuck — nothing will
-          ever write it. It is marked ``failed`` with that reason, and the step
-          then creates its successor and asks for it.
-        * ``failed`` is asked for again only when ``retry_failed``: a check and
-          a publication in the course language — the author's own acts — retry
-          it, a submission does not, so a generation that keeps failing is not
-          paid for once per submission.
+        job is in flight, comes back as it is, and a ``failed`` one is
+        succeeded by a new one: every caller is the author's own act. A
+        ``pending`` one with no job of the task in flight is stuck — nothing
+        will ever write it (decision 13, PRE-FLIGHT section 8.5) — so it is
+        marked ``failed`` with that reason first.
 
         Raises:
             GenerationInProgressError: another job of the task is in flight.
@@ -578,12 +537,12 @@ class ReferenceService:
         latest = await self._repo.latest_for_key(
             authored_document_id=document.id, kind=self._kind, **axes
         )
-        if latest is not None:
-            if latest.state == ReferenceState.PENDING.value:
-                if not await self._queue.in_flight(authored_document_id=document.id):
-                    await self._repo.mark_failed(latest.id, _STUCK_REASON)
-            elif latest.state == ReferenceState.FAILED.value and not retry_failed:
-                return latest
+        if (
+            latest is not None
+            and latest.state == ReferenceState.PENDING.value
+            and not await self._queue.in_flight(authored_document_id=document.id)
+        ):
+            await self._repo.mark_failed(latest.id, _STUCK_REASON)
         return await self._order(document.id, **axes)
 
     async def explanation_version(

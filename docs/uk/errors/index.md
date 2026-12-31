@@ -31,6 +31,9 @@ error_codes:
   - NOT_A_TEST_OBJECT
   - TEST_DRAFT_INCOMPLETE
   - GENERATION_IN_PROGRESS
+  - TEST_NOT_PUBLISHED
+  - EXPLANATION_LANGUAGE_NOT_OFFERED
+  - EXPLANATIONS_NOT_NEEDED
   - TEST_FILE_NOT_YAML
   - TEST_OBJECT_SOURCE_RESERVED
   - TEST_OBJECT_TYPE_FIXED
@@ -61,7 +64,7 @@ keywords:
   - коментар
   - критерії
   - репліки
-last_updated: 2026-12-03
+last_updated: 2026-12-31
 ---
 
 # Коди помилок
@@ -143,7 +146,10 @@ last_updated: 2026-12-03
 | [`SECURITY_REJECTED`](../authors/api.md#SECURITY_REJECTED) | 400 | невидимі символи, фрази, схожі на вказівки, чи файл, який не вдалося прочитати як текст | набрати текст заново чи зберегти файл в UTF-8 |
 | [`NOT_A_TEST_OBJECT`](../authors/api.md#NOT_A_TEST_OBJECT) | 422 | ідентифікатор веде не до тесту, створеного в системі | перевірити ідентифікатор; старий текстовий тест створити заново з YAML |
 | [`TEST_DRAFT_INCOMPLETE`](../authors/api.md#TEST_DRAFT_INCOMPLETE) | 422 | перевірка чи публікація незавершеної чернетки; `incomplete` називає кожне місце, яке лишилось завершити | завершити кожне місце з переліку, зберегти чернетку й повторити |
-| [`GENERATION_IN_PROGRESS`](../authors/api.md#GENERATION_IN_PROGRESS) | 409 | система саме пише пояснення до тесту | дочекатися, доки вона закінчить, і повторити перевірку чи публікацію |
+| [`GENERATION_IN_PROGRESS`](../authors/api.md#GENERATION_IN_PROGRESS) | 409 | система саме пише пояснення до тесту | дочекатися, доки вона закінчить, і повторити перевірку, публікацію чи замовлення |
+| [`TEST_NOT_PUBLISHED`](../authors/api.md#TEST_NOT_PUBLISHED) | 422 | замовлення пояснень до неопублікованого тесту | опублікувати тест |
+| [`EXPLANATION_LANGUAGE_NOT_OFFERED`](../authors/api.md#EXPLANATION_LANGUAGE_NOT_OFFERED) | 422 | цією мовою пояснень до тесту не пишуть | обрати мову з `details` |
+| [`EXPLANATIONS_NOT_NEEDED`](../authors/api.md#EXPLANATIONS_NOT_NEEDED) | 422 | автор сам пояснив кожне питання опублікованої версії | нічого не робити: студенти бачать пояснення автора |
 | [`TEST_FILE_NOT_YAML`](../authors/api.md#TEST_FILE_NOT_YAML) | 422 | матеріал із видом «Тест» — не YAML-файл | записати тест у YAML і завантажити файлом |
 | [`TEST_OBJECT_SOURCE_RESERVED`](../authors/api.md#TEST_OBJECT_SOURCE_RESERVED) | 422 | запит сам вказав вид джерела `test_object` | не вказувати його: завантажити YAML-файл або створити тест запитом |
 | [`TEST_OBJECT_TYPE_FIXED`](../authors/api.md#TEST_OBJECT_TYPE_FIXED) | 422 | спроба змінити тип завдання тесту | створити новий матеріал |

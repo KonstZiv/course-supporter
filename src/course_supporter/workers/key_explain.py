@@ -19,8 +19,9 @@ Order of the body, and why each step is where it is:
    when no publication has them, its draft checked before publication (task
    07c), while that draft still has them in the course's language.
 3. **Ask the funds port**, before the first paid call, with this stage's
-   ceiling. A refusal is an answer: the version fails with it as its reason,
-   and the author reads why nothing was written.
+   ceiling and, when the author ordered at a price, that price: the most the
+   work needs, reserves and is charged. A refusal is an answer: the version
+   fails with it as its reason, and the author reads why nothing was written.
 4. **Generate**, from the test's source text — the text its questions are
    parsed from, not the stitched one (task 07, decision 25) — or, for a test
    written in the system, from the body with this row's axes rendered with
@@ -79,6 +80,7 @@ from course_supporter.language import display_name
 from course_supporter.llm.error_categories import LadderExhaustedError
 from course_supporter.models.source import SourceType
 from course_supporter.reference_kinds import ReferenceKind
+from course_supporter.storage.job_repository import JobRepository
 from course_supporter.storage.orm import (
     AuthoredDocument,
     ExternalServiceCall,
@@ -107,9 +109,9 @@ async def arq_explain_key(
     version's own state — ``pending → ready | failed(reason)`` — because that
     is what the author reads, and it outlives the job row.
 
-    ``requested_by_submission`` — a student's submission asked for the work
-    (after its review was delivered): the author's units never stop it
-    (BIL-E). False — the author asked, and the threshold of the author's own
+    ``requested_by_submission`` — only for a job queued before 31.12, when a
+    student's submission still asked: the author's units never stop it
+    (BIL-E). Otherwise the author asked, and the threshold of the author's own
     action applies.
 
     Returns the dict the seam persists to ``Job.result_data``.
@@ -156,6 +158,7 @@ async def arq_explain_key(
             expected_usd=preparation_e_usd(
                 kind="key_explanation", task_chars=task_chars
             ),
+            price_cap_units=await _price_asked_at(session, uuid.UUID(job_id)),
         )
 
         # (3) Money before models.
@@ -313,6 +316,14 @@ def _still_current(
     if document.content_hash != version.source_content_hash:
         return False
     return bool(answers_digest(override.answers) == version.answers_hash)
+
+
+async def _price_asked_at(session: AsyncSession, job_id: uuid.UUID) -> int | None:
+    """The price the author pressed the button at (``enqueue_key_explanation``)."""
+    job = await JobRepository(session).get_by_id(job_id)
+    asked = (job.input_params if job is not None else None) or {}
+    price: int | None = asked.get("price_units")
+    return price
 
 
 async def _tenant_of(session: AsyncSession, document: AuthoredDocument) -> uuid.UUID:

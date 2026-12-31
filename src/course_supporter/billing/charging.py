@@ -468,15 +468,21 @@ async def reserve_for(
     payer: Payer,
     e_usd: Decimal,
     ceiling_usd: Decimal | None,
+    cap_units: int | None = None,
     now: datetime | None = None,
 ) -> BillingReservation:
-    """Hold ``min(2E, ceiling, available)`` units for the action's start."""
+    """Hold ``min(2E, ceiling, available)`` units for the action's start.
+
+    ``cap_units`` — the price the payer agreed to for this work, if any: the
+    reserve is at most that.
+    """
+    units = reserve_request(e_usd, ceiling_usd)
     return await ledger.reserve(
         session,
         action_kind=action_kind,
         action_key=action_key,
         account_id=payer.account_id,
-        units=reserve_request(e_usd, ceiling_usd),
+        units=units if cap_units is None else min(units, cap_units),
         now=now,
     )
 

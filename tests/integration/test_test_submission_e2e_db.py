@@ -35,7 +35,6 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from structlog.testing import capture_logs
 
 from course_supporter.agents.key_explainer import STAGE_NAME
 from course_supporter.api.app import app
@@ -51,6 +50,7 @@ from course_supporter.homework.path_config import (
     ServedBy,
     SubmissionState,
 )
+from course_supporter.homework.reference_service import ReferenceService
 from course_supporter.homework.test_object import (
     DraftBody,
     DraftOption,
@@ -773,22 +773,25 @@ class TestAcceptance:
             assert "Explanations are given in the language of the course." in text, (
                 "step 5: the line that says so"
             )
-            asked = [
-                generation
-                for generation in await _generations(session_factory, test_id)
-                if generation not in generations_before
-            ]
-            assert [(language, version) for _, language, version in asked] == [
-                ("eng", digest)
-            ], "step 5: exactly one generation asked for, for (version, eng)"
+            assert await _generations(session_factory, test_id) == generations_before, (
+                "step 5: a submission asks for no explanations"
+            )
 
-            # ── 6. It runs; the second English answer reads English ─────────
+            # ── 6. The author orders English; the next answer reads English ─
+            use_key(_key(tenant_id, "prep"))
+            ordered = await ac.post(
+                f"/api/v1/tests/{test_id}/explanations", params={"language": "eng"}
+            )
+            assert ordered.status_code == 202, ordered.text
             model.explanations, model.doubts = dict(_MODEL_ENG), {}
             rows_before = await _tenant_rows(session_factory, tenant_id)
             (english,) = await _run_explanations(session_factory, tenant_id, model)
-            assert english == asked[0][0], "step 6: the generation step 5 asked for"
+            assert (await _generations(session_factory, test_id))[1:] == [
+                (english, "eng", digest)
+            ], "step 6: the one generation the author asked for"
             await _one_generation(session_factory, english, step=6)
 
+            use_key(_key(tenant_id, "check"))
             answered = await ac.post("/api/v1/homework/submit-test", json=channel_body)
             assert answered.status_code == 202, answered.text
             ran = await _run_submissions(session_factory, tenant_id, storage)
@@ -962,7 +965,7 @@ async def test_a_student_without_units_answers_a_test_while_charging_is_on(
             )
 
 
-# ── Б-1: the languages a submission orders explanations in ────────────
+# ── A submission orders no explanations, whatever its language (31.12) ─
 
 
 async def _answer_in(
@@ -974,7 +977,7 @@ async def _answer_in(
     answers: dict[str, list[str]] = _WRONG_ON_5,
 ) -> dict[str, Any]:
     """The student answers, wrong on 5, asking for the review in ``language``;
-    the submission runs, then the generations it ordered; the review."""
+    the submission runs, and leaves no generation behind it; the review."""
     ac, _, storage = client
     body: dict[str, Any] = {"answers": answers}
     if language is not None:
@@ -986,9 +989,10 @@ async def _answer_in(
     )
     assert answered.status_code == 202, answered.text
     await _run_submissions(session_factory, world["tenant_id"], storage)
-    model = _ExplanationsModel(session_factory)
-    model.explanations = dict(_MODEL_ENG)
-    await _run_explanations(session_factory, world["tenant_id"], model)
+    assert (
+        await _queued(session_factory, world["tenant_id"], JobType.KEY_EXPLANATION)
+        == []
+    )
     read = await ac.get(
         f"/api/v1/portal/submissions/{answered.json()['submission_id']}",
         headers=bearer,
@@ -1005,16 +1009,46 @@ async def _ordered(
     return [lang for _, lang, _ in await _generations(session_factory, test_id)]
 
 
-async def test_a_language_the_portal_does_not_speak_orders_nothing(
+_LATIN = {"1": ["b"], "2": ["c"], "3": ["a"], "4": ["d"], "5": ["a"]}
+"""``_WRONG_ON_5`` for a test of a German course, which letters in Latin."""
+
+
+async def _the_course_speaks(
+    session_factory: async_sessionmaker[AsyncSession],
+    world: dict[str, uuid.UUID],
+    language: str,
+) -> None:
+    async with session_factory() as session:
+        course = await session.get(CourseNode, world["course_id"])
+        assert course is not None
+        course.default_language = language
+        await session.commit()
+
+
+async def _explanation_rows(
+    session_factory: async_sessionmaker[AsyncSession], test_id: uuid.UUID
+) -> list[tuple[uuid.UUID, str | None, str]]:
+    """Every version of the test's explanations: its id, language and state."""
+    async with session_factory() as session:
+        rows = await session.execute(
+            select(TaskReference.id, TaskReference.language, TaskReference.state)
+            .where(TaskReference.authored_document_id == test_id)
+            .order_by(TaskReference.version)
+        )
+        return [(id_, language, state) for id_, language, state in rows.tuples()]
+
+
+async def test_a_submission_orders_no_explanations(
     client: tuple[AsyncClient, Callable[[TenantContext], None], _Storage],
     world: dict[str, uuid.UUID],
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A student with no unit cannot spend the author's in 60 languages: the
-    review in ``pol`` or ``deu`` shows the course language's explanations and
-    says so, and nothing is ordered or charged."""
+    """A student with no unit does not spend the author's, in the portal's
+    languages, in another one or in the course's: the review shows the course
+    language's explanations and says so, and nothing is ordered or charged."""
     tenant_id, test_id = world["tenant_id"], world["test_id"]
+    await _the_course_speaks(session_factory, world, "deu")
     with (
         patch(_SWITCHES[0], return_value=_config()),
         patch(_SWITCHES[1], return_value=_config()),
@@ -1032,14 +1066,14 @@ async def test_a_language_the_portal_does_not_speak_orders_nothing(
             )
             await session.commit()
         _switch_charging_on(monkeypatch)
+        before = await _explanation_rows(session_factory, test_id)
 
-        with capture_logs() as logs:
-            reviews = [
-                await _answer_in(
-                    client, world, session_factory, bearer, language=language
-                )
-                for language in ("pol", "deu")
-            ]
+        reviews = {
+            language: await _answer_in(
+                client, world, session_factory, bearer, language, _LATIN
+            )
+            for language in (None, "ukr", "eng", "pol")
+        }
 
     async with session_factory() as session:
         moved = list(
@@ -1051,73 +1085,37 @@ async def test_a_language_the_portal_does_not_speak_orders_nothing(
         )
     await drop_billing_of_tenant(session_factory, tenant_id)
 
-    ordered = await _ordered(session_factory, test_id)
-    assert (ordered, moved) == (["ukr"], ["credit"]), "the publication's alone"
-    polish = reviews[0]
-    assert polish["structure"]["language"] == "pol"
-    assert polish["structure"]["test"]["explanations_in_course_language"] is True
-    assert _MODEL_UKR["5"] in polish["review_markdown"]
-    assert "Wyjaśnienia podano w języku kursu." in polish["review_markdown"]
-    assert [
-        (e["reason"], e["language"])
-        for e in logs
-        if e["event"] == "test_explanations_not_requested"
-    ] == [("language_not_offered", "pol"), ("language_not_offered", "deu")]
-
-
-async def test_english_is_ordered_once_for_everyone(
-    client: tuple[AsyncClient, Callable[[TenantContext], None], _Storage],
-    world: dict[str, uuid.UUID],
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    ac, use_key, storage = client
-    tenant_id, test_id = world["tenant_id"], world["test_id"]
-    with (
-        patch(_SWITCHES[0], return_value=_config()),
-        patch(_SWITCHES[1], return_value=_config()),
+    assert await _ordered(session_factory, test_id) == ["deu"], "the publication's"
+    assert await _explanation_rows(session_factory, test_id) == before
+    assert moved == ["credit"]
+    for language, note in (
+        (None, None),
+        ("ukr", "Пояснення подано мовою курсу."),
+        ("eng", "Explanations are given in the language of the course."),
+        ("pol", "Wyjaśnienia podano w języku kursu."),
     ):
-        _, bearer = await _published_to_a_student(client, world, session_factory)
-        await _answer_in(client, world, session_factory, bearer, language="eng")
-        use_key(_key(tenant_id, "check"))
-        another = await ac.post(
-            "/api/v1/homework/submit-test",
-            json={
-                "student_external_id": "another-student",
-                "course_node_id": str(world["course_id"]),
-                "node_id": str(world["course_id"]),
-                "authored_document_id": str(test_id),
-                "answers": _WRONG_ON_5,
-                "response_language": "eng",
-            },
-        )
-        assert another.status_code == 202, another.text
-        await _run_submissions(session_factory, tenant_id, storage)
-
-    assert await _ordered(session_factory, test_id) == ["ukr", "eng"]
+        review = reviews[language]
+        structure, markdown = review["structure"], review["review_markdown"]
+        assert structure["language"] == (language or "deu")
+        shown_so = structure["test"]["explanations_in_course_language"]
+        assert (review["score"], shown_so) == (80, note is not None), language
+        assert _MODEL_UKR["5"] in markdown, language
+        assert note is None or note in markdown, language
 
 
-async def test_a_course_in_another_language_keeps_it_beside_the_portals(
+async def test_a_stuck_version_is_left_to_the_author(
     client: tuple[AsyncClient, Callable[[TenantContext], None], _Storage],
     world: dict[str, uuid.UUID],
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    """A course in ``deu``: its own explanations lost before they were written
-    are asked for again by a submission, and ``ukr`` and ``eng`` are ordered."""
+    """The course language's explanations lost before they were written: neither
+    a review in that language nor one in another asks for them again."""
     test_id = world["test_id"]
-    async with session_factory() as session:
-        course = await session.get(CourseNode, world["course_id"])
-        assert course is not None
-        course.default_language = "deu"
-        await session.commit()
-
     with (
         patch(_SWITCHES[0], return_value=_config()),
         patch(_SWITCHES[1], return_value=_config()),
     ):
         _, bearer = await _published_to_a_student(client, world, session_factory)
-        assert await _ordered(session_factory, test_id) == ["deu"]
-        # The publication's generation is lost: its job ends without a word
-        # written, so the version stays pending with nothing to write it.
         async with session_factory() as session:
             await session.execute(
                 update(TaskReference)
@@ -1125,23 +1123,13 @@ async def test_a_course_in_another_language_keeps_it_beside_the_portals(
                 .values(state="pending", explanations=None, doubts=None)
             )
             await session.commit()
+        before = await _explanation_rows(session_factory, test_id)
 
-        # A German test letters its options in Latin.
-        latin = {"1": ["b"], "2": ["c"], "3": ["a"], "4": ["d"], "5": ["a"]}
-        reviews = [
-            await _answer_in(
-                client,
-                world,
-                session_factory,
-                bearer,
-                language=language,
-                answers=latin,
-            )
-            for language in (None, "ukr", "eng")
-        ]
+        for language in (None, "eng"):
+            await _answer_in(client, world, session_factory, bearer, language)
 
-    assert [r["structure"]["language"] for r in reviews] == ["deu", "ukr", "eng"]
-    assert await _ordered(session_factory, test_id) == ["deu", "deu", "ukr", "eng"]
+    assert await _explanation_rows(session_factory, test_id) == before
+    assert await _ordered(session_factory, test_id) == ["ukr"]
 
 
 async def test_explanations_already_written_in_another_language_are_shown(
@@ -1149,6 +1137,7 @@ async def test_explanations_already_written_in_another_language_are_shown(
     world: dict[str, uuid.UUID],
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
+    """In any language: submissions before 31.12 ordered some no author can."""
     tenant_id, test_id = world["tenant_id"], world["test_id"]
     with (
         patch(_SWITCHES[0], return_value=_config()),
@@ -1158,22 +1147,27 @@ async def test_explanations_already_written_in_another_language_are_shown(
             client, world, session_factory
         )
         async with session_factory() as session:
-            await TestObjectService(
+            document = await session.get(AuthoredDocument, test_id)
+            assert document is not None
+            await ReferenceService(
                 session,
                 ArqExplanationQueue(
                     redis=AsyncMock(enqueue_job=AsyncMock(return_value=None)),
                     session=session,
                     tenant_id=tenant_id,
                 ),
-            ).request_explanations(publication.version.id, "pol")
+            ).order_explanations(
+                document,
+                content_digest=publication.version.content_digest,
+                answers_digest=publication.version.answers_digest,
+                language="pol",
+            )
             await session.commit()
         model = _ExplanationsModel(session_factory)
         model.explanations = dict(_MODEL_ENG)
         await _run_explanations(session_factory, tenant_id, model)
 
-        review = await _answer_in(
-            client, world, session_factory, bearer, language="pol"
-        )
+        review = await _answer_in(client, world, session_factory, bearer, "pol")
 
     assert review["structure"]["test"]["explanations_in_course_language"] is False
     assert _MODEL_ENG["5"] in review["review_markdown"]

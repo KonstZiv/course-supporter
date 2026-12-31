@@ -9,7 +9,7 @@ keywords:
   - test
   - review
   - replies
-last_updated: 2026-12-30
+last_updated: 2026-12-31
 ---
 
 # For students
@@ -50,11 +50,8 @@ set by the author, without any person involved.
   so.
 - **At the end**, if the test is not passed, — an offer to take it again.
 
-If you read the review in a language other than the course language and there are no explanations in
-your language yet, the review shows them in the course language and says so. If you read the review in Ukrainian or English,
-after the first such review the system orders explanations in that language, so in your next attempts
-they will usually be there already. There are no explanations in other languages yet: the review shows
-them in the course language.
+If you read your review in a language other than the course's and there are no explanations in your
+language, the review shows them in the course's language and says so.
 
 About the review of an assignment and a project — [The Mentor's review](review.md).
 

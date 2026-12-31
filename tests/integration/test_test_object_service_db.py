@@ -10,9 +10,9 @@ and about money, and both are decided by indexes and by rows of jobs:
   and 9).
 * Another job of the task in flight refuses the publication, and nothing of it
   survives the rollback (decision 12).
-* Explanations stuck in ``pending`` with no job in flight are asked for again
-  by a publication and by a submission; failed ones in the course language by
-  a publication only (decision 13).
+* Explanations stuck in ``pending`` with no job in flight, and failed ones, are
+  asked for again by a publication (decision 13). A submission asks for none
+  (``test_test_submission_e2e_db.py``).
 * The language is the course's as it stands at publication (operator's
   decision at the stop of V1, 2026-09-25).
 * An unfinished draft is refused before anything is written — not even the
@@ -396,47 +396,6 @@ class TestExplanationsThatWillNotBeWritten:
         assert stuck.failure_reason.startswith("stuck")
         assert len(await _jobs(db_session, document.id)) == 2
 
-    async def test_a_stuck_version_is_asked_for_again_by_a_submission(
-        self, db_session: AsyncSession, seed_root_node: CourseNode
-    ) -> None:
-        document = await _written_test(db_session, seed_root_node)
-        service = _service(db_session, seed_root_node.tenant_id)
-        publication = await service.publish(document.id)
-        await _the_job_dies(db_session, document.id)
-
-        await service.request_explanations(publication.version.id, "ukr")
-
-        stuck, fresh = await _explanations(db_session, document.id)
-        assert (stuck.state, fresh.state) == ("failed", "pending")
-        assert len(await _jobs(db_session, document.id)) == 2
-
-    async def test_a_version_being_written_is_left_to_its_job(
-        self, db_session: AsyncSession, seed_root_node: CourseNode
-    ) -> None:
-        document = await _written_test(db_session, seed_root_node)
-        service = _service(db_session, seed_root_node.tenant_id)
-        publication = await service.publish(document.id)
-
-        await service.request_explanations(publication.version.id, "ukr")
-
-        [explanation] = await _explanations(db_session, document.id)
-        assert explanation.state == "pending"
-        assert len(await _jobs(db_session, document.id)) == 1
-
-    async def test_a_failed_course_language_version_is_not_retried_by_a_submission(
-        self, db_session: AsyncSession, seed_root_node: CourseNode
-    ) -> None:
-        document = await _written_test(db_session, seed_root_node)
-        service = _service(db_session, seed_root_node.tenant_id)
-        publication = await service.publish(document.id)
-        await _the_generation_fails(db_session, document.id)
-
-        await service.request_explanations(publication.version.id, "ukr")
-
-        [failed] = await _explanations(db_session, document.id)
-        assert failed.state == "failed"
-        assert len(await _jobs(db_session, document.id)) == 1
-
     async def test_a_failed_course_language_version_is_retried_by_a_publication(
         self, db_session: AsyncSession, seed_root_node: CourseNode
     ) -> None:
@@ -450,67 +409,6 @@ class TestExplanationsThatWillNotBeWritten:
         failed, fresh = await _explanations(db_session, document.id)
         assert (failed.state, fresh.state) == ("failed", "pending")
         assert len(await _jobs(db_session, document.id)) == 2
-
-
-class TestAStudentsLanguage:
-    async def test_a_submission_asks_for_the_explanations_in_its_language(
-        self, db_session: AsyncSession, seed_root_node: CourseNode
-    ) -> None:
-        document = await _written_test(db_session, seed_root_node)
-        service = _service(db_session, seed_root_node.tenant_id)
-        publication = await service.publish(document.id)
-        await _finish_the_work(db_session, document.id)
-
-        await service.request_explanations(publication.version.id, "eng")
-
-        course, student = await _explanations(db_session, document.id)
-        assert (course.language, student.language) == ("ukr", "eng")
-        assert (student.source_content_hash, student.answers_hash) == (
-            publication.version.content_digest,
-            publication.version.answers_digest,
-        )
-        assert len(await _jobs(db_session, document.id)) == 2
-
-    async def test_a_submission_skips_explanations_when_author_explained_every_question(
-        self, db_session: AsyncSession, seed_root_node: CourseNode
-    ) -> None:
-        document = await _written_test(
-            db_session,
-            seed_root_node,
-            _draft(explanation="Два в кубі — вісім."),
-        )
-        service = _service(db_session, seed_root_node.tenant_id)
-        publication = await service.publish(document.id)
-        await _finish_the_work(db_session, document.id)
-
-        await service.request_explanations(publication.version.id, "eng")
-
-        [course] = await _explanations(db_session, document.id)
-        assert course.language == "ukr"
-        assert len(await _jobs(db_session, document.id)) == 1
-
-    async def test_a_submission_asks_for_the_version_it_was_taken_for(
-        self, db_session: AsyncSession, seed_root_node: CourseNode
-    ) -> None:
-        """Not the newest: the review was scored by this one (decision 14)."""
-        document = await _written_test(db_session, seed_root_node)
-        service = _service(db_session, seed_root_node.tenant_id)
-        taken_for = await service.publish(document.id)
-        await _finish_the_work(db_session, document.id)
-        await service.save_draft(document.id, _B)
-        await service.publish(document.id)
-        await _finish_the_work(db_session, document.id)
-
-        await service.request_explanations(taken_for.version.id, "eng")
-
-        english = [
-            (e.source_content_hash, e.answers_hash)
-            for e in await _explanations(db_session, document.id)
-            if e.language == "eng"
-        ]
-        assert english == [
-            (taken_for.version.content_digest, taken_for.version.answers_digest)
-        ]
 
 
 class TestTheCourseLanguage:

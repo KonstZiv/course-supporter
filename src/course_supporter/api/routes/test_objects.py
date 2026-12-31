@@ -12,7 +12,9 @@ only it), whose node or test it is (one 404 for what is not there and what is
 not yours), how a body is read (JSON or YAML, capped before it is read whole),
 and how a refusal becomes a status code. What a test is and how it is published
 is decided in :class:`~course_supporter.homework.test_object_service.TestObjectService`;
-the rules of the format in :mod:`course_supporter.homework.test_yaml`.
+the rules of the format in :mod:`course_supporter.homework.test_yaml`; the
+explanations of a published test, by language, in
+:class:`~course_supporter.homework.test_explanations.TestExplanations`.
 
 Refusals:
     A draft the format refuses answers ``{"code", "details", "place"}`` — 422,
@@ -30,9 +32,10 @@ Refusals:
 What costs money:
     A check and a publication, and only when they ask for explanations the
     axes do not have yet (section 8; task 07c) — a publication of a checked
-    draft pays nothing more. Creating, reading and replacing a draft ask for no
-    work — their service holds a queue that refuses to be asked — and taking it
-    out reads the draft alone.
+    draft pays nothing more — and an order of explanations in one language, at
+    the price its reading shows. Nothing of a student's asks for work. Creating,
+    reading and replacing a draft ask for no work — their service holds a queue
+    that refuses to be asked — and taking it out reads the draft alone.
 """
 
 from __future__ import annotations
@@ -42,7 +45,7 @@ from typing import Annotated, Final
 
 import structlog
 from arq.connections import ArqRedis
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from course_supporter.api.deps import get_arq_redis, get_session
@@ -53,10 +56,13 @@ from course_supporter.api.routes._author_shared import (
     security_rejected,
     too_large_a_test,
 )
+from course_supporter.api.routes.criteria import ShownPrice
 from course_supporter.api.schemas import (
     WrittenTestCheck,
     WrittenTestDraft,
+    WrittenTestExplanationsResponse,
     WrittenTestIncompletePlace,
+    WrittenTestLanguageExplanations,
     WrittenTestOption,
     WrittenTestPublicationResponse,
     WrittenTestQuestion,
@@ -66,6 +72,8 @@ from course_supporter.api.schemas import (
 from course_supporter.auth.context import TenantContext
 from course_supporter.auth.registry import AuthScope
 from course_supporter.auth.scopes import require_scope
+from course_supporter.billing.quotes import UnitsRefusedError
+from course_supporter.homework.criteria_edit_service import PriceChangedError
 from course_supporter.homework.explanation_queue import ArqExplanationQueue
 from course_supporter.homework.reference_service import (
     GenerationInProgressError,
@@ -74,6 +82,12 @@ from course_supporter.homework.reference_service import (
 from course_supporter.homework.test_completeness import (
     DraftIncompleteError,
     incomplete_places,
+)
+from course_supporter.homework.test_explanations import (
+    ExplanationsReading,
+    ExplanationStatus,
+    OrderRefusedError,
+    TestExplanations,
 )
 from course_supporter.homework.test_object import (
     DraftBody,
@@ -477,6 +491,100 @@ async def publish_written_test(
     return WrittenTestPublicationResponse(
         created=publication.created, published=_version(publication.version)
     )
+
+
+def _explanations(reading: ExplanationsReading) -> WrittenTestExplanationsResponse:
+    return WrittenTestExplanationsResponse(
+        version=reading.version,
+        explained_by_author=reading.explained_by_author,
+        languages=[
+            WrittenTestLanguageExplanations(
+                language=one.language,
+                course_language=one.course_language,
+                status=one.status,
+                failure_code=one.failure_code,
+                price_units=one.price_units,
+            )
+            for one in reading.languages
+        ],
+        charging_enabled=reading.charging_enabled,
+        available_units=reading.available_units,
+    )
+
+
+@router.get("/tests/{document_id}/explanations")
+async def read_written_test_explanations(
+    document_id: uuid.UUID,
+    tenant: PrepDep,
+    session: SessionDep,
+) -> WrittenTestExplanationsResponse:
+    """In which languages the version in force is explained, and what more costs.
+
+    The course language of the version first, then the languages an author may
+    order (Ukrainian and English). A version of the explanations that nothing
+    is writing any more reads ``failed``, never ``in_progress``. Before the
+    first publication — ``version: null`` and no languages. Reading writes and
+    orders nothing.
+
+    **404** / **422** as for reading a test.
+    """
+    document = await _require_written_test(session, document_id, tenant.tenant_id)
+    return _explanations(
+        await TestExplanations(session, tenant.tenant_id).read(document)
+    )
+
+
+@router.post(
+    "/tests/{document_id}/explanations",
+    responses={202: {"model": WrittenTestExplanationsResponse}},
+)
+async def order_written_test_explanations(
+    document_id: uuid.UUID,
+    response: Response,
+    tenant: PrepDep,
+    session: SessionDep,
+    arq: ArqDep,
+    language: Annotated[
+        str, Query(description="One of the languages the reading lists.")
+    ],
+    shown_price_units: ShownPrice = None,
+) -> WrittenTestExplanationsResponse:
+    """Have the version in force explained in one language, for its price.
+
+    **202** with the reading — ordered now, or being written already, and then
+    no second work is started; **200** — they are written, nothing is started.
+    Failed explanations, and those left with no job to finish them, are ordered
+    again, the course language's among them: no new publication is needed.
+
+    The money is the criteria button's (``POST /documents/{id}/criteria/compose``):
+    an author without credit whose units are below the price — **402**
+    ``insufficient_units``; a price above ``shown_price_units``, or one that
+    cannot be told now — **409** ``price_changed``. No more than the price of
+    this request is charged, though the work may start at a higher one.
+
+    **409** ``GENERATION_IN_PROGRESS`` — another job of the test is in flight.
+    **422** ``TEST_NOT_PUBLISHED``; ``EXPLANATION_LANGUAGE_NOT_OFFERED``;
+    ``EXPLANATIONS_NOT_NEEDED`` — the author explained every question. Every
+    refusal leaves nothing behind. **404** / **422** as for reading a test.
+    """
+    document = await _require_written_test(session, document_id, tenant.tenant_id)
+    service = TestExplanations(session, tenant.tenant_id)
+    try:
+        status = await service.order(
+            document, language, shown_price_units=shown_price_units, redis=arq
+        )
+    except OrderRefusedError as exc:
+        raise HTTPException(
+            status_code=422, detail={"code": exc.code.value, "details": exc.details}
+        ) from exc
+    except GenerationInProgressError as exc:
+        raise generation_in_progress(exc) from exc
+    except UnitsRefusedError as exc:
+        raise HTTPException(status_code=402, detail=exc.detail_body()) from exc
+    except PriceChangedError as exc:
+        raise HTTPException(status_code=409, detail=exc.detail_body()) from exc
+    response.status_code = 200 if status is ExplanationStatus.READY else 202
+    return _explanations(await service.read(document))
 
 
 @router.get(

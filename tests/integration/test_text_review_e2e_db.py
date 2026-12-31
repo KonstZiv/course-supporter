@@ -1599,7 +1599,6 @@ class TestAReviewWithoutItsPartsFails:
                         submission=submission,
                         submission_text=_WORK,
                         review_language="ukr",
-                        redis=None,
                     )
                 )
 

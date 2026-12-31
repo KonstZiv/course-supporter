@@ -36,14 +36,13 @@ class ArqExplanationQueue:
         redis: ArqRedis,
         session: AsyncSession,
         tenant_id: uuid.UUID,
-        requested_by_submission: bool = False,
+        price_units: int | None = None,
     ) -> None:
         self._redis = redis
         self._session = session
         self._tenant_id = tenant_id
-        # A student's submission asks after its review (BIL-E: the author's
-        # units never stop it); an author's route leaves it False.
-        self._requested_by_submission = requested_by_submission
+        # The price the author pressed the button at (``enqueue_key_explanation``).
+        self._price_units = price_units
 
     async def request(
         self, *, authored_document_id: uuid.UUID, reference_id: uuid.UUID
@@ -70,7 +69,7 @@ class ArqExplanationQueue:
                 tenant_id=self._tenant_id,
                 authored_document_id=authored_document_id,
                 reference_id=reference_id,
-                requested_by_submission=self._requested_by_submission,
+                price_units=self._price_units,
             )
         except IntegrityError as exc:
             raise GenerationInProgressError(authored_document_id) from exc

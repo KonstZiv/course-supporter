@@ -151,7 +151,8 @@ class TestVersionWorkContext:
         a field added later to "just carry" a submission id would make this
         test red, which is the point. BIL-E added three, none of them a
         submission's identity: the version row (the key of the charge), WHO
-        asked (a submission or the author — a flag, not an id) and E.
+        asked (a submission or the author — a flag, not an id) and E. The
+        price the author pressed the button at (31.12) names no submission.
         """
         fields = {f.name for f in dataclasses.fields(VersionWorkContext)}
 
@@ -163,6 +164,7 @@ class TestVersionWorkContext:
             "reference_id",
             "requested_by_submission",
             "expected_usd",
+            "price_cap_units",
         }
 
     def test_it_is_frozen(self) -> None:

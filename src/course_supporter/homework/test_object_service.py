@@ -10,11 +10,11 @@ Purpose:
 Interface:
     :class:`TestObjectService` — create a test with its draft, save the draft,
         check it and read what its check found (task 07c), publish it, read
-        the version in force, ask for a version's explanations as a submission
-        does (not when the author explained every question), and tell the
-        explanation work which body a version of
-        explanations was asked for (task 07c); mark the tests of the author's
-        tree as a draft, published, or changed since.
+        the version in force, and tell the explanation work which body a
+        version of explanations was asked for (task 07c); mark the tests of the
+        author's tree as a draft, published, or changed since. The explanations
+        of a published version in another language are the author's order of
+        their own: :mod:`course_supporter.homework.test_explanations`.
     :data:`WRITTEN_TEST_URL` — the source URL every test written in the
         system carries.
     :class:`Publication` — the version a publication gave, and whether it is
@@ -95,7 +95,6 @@ from course_supporter.homework.test_object import (
     published_form,
     version_digests,
 )
-from course_supporter.homework.test_scoring import explanation_present
 from course_supporter.models.source import AssignmentType, SourceType
 from course_supporter.reference_kinds import ReferenceKind, ReferenceState
 from course_supporter.storage.authored_document_repository import (
@@ -284,7 +283,6 @@ class TestObjectService:
             content_digest=version.content_digest,
             answers_digest=version.answers_digest,
             language=language,
-            retry_failed=True,
         )
         return Publication(version=version, created=created)
 
@@ -318,7 +316,6 @@ class TestObjectService:
             content_digest=digests.content_digest,
             answers_digest=digests.answers_digest,
             language=language,
-            retry_failed=True,
         )
         return DraftCheck.of(explanation)
 
@@ -405,51 +402,6 @@ class TestObjectService:
         """The version in force — the latest published — or ``None`` before any."""
         document = await self._require_test_object(authored_document_id)
         return await self._repo.latest_version(document.id)
-
-    async def request_explanations(self, version_id: uuid.UUID, language: str) -> None:
-        """Ask for a version's explanations in ``language``, as a submission does.
-
-        A submission's step once its review is out: for the version it was taken
-        for — not the newest — in the review's language (task 07b, decisions 13
-        and 14). Which languages a submission may ask for is its caller's rule
-        (:data:`~course_supporter.homework.test_result.EXPLANATION_LANGUAGES`),
-        not checked here. A stuck version is asked for again; a failed one is not, so a
-        generation that keeps failing is not paid for once per submission.
-
-        A version where the author wrote a non-blank explanation for every
-        question is skipped: the review shows the author's words wherever they
-        are present
-        (:func:`~course_supporter.homework.test_scoring.choose_explanation`), so
-        nobody would ever read the model's explanations in the student's
-        language.
-
-        Raises:
-            GenerationInProgressError: another job of the task is in flight; the
-                caller rolls back, and the next submission asks again.
-            RuntimeError: the version is not there — versions go only with their
-                test, so this is a broken invariant.
-        """
-        published = await self._repo.get_version(version_id)
-        if published is None:
-            msg = f"published version {version_id} is not there"
-            raise RuntimeError(msg)
-        body = PublishedBody.from_jsonb(published.body)
-        if _author_explained_every_question(body):
-            logger.info(
-                "test_explanations_not_needed",
-                version_id=str(version_id),
-                language=language,
-                reason="author_explained_every_question",
-            )
-            return
-        document = await self._require_test_object(published.authored_document_id)
-        await self._references.order_explanations(
-            document,
-            content_digest=published.content_digest,
-            answers_digest=published.answers_digest,
-            language=language,
-            retry_failed=False,
-        )
 
     async def body_with_axes(
         self,
@@ -538,12 +490,3 @@ class TestObjectService:
             )
             raise RuntimeError(msg)
         return language
-
-
-def _author_explained_every_question(body: PublishedBody) -> bool:
-    """Whether every question has an author explanation (choose_explanation);
-    a test without questions returns False so ordering is not skipped.
-    """
-    return bool(body.questions) and all(
-        explanation_present(question.explanation) for question in body.questions
-    )

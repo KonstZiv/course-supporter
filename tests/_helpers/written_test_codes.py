@@ -6,7 +6,8 @@ and the pages of the documentation site (``tests/unit/test_documentation_site.py
 One set for both, so a code that a new vocabulary or route brings reaches each
 lock at once, not only the one someone remembered to update.
 
-The format's codes and an unfinished draft's have vocabularies. The routes
+The format's codes, an unfinished draft's and an order of explanations' have
+vocabularies. The routes
 spell theirs out as string constants, so those are read from the modules'
 source. Of the document routes' codes only the ``TEST_`` ones are a written
 test's: the others there are other tasks' and are documented with them.
@@ -25,6 +26,7 @@ from course_supporter.homework.test_completeness import (
     DraftIncompleteError,
     IncompleteCode,
 )
+from course_supporter.homework.test_explanations import OrderRefusalCode
 from course_supporter.homework.test_yaml import DraftRefusalCode
 
 
@@ -51,6 +53,7 @@ def written_test_codes() -> frozenset[str]:
         {code.value for code in DraftRefusalCode}
         | {code.value for code in IncompleteCode}
         | {DraftIncompleteError.code}
+        | {code.value for code in OrderRefusalCode}
         | authors
         | documents
     )

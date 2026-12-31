@@ -449,13 +449,16 @@ async def enqueue_key_explanation(
     tenant_id: uuid.UUID,
     authored_document_id: uuid.UUID,
     reference_id: uuid.UUID,
-    requested_by_submission: bool = False,
+    price_units: int | None = None,
 ) -> Job:
     """Create the Job for one reference version and enqueue its generation.
 
-    ``requested_by_submission`` — a student's submission asked (after its
-    review was delivered); carried to the work, whose charge then never waits
-    for the author's units (BIL-E).
+    Always the author's own act: a student's submission asks for none (31.12).
+
+    ``price_units`` — the price of the moment the author pressed the button
+    that showed it; kept in the job's ``input_params``, where the work reads
+    the most it may charge, whenever it starts. None — an act without a price
+    of its own (a check, a publication): nothing is kept.
 
     mentor-rebuild task 06. Helper-owns-commit (QQ5, as the siblings above):
     the durable Job row is committed BEFORE the ARQ dispatch, so a hot worker
@@ -491,21 +494,21 @@ async def enqueue_key_explanation(
         job_type=JobType.KEY_EXPLANATION,
         input_params={
             "reference_id": str(reference_id),
-            "requested_by_submission": requested_by_submission,
+            # Only a row older than 31.12 says True.
+            "requested_by_submission": False,
+            **({} if price_units is None else {"price_units": price_units}),
         },
         subject_type=JOB_SUBJECT_TYPE[JobType.KEY_EXPLANATION],
         subject_id=authored_document_id,
     )
     await session.commit()
 
-    # Named, not inherited: a review's after-delivery request runs this from the
-    # homework worker, whose pool defaults to ``homework`` — where nothing runs
-    # ``arq_explain_key`` (hot fix 5).
+    # Named, not inherited: a pool may default to ``homework``, where nothing
+    # runs ``arq_explain_key`` (hot fix 5).
     arq_job = await redis.enqueue_job(
         "arq_explain_key",
         str(job.id),
         str(reference_id),
-        requested_by_submission=requested_by_submission,
         _queue_name=default_queue_name,
     )
     if arq_job is not None:

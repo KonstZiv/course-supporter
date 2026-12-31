@@ -46,7 +46,7 @@ from typing import TYPE_CHECKING, Any, Final
 import structlog
 from sqlalchemy import select
 
-from course_supporter.billing import charging, ledger
+from course_supporter.billing import charging
 from course_supporter.billing.estimates import (
     node_summary_e_usd,
     preparation_e_usd,
@@ -331,7 +331,9 @@ class LedgerFundsPort:
         """The threshold and the reserve of a task's key explanations.
 
         The threshold is the author's own action's: only when the author asked
-        (not a student's submission) and has no credit.
+        (not a student's submission) and has no credit. An author who was shown
+        a price (``price_cap_units``) needs no more than it to start, reserves
+        no more and is charged no more, whatever the price is by then.
         """
         answer = await self._start_version(context, ceiling_estimate_usd)
         await self._record(None, ceiling_estimate_usd, answer)
@@ -348,6 +350,7 @@ class LedgerFundsPort:
     ) -> FundsAnswer:
         ceiling = Decimal(str(ceiling_estimate_usd))
         e_usd = context.expected_usd if context.expected_usd is not None else ceiling
+        price, cap = charging.price_of(e_usd), context.price_cap_units
         async with self._session_factory() as session:
             task = await session.get(AuthoredDocument, context.authored_document_id)
             payer = await charging.charged_payer_of(
@@ -363,7 +366,7 @@ class LedgerFundsPort:
                 session,
                 action_kind=ActionKind.TASK_PREPARATION,
                 payer=payer,
-                price_units=charging.price_of(e_usd),
+                price_units=price if cap is None else min(price, cap),
                 own_action=not context.requested_by_submission,
                 lock=True,
             )
@@ -377,6 +380,7 @@ class LedgerFundsPort:
                 payer=payer,
                 e_usd=e_usd,
                 ceiling_usd=ceiling,
+                cap_units=cap,
             )
             await session.commit()
         return FundsAnswer.allowed()
@@ -404,6 +408,7 @@ class LedgerFundsPort:
                     tenant_id=context.tenant_id,
                     course_node_id=task.course_root_id if task is not None else None,
                     student_id=None,
+                    agreed_price_units=context.price_cap_units,
                 )
             await session.commit()
 
@@ -747,15 +752,14 @@ async def preparation_started(
             )
             if payer is None:
                 return None
-            units = charging.reserve_request(e_usd, None)
-            if price_cap_units is not None:
-                units = min(units, price_cap_units)
-            await ledger.reserve(
+            await charging.reserve_for(
                 session,
                 action_kind=ActionKind.TASK_PREPARATION,
                 action_key=charge.action_key,
-                account_id=payer.account_id,
-                units=units,
+                payer=payer,
+                e_usd=e_usd,
+                ceiling_usd=None,
+                cap_units=price_cap_units,
             )
             await session.commit()
     except Exception:

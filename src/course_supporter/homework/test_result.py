@@ -18,37 +18,29 @@ The order, and why each step is where it is (pre-flight 7.4):
     3. The pure functions: check, score, verdict, which explanation.
     4. The structure (:class:`ReviewStructureV1` with a test section).
     5. Its markdown, by the assembler.
-    After delivery, :meth:`TestResultBuilder.after_delivery` asks for the
-    explanations in the review's language, for the same version — only in the
-    version's own language or one of :data:`EXPLANATION_LANGUAGES`, and not for
-    a version whose every question the author explained.
 
-How the review survives another job of the task (task 07, decision 9):
-    The database keeps one job in flight per task, and asking for explanations
-    takes one. So the review never asks: it reads what is written, and the
-    asking happens after delivery, in a session of its own; a collision there
-    is rolled back and logged, and the delivered review is not touched. The
-    next submission asks again.
+What a submission never does:
+    Order explanations — in no language, not even a stuck version's (the
+    owner, 30.12). They are written at the author's expense, so only the
+    author orders them, seeing the price
+    (:mod:`course_supporter.homework.test_explanations`). A review in a
+    language without explanations shows those of the course language and says
+    so.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING
 
-import structlog
-
-from course_supporter.homework.explanation_queue import ArqExplanationQueue
 from course_supporter.homework.reference_service import (
     ExplanationsView,
-    GenerationInProgressError,
     ReadOnlyQueue,
     ReferenceService,
 )
 from course_supporter.homework.result_builders import BuildContext, BuiltResult
 from course_supporter.homework.review_assembler import assemble_review
 from course_supporter.homework.test_doors import questions_of, read_stored_answers
-from course_supporter.homework.test_object_service import TestObjectService
 from course_supporter.homework.test_scoring import (
     choose_explanation,
     pass_verdict,
@@ -63,7 +55,6 @@ from course_supporter.models.review_structure import (
     TestSection,
     Verdict,
 )
-from course_supporter.phrasebook import FALLBACK_LANGUAGE
 from course_supporter.storage.orm import AuthoredDocument
 from course_supporter.storage.test_object_repository import TestObjectRepository
 
@@ -71,8 +62,6 @@ if TYPE_CHECKING:
     from course_supporter.homework.test_text import Option
 
 __all__ = ["TEST_NOT_READY", "TestResultBuilder", "build_test_review"]
-
-logger = structlog.get_logger(__name__)
 
 TEST_NOT_READY = "test_not_ready"
 """The code a submission failed with when no key applied to the test any more.
@@ -156,16 +145,6 @@ def build_test_review(
     return structure, sheet.score
 
 
-EXPLANATION_LANGUAGES: Final = frozenset({"ukr", "eng"})
-"""The languages a submission may order explanations in, beside the version's own.
-
-These are the languages of the portal's pages (operator 2026-12-28): the model
-writes explanations at the author's expense and a test needs no units, so a
-student must not be able to order every language of ``config/languages.yaml``.
-A new portal language is added here; all languages are debt DD-BIL-TEST-LANGS.
-"""
-
-
 class TestResultBuilder:
     """The result of a test: scored by code, explained from the reference."""
 
@@ -215,64 +194,7 @@ class TestResultBuilder:
         )
 
     async def after_delivery(self, context: BuildContext) -> None:
-        """Ask for the explanations in the review's language, in a session of its own.
-
-        For the version the submission was taken for, through the object's
-        service (task 07b, decision 14), once per version and language (not
-        for a version whose every question the author explained). A language
-        that is neither the version's own nor in :data:`EXPLANATION_LANGUAGES`
-        is not asked for; what is already written in it is still read by
-        :meth:`build`. Another
-        job of the task in flight is an ordinary state, not a failure: the
-        session is rolled back — no version is left without its job — and the
-        next submission asks again. Anything else propagates to the body, which
-        logs it: the review is already out, and a failed request must not take
-        it back.
-        """
-        submission = context.submission
-        if context.redis is None:
-            logger.info(
-                "test_explanations_not_requested",
-                submission_id=str(submission.id),
-                reason="no_queue",
-            )
-            return
-        version_id, _ = read_stored_answers(context.submission_text)
-        async with context.session_factory() as session:
-            published = await TestObjectRepository(session).get_version(version_id)
-            review_language = context.review_language or (
-                published.language if published is not None else FALLBACK_LANGUAGE
-            )
-            if (
-                published is not None
-                and review_language != published.language
-                and review_language not in EXPLANATION_LANGUAGES
-            ):
-                logger.info(
-                    "test_explanations_not_requested",
-                    submission_id=str(submission.id),
-                    reason="language_not_offered",
-                    language=review_language,
-                )
-                return
-            queue = ArqExplanationQueue(
-                redis=context.redis,
-                session=session,
-                tenant_id=submission.tenant_id,
-                requested_by_submission=True,
-            )
-            try:
-                await TestObjectService(session, queue).request_explanations(
-                    version_id, review_language
-                )
-                await session.commit()
-            except GenerationInProgressError:
-                await session.rollback()
-                logger.info(
-                    "test_explanations_request_deferred",
-                    submission_id=str(submission.id),
-                    language=review_language,
-                )
+        """Nothing: a submission of a test asks for no work (module docstring)."""
 
 
 def _options_by_question(test: ParsedTest) -> dict[str, tuple[Option, ...]]:

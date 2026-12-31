@@ -31,6 +31,9 @@ error_codes:
   - NOT_A_TEST_OBJECT
   - TEST_DRAFT_INCOMPLETE
   - GENERATION_IN_PROGRESS
+  - TEST_NOT_PUBLISHED
+  - EXPLANATION_LANGUAGE_NOT_OFFERED
+  - EXPLANATIONS_NOT_NEEDED
   - TEST_FILE_NOT_YAML
   - TEST_OBJECT_SOURCE_RESERVED
   - TEST_OBJECT_TYPE_FIXED
@@ -61,7 +64,7 @@ keywords:
   - comment
   - criteria
   - replies
-last_updated: 2026-12-03
+last_updated: 2026-12-31
 ---
 
 # Error codes
@@ -144,7 +147,10 @@ unfinished draft carries the `incomplete` list (see [When a test is refused](../
 | [`SECURITY_REJECTED`](../authors/api.md#SECURITY_REJECTED) | 400 | invisible characters, instruction-like phrases, or a file that could not be read as text | type the text again or save the file in UTF-8 |
 | [`NOT_A_TEST_OBJECT`](../authors/api.md#NOT_A_TEST_OBJECT) | 422 | the identifier does not lead to a test created in the system | check the identifier; create an old text test again from YAML |
 | [`TEST_DRAFT_INCOMPLETE`](../authors/api.md#TEST_DRAFT_INCOMPLETE) | 422 | checking or publishing an unfinished draft; `incomplete` names every place left to finish | finish every place from the list, save the draft and repeat |
-| [`GENERATION_IN_PROGRESS`](../authors/api.md#GENERATION_IN_PROGRESS) | 409 | the system is writing explanations for the test right now | wait until it finishes and repeat the check or publication |
+| [`GENERATION_IN_PROGRESS`](../authors/api.md#GENERATION_IN_PROGRESS) | 409 | the system is writing explanations for the test right now | wait until it finishes and repeat the check, the publication or the order |
+| [`TEST_NOT_PUBLISHED`](../authors/api.md#TEST_NOT_PUBLISHED) | 422 | an order of explanations for a test that is not published | publish the test |
+| [`EXPLANATION_LANGUAGE_NOT_OFFERED`](../authors/api.md#EXPLANATION_LANGUAGE_NOT_OFFERED) | 422 | explanations of the test are not written in this language | choose a language from `details` |
+| [`EXPLANATIONS_NOT_NEEDED`](../authors/api.md#EXPLANATIONS_NOT_NEEDED) | 422 | the author explained every question of the published version | nothing: students see the author's explanations |
 | [`TEST_FILE_NOT_YAML`](../authors/api.md#TEST_FILE_NOT_YAML) | 422 | a material of the "Test" kind is not a YAML file | write the test in YAML and upload it as a file |
 | [`TEST_OBJECT_SOURCE_RESERVED`](../authors/api.md#TEST_OBJECT_SOURCE_RESERVED) | 422 | the request itself specified the source type `test_object` | do not specify it: upload a YAML file or create the test with a request |
 | [`TEST_OBJECT_TYPE_FIXED`](../authors/api.md#TEST_OBJECT_TYPE_FIXED) | 422 | an attempt to change the assignment type of a test | create a new material |

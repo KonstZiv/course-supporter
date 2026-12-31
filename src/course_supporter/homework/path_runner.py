@@ -1018,7 +1018,6 @@ async def _run_path(
             submission=submission,
             submission_text=submission_text,
             review_language=language,
-            redis=ctx.get("redis"),
         )
         if builder is not None:
             built = await builder.build(build_context)

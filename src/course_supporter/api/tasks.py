@@ -823,9 +823,9 @@ async def arq_prepare_document(
     this prep Job is still in-flight would collide on
     ``uq_jobs_subject_in_flight``.
 
-    Reuses ``CodeProcessor.extract`` (deterministic, ignores its optional
-    router) so prep and the expensive processing see the IDENTICAL extraction —
-    the invariant the shared ``tree_digest`` (I2) rests on.
+    Reuses ``CodeProcessor.extract`` (deterministic, no model call) so prep and
+    the expensive processing see the IDENTICAL extraction — the invariant the
+    shared ``tree_digest`` (I2) rests on.
     """
     from datetime import UTC, datetime
 

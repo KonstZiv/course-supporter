@@ -153,7 +153,9 @@ def upgrade() -> None:
     op.create_check_constraint(
         _CK_KIND, _ESC, f"request_kind IS NULL OR request_kind IN ({_KINDS})"
     )
-    op.create_check_constraint(_CK_RUNG, _ESC, "rung_index IS NULL OR rung_index >= 1")
+    op.create_check_constraint(
+        _CK_RUNG, _ESC, "rung_index IS NULL OR rung_index >= 1"
+    )
 
     op.add_column(
         _VERDICTS,

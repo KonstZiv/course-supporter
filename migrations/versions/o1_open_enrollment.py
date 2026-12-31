@@ -225,7 +225,8 @@ def upgrade() -> None:
             sa.DateTime(timezone=True),
             nullable=True,
             comment=(
-                "When the email was confirmed and the student created. NULL = pending."
+                "When the email was confirmed and the student created. NULL = "
+                "pending."
             ),
         ),
         sa.Column(
@@ -234,9 +235,7 @@ def upgrade() -> None:
             nullable=True,
             comment="FK → the Student created at confirm. NULL while pending.",
         ),
-        sa.CheckConstraint(
-            "email = lower(email)", name="ck_portal_signups_email_lower"
-        ),
+        sa.CheckConstraint("email = lower(email)", name="ck_portal_signups_email_lower"),
         sa.CheckConstraint(
             "text_sha256 ~ '^[0-9a-f]{64}$'", name="ck_portal_signups_text_sha256"
         ),

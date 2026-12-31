@@ -693,6 +693,8 @@ class PreparationCharge:
     action_key: str
     tenant_id: uuid.UUID
     course_node_id: uuid.UUID | None
+    price_cap_units: int | None = None
+    """The price the author agreed to (:func:`preparation_started`)."""
 
 
 async def preparation_started(
@@ -713,9 +715,11 @@ async def preparation_started(
 
     ``price_cap_units`` — the price the author agreed to when they asked for
     the work (M-67): the reserve is then ``min(2E, that price, available)``,
-    and so the charge of an author without credit is never more than it, even
-    if the work starts hours later, in the models' peak hours. None — nobody
-    was shown a price: a preparation a submission started.
+    and the end charges an author without credit no more than it, even if the
+    work starts hours later, in the models' peak hours. The end needs it apart
+    from the reserve: a start that finds the reserve of an earlier one, lost
+    before its end, keeps that reserve, however high. None — nobody was shown
+    a price: a preparation a submission started.
     """
     if not charging.charging_possible():
         return None
@@ -732,6 +736,7 @@ async def preparation_started(
                 action_key=action_key,
                 tenant_id=tenant_id,
                 course_node_id=document.course_root_id,
+                price_cap_units=price_cap_units,
             )
             payer = await charging.charged_payer_of(
                 session,
@@ -788,6 +793,7 @@ async def preparation_ended(
                     tenant_id=charge.tenant_id,
                     course_node_id=charge.course_node_id,
                     student_id=None,
+                    agreed_price_units=charge.price_cap_units,
                 )
             await session.commit()
     except Exception:

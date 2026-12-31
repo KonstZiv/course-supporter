@@ -208,11 +208,15 @@ class CriteriaRefusedError(Exception):
 
 
 PRICE_CHANGED: Final = "price_changed"
-"""The code of a refusal to start a work that now costs more than was shown."""
+"""The code of a refusal to start a work whose price is no longer the one shown."""
 
 
 class PriceChangedError(Exception):
-    """The present price is above the one the author saw on the button (409)."""
+    """The present price is not the one the author saw on the button (409).
+
+    It is higher, or it cannot be told now (``price_units`` is null): the work
+    would then have no price to stop the charge at.
+    """
 
     def __init__(self, quote: Quote, shown_price_units: int) -> None:
         super().__init__(
@@ -686,7 +690,7 @@ class CriteriaEditService:
         Raises:
             UnitsRefusedError: the author cannot cover P (the route answers
                 **402** ``insufficient_units``, as a submission's refusal).
-            PriceChangedError: P is above the price shown (**409**).
+            PriceChangedError: P is above the price shown, or unknown (**409**).
         """
         if not view.charging_enabled:
             return
@@ -886,11 +890,11 @@ def _price_units(given: CompositionInput) -> int | None:
 
     One number for the three: what the author reads beside the button, what
     they need to press it, and the most they are charged. The route puts the P
-    of the moment of the press into the job, and the composition reserves no
-    more than that (``funds.preparation_started``), though P depends on the
-    hour — in the peak hours of the models it is higher — and the work may
-    wait in the queue. An author with credit has neither threshold nor cap:
-    they are charged the fact (``charging.finish``).
+    of the moment of the press into the job, and the composition neither
+    reserves nor charges more than that (``funds.preparation_started``,
+    ``charging.finish``), though P depends on the hour — in the peak hours of
+    the models it is higher — and the work may wait in the queue. An author
+    with credit has neither threshold nor cap: they are charged the fact.
     """
     e_usd = preparation_e_usd(
         kind="criteria_decomposition",
@@ -900,16 +904,15 @@ def _price_units(given: CompositionInput) -> int | None:
 
 
 def _require_price_shown(quote: Quote, shown_price_units: int | None) -> None:
-    """Raise :class:`PriceChangedError` when the work costs more than was shown.
+    """Raise :class:`PriceChangedError` when the price is not the one shown.
 
-    Nothing to compare — no price was sent, the present one is unknown, or the
-    account is not charged — refuses nothing.
+    A present price that is unknown is refused too: the author agreed to a
+    number, and without one the charge would have no bound. Nothing is refused
+    when no price was sent or the account is not charged.
     """
-    if shown_price_units is None or quote.price_units is None:
+    if shown_price_units is None or not quote.charging_enabled:
         return
-    if not quote.charging_enabled:
-        return
-    if quote.price_units > shown_price_units:
+    if quote.price_units is None or quote.price_units > shown_price_units:
         raise PriceChangedError(quote, shown_price_units)
 
 

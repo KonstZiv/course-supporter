@@ -842,6 +842,19 @@ class TestWhyNotAgain:
         assert after["again_reason_code"] is None
 
 
+async def _broken_query(session: AsyncSession, *_: Any) -> Any:
+    """One read of the request fails; the others go on."""
+    await session.execute(text("SELECT * FROM no_such_table"))
+
+
+def _no_price(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The estimate of a composition cannot be made."""
+    monkeypatch.setattr(
+        "course_supporter.homework.criteria_edit_service.preparation_e_usd",
+        lambda **_: None,
+    )
+
+
 class TestAPriceThatGrew:
     """``shown_price_units``: a dearer work is not started without a word."""
 
@@ -938,28 +951,64 @@ class TestAPriceThatGrew:
         assert resp.status_code == 409, resp.text
         assert resp.json()["detail"]["code"] == "price_changed"
 
-    @pytest.mark.parametrize("why", ["not_charged", "not_priced"])
-    async def test_nothing_is_compared_without_a_charge_or_a_price(
+    async def test_nothing_is_compared_without_a_charge(
         self,
         client: Client,
         world: World,
         session_factory: Factory,
         monkeypatch: pytest.MonkeyPatch,
-        why: str,
     ) -> None:
-        if why == "not_charged":
-            monkeypatch.setattr(
-                charging, "charging_enabled", lambda settings=None: False
-            )
-        else:
-            monkeypatch.setattr(
-                "course_supporter.homework.criteria_edit_service.preparation_e_usd",
-                lambda **_: None,
-            )
+        monkeypatch.setattr(charging, "charging_enabled", lambda settings=None: False)
 
         resp = await self._press(client, world, session_factory, shown=0)
 
         assert resp.status_code == 202, resp.text
+
+    @pytest.mark.parametrize("why", ["no_estimate", "guide_not_read"])
+    async def test_a_price_that_cannot_be_told_now_starts_nothing(
+        self,
+        client: Client,
+        world: World,
+        session_factory: Factory,
+        queue: MagicMock,
+        monkeypatch: pytest.MonkeyPatch,
+        why: str,
+    ) -> None:
+        """The author agreed to a number; without one the charge has no bound."""
+        if why == "no_estimate":
+            _no_price(monkeypatch)
+        else:
+            await _add_guide(session_factory, world, text="а" * 3000)
+            monkeypatch.setattr(author_guide, "load_full_texts", _broken_query)
+
+        resp = await self._press(client, world, session_factory, shown=_PRICE)
+
+        assert resp.status_code == 409, resp.text
+        assert resp.json()["detail"] == {
+            "code": "price_changed",
+            "details": {
+                "price_units": None,
+                "shown_price_units": _PRICE,
+                "available_units": 500,
+            },
+        }
+        queue.enqueue_job.assert_not_awaited()
+        assert not await routes._composition_jobs(session_factory, world["text_task"])
+
+    async def test_an_unknown_price_nobody_was_shown_starts_as_before(
+        self,
+        client: Client,
+        world: World,
+        session_factory: Factory,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _no_price(monkeypatch)
+
+        resp = await self._press(client, world, session_factory, shown=None)
+
+        assert resp.status_code == 202, resp.text
+        [job] = await routes._composition_jobs(session_factory, world["text_task"])
+        assert (job.input_params or {})["price_units"] is None
 
     async def test_a_negative_price_is_no_price(
         self, client: Client, world: World, session_factory: Factory

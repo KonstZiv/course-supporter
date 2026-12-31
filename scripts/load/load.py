@@ -27,7 +27,10 @@ from pathlib import Path
 from typing import Any
 
 import aiohttp
+from redis.asyncio import Redis
 from works import work_of
+
+from course_supporter.config import get_settings
 
 RESULTS = Path("/results")
 API = "http://app:8000/api/v1"
@@ -279,7 +282,9 @@ class Person:
                 self.note("test result not seen", time.perf_counter() - sent_at)
                 return
             if time.perf_counter() - sent_at > 90:
-                return  # a person goes on to the homework without the result
+                # a person goes on to the homework without the result
+                self.note("test result given up", time.perf_counter() - sent_at)
+                return
 
     async def _reviewed(self, task_id: str, submission_id: str) -> bool:
         """Press "refresh"; when the review is there, open it."""
@@ -416,6 +421,14 @@ async def visit(person: Person, group: str, every: float, stop: asyncio.Event) -
         await asyncio.sleep(every)
 
 
+async def queue_empty(deadline: float) -> None:
+    """Till the last review is given, or the deadline."""
+    redis = Redis.from_url(get_settings().redis_url)
+    while time.time() < deadline and await redis.zcard("homework"):  # noqa: ASYNC110
+        await asyncio.sleep(1)
+    await redis.aclose()
+
+
 async def run(args: argparse.Namespace) -> None:
     stand = json.loads((RESULTS / "stand.json").read_text())
     journal = Journal(args.run)
@@ -438,7 +451,7 @@ async def run(args: argparse.Namespace) -> None:
         ]
         await asyncio.gather(*(come(n) for n in range(1, args.count + 1)))
         if args.visitors:
-            await asyncio.sleep(max(0.0, deadline - time.time()))
+            await queue_empty(deadline)
         stop.set()
         await asyncio.gather(*watchers)
     print(f"{args.run}: {args.count} people, {time.time() - started:.0f} s")
@@ -457,7 +470,10 @@ def main() -> None:
         "--until", type=float, default=7200, help="seconds after which nobody waits"
     )
     parser.add_argument(
-        "--visitors", type=int, default=0, help="readers till --until, beside the rest"
+        "--visitors",
+        type=int,
+        default=0,
+        help="readers beside the rest, till the queue is empty",
     )
     parser.add_argument("--one-address", action="store_true")
     parser.add_argument("--by-email", action="store_true")

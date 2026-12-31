@@ -81,7 +81,9 @@ services:
         pid=$$!
         trap 'kill -TERM $$pid' TERM INT
         until echo "s3.bucket.list" | weed shell -master=127.0.0.1:9333 >/dev/null 2>&1; do sleep 1; done
-        echo "s3.bucket.create -name course-materials" | weed shell -master=127.0.0.1:9333
+        if ! echo "s3.bucket.list" | weed shell -master=127.0.0.1:9333 2>/dev/null | grep -qw course-materials; then
+          echo "s3.bucket.create -name course-materials" | weed shell -master=127.0.0.1:9333
+        fi
         wait $$pid
     volumes: [seaweedfs:/data]
     networks: [stand]

@@ -160,6 +160,7 @@ def queue(database: psycopg.Connection[Any], group: str, scale: float) -> None:
             f"{dict(Counter(row[3] for row in rows))}"
         )
         done = [row for row in rows if row[1] is not None]
+        print(f"not finished yet: {len(rows) - len(done)}")
         if not done:
             continue
         print("minutes till the start / till the review, by the order of sending:")
@@ -195,7 +196,7 @@ def money(database: psycopg.Connection[Any], group: str) -> bool:
     for work, status, settled, debit, shown, explained, evaluated in works:
         if status != "completed":
             wrong.append(f"{work}: {status}")
-        elif settled != 1 or debit is None or debit > shown:
+        elif settled != 1 or debit is None or shown is None or debit > shown:
             wrong.append(f"{work}: settled {settled}, charged {debit}, shown {shown}")
         if explained > 1 or evaluated > 1:
             wrong.append(f"{work}: evaluated {evaluated}, explained {explained} times")

@@ -57,7 +57,9 @@ async def _containers(docker: aiohttp.ClientSession) -> dict[str, tuple[str, str
         networks = container["NetworkSettings"]["Networks"].values()
         address = next(iter(networks))["IPAddress"]
         if service in MEASURED:
-            services[container["Id"]] = (service, address)
+            number = container["Labels"]["com.docker.compose.container-number"]
+            name = service if number == "1" else f"{service} {number}"
+            services[container["Id"]] = (name, address)
     return services
 
 

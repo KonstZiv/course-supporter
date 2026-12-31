@@ -18,6 +18,7 @@ models and the mail server are stubs.
 | `author.py` | an author uploading materials meanwhile |
 | `collect.py`, `report.py` | samples of the services; the report, with the check of the money |
 | `run.sh` | one measured run from start to report |
+| `drain.sh` | lets the queue of reviews run empty between two runs |
 
 ## Bring it up
 

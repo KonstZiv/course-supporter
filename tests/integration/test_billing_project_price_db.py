@@ -14,16 +14,18 @@ import tarfile
 import threading
 import uuid
 from collections.abc import AsyncGenerator
-from typing import Any
+from typing import Any, BinaryIO
 from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import UploadFile
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from starlette.datastructures import UploadFile as StarletteUploadFile
 from structlog.testing import capture_logs
 
 from course_supporter.billing.kinds import ActionKind
+from course_supporter.billing.quotes import SentArchive
 from course_supporter.homework import project_submission
 from course_supporter.homework.text_budget import project_context_budget_chars
 from course_supporter.normalizer import manifest_to_jsonb, normalize_archive
@@ -303,17 +305,26 @@ async def test_the_archive_is_read_by_pieces_and_off_the_event_loop(
     """In the price and in the submission alike: 100 MB is never in memory."""
     asked: list[int] = []
     threads: list[str] = []
-    read, listed = UploadFile.read, project_submission.listed_project_chars
-
-    async def reading(self: UploadFile, size: int = -1) -> bytes:
-        asked.append(size)
-        return await read(self, size)
+    listed = project_submission.listed_project_chars
+    hash_of = SentArchive.hash_of
 
     def listing(*args: Any, **kwargs: Any) -> int:
         threads.append(threading.current_thread().name)
         return listed(*args, **kwargs)
 
-    monkeypatch.setattr(UploadFile, "read", reading)
+    def hashing(file: BinaryIO) -> str:
+        threads.append(threading.current_thread().name)
+        return hash_of(file)
+
+    for owner in (UploadFile, StarletteUploadFile):
+
+        async def read(self: Any, size: int = -1, *, _read: Any = owner.read) -> bytes:
+            asked.append(size)
+            content: bytes = await _read(self, size)
+            return content
+
+        monkeypatch.setattr(owner, "read", read)
+    monkeypatch.setattr(SentArchive, "hash_of", staticmethod(hashing))
     monkeypatch.setattr(project_submission, "listed_project_chars", listing)
     archive = _zip(FILES)
 
@@ -324,6 +335,7 @@ async def test_the_archive_is_read_by_pieces_and_off_the_event_loop(
     )
 
     assert (await _stored(session_factory, taken)).file_hash is not None
+    assert asked, "the submission reads the upload by pieces"
     assert all(size > 0 for size in asked), asked
-    assert len(threads) == 2, "once for the form, once at the doors"
+    assert len(threads) == 4, "hashed and listed for the form and at the doors"
     assert threading.main_thread().name not in threads

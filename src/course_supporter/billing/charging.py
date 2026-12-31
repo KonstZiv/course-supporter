@@ -41,9 +41,10 @@ The rules (operator 2026-10-30, 2026-11-04, 2026-11-11, 2026-11-15):
       charged, one WARNING ``billing_review_free_by_cap``. For a project C
       follows what its zip lists, never less than its texts are
       (:class:`.quotes.SentArchive`), and is 0, as for any work, when the same
-      archive is sent again. No C (``NULL``) — no such bound: the author pays, a test, charging off, a
-      submission of the partner's API, one from before the column. This is
-      the one statement of the rule; the other modules refer to it.
+      archive is sent again. No C (``NULL``) — no such bound: the author
+      pays, a test, charging off, a submission of the partner's API, one from
+      before the column. This is the one statement of the rule; the other
+      modules refer to it.
     * Start: a reserve of ``min(2E, the ceiling, C, available)`` units
       (:func:`reserve_for`; the ledger caps it by what is available, so it
       may be 0).

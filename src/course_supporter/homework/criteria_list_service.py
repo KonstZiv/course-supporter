@@ -792,7 +792,7 @@ class CriteriaListService:
             )
             # The author's charge (BIL-E). No threshold here, whoever started
             # the composition: the author's button checks it in its route, and
-            # the price it showed is the most this reserves. Never raises.
+            # the price it showed is the most the end charges. Never raises.
             charge = await preparation_started(
                 self._session_factory,
                 document=document,

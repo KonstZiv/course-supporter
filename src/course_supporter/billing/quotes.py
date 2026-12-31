@@ -93,7 +93,8 @@ PaidBy = Literal["self", "author"]
 class Quote:
     """The answer of an estimate route (and of a gate).
 
-    ``price_units`` is ``None`` only for a review the author pays for.
+    ``price_units`` is ``None`` for a review the author pays for, and for an
+    action whose price cannot be told now.
     """
 
     price_units: int | None

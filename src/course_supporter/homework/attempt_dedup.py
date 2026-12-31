@@ -74,7 +74,10 @@ The version of a criteria list:
     override row, a list composed again is a new row in the place of the old
     one. So one address is one version of the list, and the list in force now
     (:func:`~course_supporter.homework.criteria_list_service.load_in_force`,
-    no model call) is compared by its address. An attempt with no verdict rows
+    no model call) is compared by its address — unlike the memory of the
+    attempts, which goes on over equal criteria in another row
+    (``same_list.py``): there the task's text changed, so its review is not
+    this work's. An attempt with no verdict rows
     was judged against no list — a review by today's Mentor, or a review that
     was itself repeated — and is the source of no copy for a type judged
     against a list; the copy is taken from the attempt that was judged.

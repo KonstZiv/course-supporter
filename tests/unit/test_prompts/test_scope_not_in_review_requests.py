@@ -275,12 +275,15 @@ def test_the_premise_the_marks_are_there() -> None:
 # Moved on purpose by M-66 (2026-12-28): the prompts of the three explanation
 # stages, which show the author's guide (the rules stay 16) — before:
 # ev1:c0f0abf1f6a48a2d for both text types, ev1:76573d932ca066aa for the project.
+# Moved on purpose by M-71 (2026-12-31): two lists of the same criteria are one
+# list for the memory of the attempts (rules 16 -> 17) — before:
+# ev1:d2bd41373ae2598d for both text types, ev1:e6d4317b9f5a1e75 for the project.
 _EVALUATOR_VERSIONS_ON_MAIN = {
-    AssignmentType.SHORT_TASK: "ev1:d2bd41373ae2598d",
-    AssignmentType.TASK: "ev1:d2bd41373ae2598d",
-    AssignmentType.PROJECT: "ev1:e6d4317b9f5a1e75",
+    AssignmentType.SHORT_TASK: "ev1:e25292e5a96fcbd6",
+    AssignmentType.TASK: "ev1:e25292e5a96fcbd6",
+    AssignmentType.PROJECT: "ev1:64587547199547b3",
 }
-_VERDICT_RULES_VERSION_ON_MAIN = 16
+_VERDICT_RULES_VERSION_ON_MAIN = 17
 
 
 @pytest.mark.parametrize("task_type", sorted(_EVALUATOR_VERSIONS_ON_MAIN))

@@ -20,6 +20,8 @@ Interface:
     author's each with ``must_by_author``.
     :func:`judged_layer` — whose list the rows were judged against.
     :func:`judged_author_musts` — the author's own "must" criteria of it.
+    :func:`lists_as_judged` — the addresses that are the same list as it, for
+    what is remembered of the earlier attempts.
 """
 
 from __future__ import annotations
@@ -36,6 +38,7 @@ from course_supporter.homework.criteria_form import (
     author_musts,
     criteria_from_document,
 )
+from course_supporter.homework.same_list import same_lists
 from course_supporter.storage.orm import TaskCriteriaList, TaskCriteriaOverride
 
 if TYPE_CHECKING:
@@ -44,6 +47,7 @@ if TYPE_CHECKING:
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from course_supporter.criteria_kinds import ListAddress
     from course_supporter.homework.criteria_form import Criterion
     from course_supporter.storage.orm import (
         HomeworkSubmission,
@@ -109,6 +113,23 @@ async def read_judged_list(
             listed.criteria, submission_id=submission.id
         )
     return criteria_from_document(listed.criteria, submission_id=submission.id)
+
+
+async def lists_as_judged(
+    session: AsyncSession,
+    submission: HomeworkSubmission,
+    rows: Sequence[SubmissionCriterionVerdict],
+) -> frozenset[ListAddress]:
+    """The addresses that are the list ``rows`` were judged against.
+
+    See :func:`~course_supporter.homework.same_list.same_lists`.
+
+    Raises:
+        ValueError: The rows name more than one list, or none.
+    """
+    return await same_lists(
+        session, submission.authored_document_id, _judged_address(rows)
+    )
 
 
 async def judged_author_musts(

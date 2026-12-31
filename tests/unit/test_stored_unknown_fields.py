@@ -327,6 +327,9 @@ class TestTheStoredExplanation:
                 earlier_review, "SubmissionVerdictRepository", return_value=verdicts
             ),
             patch.object(text_result, "read_judged_list", AsyncMock(return_value=())),
+            patch.object(
+                text_result, "lists_as_judged", AsyncMock(return_value=frozenset())
+            ),
             capture_logs() as logs,
         ):
             fixed = await text_result._fixed_words(

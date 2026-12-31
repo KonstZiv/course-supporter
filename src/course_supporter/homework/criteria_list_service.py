@@ -113,7 +113,7 @@ from course_supporter.billing.funds import (
 )
 from course_supporter.config import get_settings
 from course_supporter.cost_estimate.hooks import shadow_task_preparation
-from course_supporter.criteria_kinds import CriteriaLayer
+from course_supporter.criteria_kinds import CriteriaLayer, ListAddress
 from course_supporter.criteria_list_state import CriteriaListState
 from course_supporter.homework.composition_input import (
     CompositionInput,
@@ -284,11 +284,20 @@ class CriteriaInForce:
             verdict names a criterion by this pair (``TASK.md`` section 9,
             decision 21): identifiers are stable within one list, not across
             the lists of one version.
+        same_as: The addresses of the task's other lists that are the same as
+            this one (``same_list.same_lists``), for a review that looks back
+            at earlier attempts; empty where nobody asked.
     """
 
     criteria: tuple[Criterion, ...]
     layer: CriteriaLayer
     source_id: uuid.UUID
+    same_as: frozenset[ListAddress] = frozenset()
+
+    @property
+    def addresses(self) -> frozenset[ListAddress]:
+        """Every address a verdict on this list may carry, its own among them."""
+        return self.same_as | {(self.layer, self.source_id)}
 
 
 class UnavailableReason(StrEnum):

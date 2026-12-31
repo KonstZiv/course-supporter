@@ -14,7 +14,8 @@ Purpose:
     (``storage/submission_verdict_repository.py``, ``storage/orm.py``).
 
 Interface:
-    :class:`CriteriaLayer` — whose list a criterion comes from.
+    :class:`CriteriaLayer` — whose list a criterion comes from;
+    :data:`ListAddress` — it with the list's row.
     :class:`WeightCategory` — how much a criterion matters.
     :class:`VerdictValue` — what a verdict says.
     :class:`VerdictItemKind` — what a verdict is about: a criterion or one of
@@ -39,6 +40,7 @@ Extending:
 
 from __future__ import annotations
 
+import uuid
 from enum import StrEnum
 from typing import Final
 
@@ -54,6 +56,12 @@ class CriteriaLayer(StrEnum):
 
     AUTHOR = "author"
     MODEL = "model"
+
+
+type ListAddress = tuple[CriteriaLayer, uuid.UUID]
+"""Where a list stands: its layer and its row. A verdict carries both
+(``criteria_layer``, ``criteria_source_id``); which addresses are the same list
+is ``homework/same_list.py``'s to say."""
 
 
 class WeightCategory(StrEnum):

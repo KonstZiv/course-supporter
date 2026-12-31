@@ -355,6 +355,11 @@ class TestShippedFile:
         prompt ``review_explanation_project/v2.md``, which shows the author's
         guide, so ``ev1:76573d932ca066aa`` -> ``ev1:e6d4317b9f5a1e75``.
         The prompt alone: the verdict rules stay 16.
+
+        Moved on purpose by M-71 (2026-12-31): two lists of the same criteria
+        are one list for the memory of the attempts (rules 16 -> 17), so
+        ``ev1:e6d4317b9f5a1e75`` -> ``ev1:64587547199547b3``; its prompts did
+        not move.
         """
         shipped = load_path_config(_REPO_ROOT / "config" / "submission_paths.yaml")
         before = shipped_with_todays_mentor_for(AssignmentType.PROJECT)
@@ -363,10 +368,10 @@ class TestShippedFile:
             return evaluator_version(task_type, config, prompt_base_path=_REPO_ROOT)
 
         assert version(AssignmentType.PROJECT, before) is None
-        assert version(AssignmentType.PROJECT, shipped) == "ev1:e6d4317b9f5a1e75"
+        assert version(AssignmentType.PROJECT, shipped) == "ev1:64587547199547b3"
         for text_type in (AssignmentType.TASK, AssignmentType.SHORT_TASK):
             assert version(text_type, shipped) == version(text_type, before)
-        assert criteria_verdicts.VERDICT_RULES_VERSION == 16
+        assert criteria_verdicts.VERDICT_RULES_VERSION == 17
 
     def test_the_text_types_version_is_unchanged_by_the_traces(self) -> None:
         """Lock (2026-11-16): the call traces leave the evaluator as it was.
@@ -477,11 +482,15 @@ class TestShippedFile:
         prompts v7 and v8_with_replies, which show the author's guide, so
         ``ev1:c0f0abf1f6a48a2d`` -> ``ev1:d2bd41373ae2598d``. The prompts alone:
         the verdict rules stay 16.
+
+        Moved on purpose by M-71 (2026-12-31): two lists of the same criteria
+        are one list for the memory of the attempts (rules 16 -> 17), so
+        ``ev1:d2bd41373ae2598d`` -> ``ev1:e25292e5a96fcbd6``. No prompt moved.
         """
         shipped = load_path_config(_REPO_ROOT / "config" / "submission_paths.yaml")
 
         assert (
             evaluator_version(AssignmentType.TASK, shipped, prompt_base_path=_REPO_ROOT)
-            == "ev1:d2bd41373ae2598d"
+            == "ev1:e25292e5a96fcbd6"
         )
-        assert criteria_verdicts.VERDICT_RULES_VERSION == 16
+        assert criteria_verdicts.VERDICT_RULES_VERSION == 17

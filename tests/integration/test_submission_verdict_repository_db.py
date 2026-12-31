@@ -152,8 +152,7 @@ async def _previous(
     return await SubmissionVerdictRepository(session).previous_verdicts(
         tenant_id=tenant_id or submission.tenant_id,
         submission_id=submission.id,
-        criteria_layer=layer,
-        criteria_source_id=source_id,
+        lists={(layer, source_id)},
     )
 
 
@@ -1027,8 +1026,7 @@ class TestOriginVerdicts:
         return await SubmissionVerdictRepository(session).origin_verdicts(
             tenant_id=submission.tenant_id,
             submission_id=submission.id,
-            criteria_layer=CriteriaLayer.MODEL,
-            criteria_source_id=source_id,
+            lists={(CriteriaLayer.MODEL, source_id)},
             item_ids=item_ids,
         )
 

@@ -41,6 +41,7 @@ from course_supporter.homework.earlier_review import (
     previous_remarks,
     read_earlier_review,
 )
+from course_supporter.homework.same_list import address_of
 from course_supporter.homework.student_replies import RepliesView
 from course_supporter.homework.verdict_explanation import (
     CriterionRemark,
@@ -70,6 +71,10 @@ class _Stated:
     criteria_source_id: uuid.UUID = _LIST_A
 
 
+_THE_LIST = frozenset({(CriteriaLayer.MODEL, _LIST_A)})
+"""The list judged now, when a test does not say another."""
+
+
 def _remark(cid: str) -> CriterionRemark:
     return CriterionRemark(
         id=cid,
@@ -91,6 +96,7 @@ def _earlier(
             )
             for cid in ids
         ),
+        lists=_THE_LIST,
         language=language if explained else None,
         remarks=MappingProxyType(
             {cid: _remark(cid) for cid in ids} if explained else {}
@@ -246,8 +252,11 @@ class _OnList:
     criteria_source_id: uuid.UUID
 
 
-def _earlier_on(layer: str, source_id: uuid.UUID, *ids: str) -> EarlierReview:
-    """The earlier attempt, judged against one list, with a remark on each id."""
+def _earlier_on(
+    layer: str, source_id: uuid.UUID, *ids: str, now: _OnList
+) -> EarlierReview:
+    """The earlier attempt, judged against one list, with a remark on each id;
+    ``now`` — a row of this attempt, whose list is the one judged now."""
     return EarlierReview(
         submission_id=uuid.uuid4(),
         rows=tuple(
@@ -256,6 +265,7 @@ def _earlier_on(layer: str, source_id: uuid.UUID, *ids: str) -> EarlierReview:
             )
             for cid in ids
         ),
+        lists=frozenset({address_of(now)}),
         language=_LANGUAGE,
         remarks=MappingProxyType({cid: _remark(cid) for cid in ids}),
     )
@@ -269,26 +279,26 @@ class TestAnotherListIsNotThisList:
 
     def test_the_same_list_shows_the_remark(self) -> None:
         row = _OnList("c1", "criterion", "open", "model", _LIST_A)
-        earlier = _earlier_on("model", _LIST_A, "c1")
+        earlier = _earlier_on("model", _LIST_A, "c1", now=row)
 
         assert set(previous_remarks([row], earlier, language=_LANGUAGE)) == {"c1"}
 
     def test_a_list_composed_anew_under_the_same_version_shows_none(self) -> None:
         row = _OnList("c1", "criterion", "open", "model", _LIST_B)
-        earlier = _earlier_on("model", _LIST_A, "c1")
+        earlier = _earlier_on("model", _LIST_A, "c1", now=row)
 
         assert previous_remarks([row], earlier, language=_LANGUAGE) == {}
 
     def test_the_authors_edit_is_another_list_too(self) -> None:
         """An edit of the author is a row of its own, in the author's layer."""
         row = _OnList("c1", "criterion", "open", "author", _LIST_B)
-        earlier = _earlier_on("model", _LIST_A, "c1")
+        earlier = _earlier_on("model", _LIST_A, "c1", now=row)
 
         assert previous_remarks([row], earlier, language=_LANGUAGE) == {}
 
     def test_the_same_row_of_another_layer_is_another_list(self) -> None:
         row = _OnList("c1", "criterion", "open", "author", _LIST_A)
-        earlier = _earlier_on("model", _LIST_A, "c1")
+        earlier = _earlier_on("model", _LIST_A, "c1", now=row)
 
         assert previous_remarks([row], earlier, language=_LANGUAGE) == {}
 
@@ -466,7 +476,11 @@ async def _read(monkeypatch: pytest.MonkeyPatch, *, newer: bool) -> EarlierRevie
     monkeypatch.setattr(earlier_review, "SubmissionVerdictRepository", _Repository)
     _Repository.body = _stored_body(newer=newer)
     submission = SimpleNamespace(id=uuid.uuid4(), tenant_id=uuid.uuid4())
-    read = await read_earlier_review(None, submission)  # type: ignore[arg-type]
+    read = await read_earlier_review(
+        None,  # type: ignore[arg-type]
+        submission,  # type: ignore[arg-type]
+        lists=_THE_LIST,
+    )
     assert read is not None
     return read
 
@@ -516,7 +530,11 @@ class TestAnEarlierExplanationThatDoesNotRead:
         submission = SimpleNamespace(id=uuid.uuid4(), tenant_id=uuid.uuid4())
 
         with capture_logs() as logs:
-            read = await read_earlier_review(None, submission)  # type: ignore[arg-type]
+            read = await read_earlier_review(
+                None,  # type: ignore[arg-type]
+                submission,  # type: ignore[arg-type]
+                lists=_THE_LIST,
+            )
 
         assert read is not None
         assert dict(read.remarks) == {}

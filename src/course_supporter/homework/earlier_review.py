@@ -39,9 +39,9 @@ The rule of :func:`previous_remarks` — a criterion's earlier remark is shown
 only when all of these hold, and never otherwise:
 
 * the criterion is on the same list as the earlier attempt was judged against
-  — the same layer and the same row (``criteria_layer`` +
-  ``criteria_source_id``): an item id names an item in ONE list, and a list
-  composed anew under the same version of the task starts again at ``c1``
+  (``homework/same_list.py``: the same row, or the same criteria in another
+  one): an item id names an item in ONE list, and a list composed anew under
+  the same version of the task starts again at ``c1``
   (Z-5, 2026-12-19; also the rule the states of the remarks are counted by,
   :func:`~course_supporter.homework.criteria_verdicts.with_remark_states`);
 * the criterion's remark is ``open`` on its row now — credited neither at the
@@ -70,8 +70,8 @@ The memory of the evaluation (task 13, K4):
     carried over by code, and less is shown rather than something false:
 
     * no such attempt — no memory: the request is a first attempt's;
-    * the criteria list changed since — another address (``criteria_layer`` +
-      ``criteria_source_id``, as the rule of the copy compares it): its
+    * the criteria list changed since — not the same list by
+      ``homework/same_list.py``: its
       verdicts are not shown, since an item id may name another item now; the
       difference and the note ``criteria_changed`` stay;
     * the task changed since (``task_version``; an unknown version is never
@@ -134,14 +134,14 @@ Replacing:
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, Protocol
 
 import structlog
 
-from course_supporter.criteria_kinds import CriteriaLayer, VerdictItemKind, VerdictValue
+from course_supporter.criteria_kinds import ListAddress, VerdictItemKind, VerdictValue
 from course_supporter.homework.attempts import (
     AttemptWork,
     TextAttemptSnapshotter,
@@ -150,6 +150,7 @@ from course_supporter.homework.attempts import (
 from course_supporter.homework.criteria_verdicts import is_credited
 from course_supporter.homework.explanation_read import read_stored_explanation
 from course_supporter.homework.result_builders import ResultNotBuiltError
+from course_supporter.homework.same_list import address_of
 from course_supporter.homework.verdict_explanation import (
     CriterionRemark,
     PreviousRemark,
@@ -196,11 +197,13 @@ class StatedRow(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class EarlierReview:
-    """The student's earlier attempt at the same version of the task.
+    """The student's earlier attempt this one is compared with.
 
     Attributes:
         submission_id: The earlier attempt's submission.
         rows: Its verdict rows, in the order they were written.
+        lists: The addresses that are the list judged NOW: a row of ``rows`` on
+            none of them is another list's, and its item id another item's.
         language: The language of its explanation (ISO 639-3); ``None`` when
             it has no stored explanation, or one that does not read.
         remarks: Its explanation's remarks by criterion id; empty without an
@@ -209,19 +212,24 @@ class EarlierReview:
 
     submission_id: uuid.UUID
     rows: tuple[SubmissionCriterionVerdict, ...]
+    lists: Collection[ListAddress]
     language: str | None
     remarks: Mapping[str, CriterionRemark]
 
 
 async def read_earlier_review(
-    session: AsyncSession, submission: HomeworkSubmission
+    session: AsyncSession,
+    submission: HomeworkSubmission,
+    *,
+    lists: Collection[ListAddress],
 ) -> EarlierReview | None:
     """The attempt ``submission`` is compared with, and its explanation.
 
     The attempt is ``SubmissionVerdictRepository.earlier_attempt``'s — the
-    latest earlier live attempt of the same student at the same version of
-    the task that has verdict rows; its explanation, the row the explanation
-    stage kept for it, read as every stored row is
+    latest earlier live attempt of the same student at the same task that has
+    verdict rows, at the same version of the task or on the same list; its
+    explanation, the row the explanation stage kept for it, read as every
+    stored row is
     (:func:`~course_supporter.homework.explanation_read.read_stored_explanation`):
     a field the model does not know is left out and logged by its path. One
     that does not read at all — a row written before a change of the schema of
@@ -229,12 +237,16 @@ async def read_earlier_review(
     the earlier remarks are only a hint, so it gives none and the log names the
     two submissions (never a value of the row; Z-5, 2026-12-19). Reads only.
 
+    Args:
+        lists: The addresses that are the list ``submission`` was judged
+            against (:func:`~course_supporter.homework.same_list.same_lists`).
+
     Returns:
         ``None`` when there is nothing to compare with.
     """
     stored = SubmissionVerdictRepository(session)
     attempt = await stored.earlier_attempt(
-        tenant_id=submission.tenant_id, submission_id=submission.id
+        tenant_id=submission.tenant_id, submission_id=submission.id, lists=lists
     )
     if attempt is None:
         return None
@@ -249,6 +261,7 @@ async def read_earlier_review(
     return EarlierReview(
         submission_id=attempt.submission_id,
         rows=attempt.rows,
+        lists=lists,
         language=explained.language if explained and remarks is not None else None,
         remarks=MappingProxyType(remarks or {}),
     )
@@ -294,7 +307,7 @@ async def read_run_start_remarks(
     """The remark of a fixed criterion as it was worded when first raised.
 
     Only for the criteria ``rows`` name fixed that were "open" on the earlier
-    attempt, matched by the list's address and the id as
+    attempt, matched by the list and the id as
     :func:`previous_remarks` matches them: the remark there is written as a
     continuation ("still missing") and, under "fixed", would deny the heading.
     Its words are taken from the attempt where the criterion's unbroken run of
@@ -315,25 +328,24 @@ async def read_run_start_remarks(
         language: The language of this review's explanation.
     """
     fixed = {
-        (row.criteria_layer, row.criteria_source_id, row.item_id)
+        row.item_id
         for row in rows
-        if row.remark_state == RemarkState.FIXED
+        if row.remark_state == RemarkState.FIXED and address_of(row) in earlier.lists
     }
     still_open = [
         row
         for row in earlier.rows
         if row.remark_state == RemarkState.OPEN
-        and (row.criteria_layer, row.criteria_source_id, row.item_id) in fixed
+        and row.item_id in fixed
+        and address_of(row) in earlier.lists
     ]
     if not still_open:
         return {}
-    # One list: the rows of this attempt are all judged against one.
     stored = SubmissionVerdictRepository(session)
     found = await stored.run_starts(
         tenant_id=submission.tenant_id,
         submission_id=submission.id,
-        criteria_layer=CriteriaLayer(still_open[0].criteria_layer),
-        criteria_source_id=still_open[0].criteria_source_id,
+        lists=earlier.lists,
         item_ids=[row.item_id for row in still_open],
     )
     starts = {
@@ -379,13 +391,14 @@ def previous_remarks(
     """
     if earlier is None or earlier.language != language:
         return {}
-    lists = {(row.criteria_layer, row.criteria_source_id) for row in earlier.rows}
+    if not any(address_of(row) in earlier.lists for row in earlier.rows):
+        return {}
     asked = {item.partition(".")[0] for item in replied}
     shown: dict[str, PreviousRemark] = {}
     for row in rows:
         if row.item_kind != VerdictItemKind.CRITERION:
             continue
-        if (row.criteria_layer, row.criteria_source_id) not in lists:
+        if address_of(row) not in earlier.lists:
             continue
         if row.remark_state != RemarkState.OPEN and row.item_id not in asked:
             continue
@@ -553,8 +566,7 @@ async def read_attempt_memory(
     submission: HomeworkSubmission,
     *,
     current: DoorReading,
-    criteria_layer: CriteriaLayer,
-    criteria_source_id: uuid.UUID,
+    lists: Collection[ListAddress],
     judged: Sequence[str],
     source: EarlierWorkSource | None,
     rewritten_share: float,
@@ -567,8 +579,8 @@ async def read_attempt_memory(
 
     Args:
         current: The work of this attempt, as the doors read it.
-        criteria_layer: The list judged now — its layer…
-        criteria_source_id: …and its row: the list's address.
+        lists: The addresses that are the list judged now
+            (``CriteriaInForce.addresses``).
         judged: The items the model is asked about now, in their order.
         rewritten_share: ``attempt_memory.rewritten_share`` of the path file.
         context_lines: ``attempt_memory.diff_context_lines`` of the path file.
@@ -612,8 +624,7 @@ async def read_attempt_memory(
     return attempt_memory(
         attempt.submission_id,
         attempt.rows,
-        criteria_layer=criteria_layer,
-        criteria_source_id=criteria_source_id,
+        lists=lists,
         judged=judged,
         task_changed=_task_changed(earlier.task_version, submission.task_version),
         earlier_work=earlier_work,
@@ -697,8 +708,7 @@ def attempt_memory(
     earlier_submission_id: uuid.UUID,
     rows: Sequence[MemoryRow],
     *,
-    criteria_layer: CriteriaLayer,
-    criteria_source_id: uuid.UUID,
+    lists: Collection[ListAddress],
     judged: Sequence[str],
     task_changed: bool,
     earlier_work: DoorReading | None,
@@ -717,10 +727,7 @@ def attempt_memory(
     Returns:
         ``None`` when neither verdicts nor difference are left to show.
     """
-    address = (criteria_layer.value, criteria_source_id)
-    criteria_changed = not rows or any(
-        (row.criteria_layer, row.criteria_source_id) != address for row in rows
-    )
+    criteria_changed = not rows or any(address_of(row) not in lists for row in rows)
     verdicts = None if criteria_changed else _previous_verdicts(rows, judged)
 
     diff: str | None = None

@@ -41,7 +41,8 @@ class RemarkState(StrEnum):
     """The state of the remark on one item between two attempts (task 12a).
 
     The item now against the same item in the student's previous completed
-    attempt at the same version of the task; kept on the item's verdict row.
+    attempt at the same version of the task, or at an earlier one whose criteria
+    the author kept; stored on the item's verdict row.
     "Credited" is as the score counts it (``homework/criteria_verdicts.py``,
     ``score_percent``): "met", or "not met" with ``quote_not_found`` —
     unconfirmed. That rule lives in the code alone; the database does not

@@ -121,10 +121,14 @@ def test_the_evaluator_is_where_it_was() -> None:
     Moved on purpose by M-66 (2026-12-28): prompts v7 and v8_with_replies of
     the explanation, which show the author's guide; the verdict rules stay 16:
     ``ev1:c0f0abf1f6a48a2d`` -> ``ev1:d2bd41373ae2598d``.
+
+    Moved on purpose by M-71 (2026-12-31), rules 16 -> 17: the memory of the
+    attempts goes on when the author kept the criteria of the text before. The
+    rules alone, no prompt: ``ev1:d2bd41373ae2598d`` -> ``ev1:e25292e5a96fcbd6``.
     """
     shipped = load_path_config(_REPO_ROOT / "config" / "submission_paths.yaml")
 
     for task_type in (AssignmentType.TASK, AssignmentType.SHORT_TASK):
         version = evaluator_version(task_type, shipped, prompt_base_path=_REPO_ROOT)
-        assert version == "ev1:d2bd41373ae2598d", task_type
-    assert criteria_verdicts.VERDICT_RULES_VERSION == 16
+        assert version == "ev1:e25292e5a96fcbd6", task_type
+    assert criteria_verdicts.VERDICT_RULES_VERSION == 17

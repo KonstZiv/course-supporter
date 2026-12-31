@@ -55,10 +55,11 @@ import zipfile
 from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import PurePosixPath
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, BinaryIO, Final
 
 import structlog
 
+from course_supporter.config import get_settings
 from course_supporter.homework.doors import (
     DoorReading,
     not_opened_block,
@@ -69,6 +70,7 @@ from course_supporter.homework.mentor_context import (
     ReadText,
     Side,
     build_mentor_context,
+    context_chars,
 )
 from course_supporter.homework.text_budget import project_context_budget_chars
 from course_supporter.normalizer import (
@@ -79,6 +81,7 @@ from course_supporter.normalizer import (
     NormalizerError,
     align_to_base,
     compute_delta,
+    list_zip,
     manifest_from_jsonb,
     manifest_to_jsonb,
     normalize_archive,
@@ -335,6 +338,40 @@ async def process_project_submission(
         shown_as_diff=_shown_as_diff(delta, snapshot.manifest),
         unread_changes=_unread_changes(delta, snapshot.manifest, screen.not_opened),
     )
+
+
+def listed_project_chars(
+    file: BinaryIO, *, base_manifest: dict[str, Any] | None, base_version: int | None
+) -> int:
+    """How much of a zipped project its review will read, before it is sent.
+
+    The size its price is made of: the characters of the delta context
+    :func:`process_project_submission` would build, from the archive's table of
+    contents and the base's stored manifest alone
+    (:func:`~course_supporter.normalizer.list_zip`, then
+    :func:`~course_supporter.homework.mentor_context.context_chars` -- each
+    names what it cannot tell). At most the budget past which that door refuses
+    the project for free, so no price is above that of the largest review.
+
+    Reads the file: call it off the event loop. ``base_manifest`` and
+    ``base_version`` are of the base the project is sent on, ``None`` without
+    one.
+
+    Raises:
+        Exception: a file that is no readable zip, or one too large to list; no
+            type is promised, the archive is the student's.
+    """
+    base = _EMPTY_MANIFEST
+    if base_manifest is not None:
+        base = manifest_from_jsonb(base_manifest)
+    listed = list_zip(file, base, max_files=get_settings().safety_archive_max_files)
+    chars = context_chars(
+        base_manifest=base,
+        sub_manifest=listed,
+        delta=compute_delta(base, listed),
+        base_version=base_version,
+    )
+    return min(chars, project_context_budget_chars())
 
 
 async def read_project_work(

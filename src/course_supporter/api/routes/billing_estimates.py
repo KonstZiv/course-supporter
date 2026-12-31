@@ -48,11 +48,11 @@ true). A review whose price could not be estimated answers 200 with
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import uuid
 from dataclasses import dataclass, replace
 from typing import Annotated, Any, Literal
 
+import structlog
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -104,6 +104,8 @@ from course_supporter.storage.orm import (
 from course_supporter.storage.project_base_repository import ProjectBaseRepository
 from course_supporter.storage.task_reference_repository import TaskReferenceRepository
 from course_supporter.storage.test_object_repository import TestObjectRepository
+
+logger = structlog.get_logger(__name__)
 
 router = APIRouter(tags=["billing"])
 
@@ -259,8 +261,8 @@ async def read_for_quote(
     own language, and a price read without it refused a work the path takes.
 
     Only a file-answered type that is not a project is read (a test is answered
-    with its answers; a project has its typical price, its archive never opened
-    for one — :func:`file_for_quote`). Raises
+    with its answers; a project is priced by its table of contents, never
+    unpacked — :func:`_project_for_quote`). Raises
     :class:`~course_supporter.security.exceptions.SecurityRejectedError` when
     the doors would refuse the file.
     """
@@ -291,23 +293,61 @@ class FileForQuote:
     """The class of the error that broke the reading: the price falls to the
     ceiling (BIL-E2, 4a)."""
     archive: SentArchive | None = None
-    """A project: its bytes and its base, the archive never opened."""
+    """A project, never unpacked (:func:`_project_for_quote`)."""
+
+
+async def _project_for_quote(
+    session: AsyncSession, file: UploadFile, base_id: uuid.UUID | None
+) -> SentArchive:
+    """A project as its price knows it: its bytes, its base, its size.
+
+    ``base_id`` — the version of the base it is sent on. The hash and the
+    table of contents are read in a thread, by pieces: an archive may hold
+    100 MB. Whatever stops the listing leaves the size unknown, with one WARNING
+    ``billing_quote_project_not_listed`` that names the kind of the archive and
+    the class of the error, never a file: the price is then the typical one,
+    and what the review costs above it is the platform's. A tar.gz always ends
+    so: only a zip has its names and sizes in one place. The kind is the one
+    the run opens it as, by the name: a zip hidden in a tar.gz is not listed.
+    """
+    from course_supporter.homework.project_submission import listed_project_chars
+    from course_supporter.security.stage1 import archive_kind_for_filename
+
+    file_hash = await asyncio.to_thread(SentArchive.hash_of, file.file)
+    kind = archive_kind_for_filename(file.filename or "")
+    chars: int | None = None
+    try:
+        if kind != "zip":
+            raise ValueError("no table of contents")
+        async with session.begin_nested():
+            repo = ProjectBaseRepository(session)
+            base = None if base_id is None else await repo.get_by_id(base_id)
+        chars = await asyncio.to_thread(
+            listed_project_chars,
+            file.file,
+            base_manifest=None if base is None else base.manifest,
+            base_version=None if base is None else base.version,
+        )
+    except Exception as exc:
+        logger.warning(
+            "billing_quote_project_not_listed", kind=kind, error=type(exc).__name__
+        )
+    return SentArchive(file_hash, base_id, chars)
 
 
 async def file_for_quote(
     session: AsyncSession,
     task: AuthoredDocument,
     student_id: uuid.UUID,
+    file: UploadFile,
     *,
-    filename: str,
-    data: bytes,
     base_id: uuid.UUID | None = None,
     response_language: str | None = None,
 ) -> FileForQuote:
     """:func:`read_for_quote`, any failure but the doors' own kept as an error.
 
-    A project is not read: it is named by the hash of its bytes and ``base_id``,
-    the version of the base it is sent on (:class:`~.quotes.SentArchive`).
+    ``file`` is left at its beginning, for the submission that reads it next.
+    A project is not read whole: :func:`_project_for_quote`, on ``base_id``.
 
     Raises :class:`~course_supporter.security.exceptions.SecurityRejectedError`
     when the doors refuse the file — the file's problem, not the price's. The
@@ -316,15 +356,18 @@ async def file_for_quote(
     from course_supporter.security.exceptions import SecurityRejectedError
 
     if task.task_type == AssignmentType.PROJECT.value:
-        digest = await asyncio.to_thread(hashlib.sha256, data)
-        return FileForQuote(None, archive=SentArchive(digest.hexdigest(), base_id))
+        archive = await _project_for_quote(session, file, base_id)
+        await file.seek(0)
+        return FileForQuote(None, archive=archive)
+    data = await file.read()
+    await file.seek(0)
     try:
         async with session.begin_nested():
             reading = await read_for_quote(
                 session,
                 task,
                 student_id,
-                filename=filename,
+                filename=file.filename or "work",
                 data=data,
                 response_language=response_language,
             )
@@ -382,7 +425,6 @@ async def estimate_portal_review(
         validate_homework_file(
             file, max_upload_bytes=max_upload_bytes_for(task.task_type)
         )
-        data = await file.read()
         base = (
             await ProjectBaseRepository(session).get_latest_ready(task.id)
             if task.task_type == AssignmentType.PROJECT.value
@@ -393,8 +435,7 @@ async def estimate_portal_review(
                 session,
                 task,
                 student.student_id,
-                filename=file.filename or "work",
-                data=data,
+                file,
                 base_id=base.id if base is not None else None,
                 response_language=response_language,
             )
@@ -423,8 +464,8 @@ async def estimate_portal_review(
         response_language=response_language,
     )
     if file is not None and quote.basis == "typical":
-        # A file the price does not read (a test's answers, a project): it was
-        # still sent, so the basis says so.
+        # A file the price does not read (a test's answers, a project it could
+        # not list): it was still sent, so the basis says so.
         quote = replace(quote, basis="file")
     return _review_response(quote)
 

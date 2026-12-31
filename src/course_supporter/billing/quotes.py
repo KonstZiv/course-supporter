@@ -16,8 +16,9 @@ Purpose:
       typical size, ``typical_submission.chars`` of
       ``config/cost_estimate.yaml``). 0 for a test, always enough, and 0 for
       the same work again (the fingerprint of the file matches an
-      earlier attempt that was reviewed; a project's archive is not opened and
-      is known by its bytes, :class:`SentArchive`). An author paying under a rule: no
+      earlier attempt that was reviewed; a project's archive is not unpacked:
+      it is known by its bytes and priced by its table of contents,
+      :class:`SentArchive`). An author paying under a rule: no
       numbers at all, ``enough`` always — the submission is taken; whether
       its review starts is decided by its run (operator 2026-11-15, 5a, item 1).
     * :func:`review_price` — P of a review whoever pays it, the number behind
@@ -54,11 +55,12 @@ Purpose:
 
 from __future__ import annotations
 
+import hashlib
 import statistics
 import uuid
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any, Final, Literal
+from typing import Any, BinaryIO, Final, Literal
 
 import structlog
 from sqlalchemy import Integer, select
@@ -217,9 +219,13 @@ async def _typical_chars(session: AsyncSession, task_id: uuid.UUID) -> int:
     return int(statistics.median(known)) if known else typical_submission_chars()
 
 
+_PIECE: Final = 1024 * 1024
+"""How much of an archive is in memory at a time while it is hashed."""
+
+
 @dataclass(frozen=True, slots=True)
 class SentArchive:
-    """A project about to be sent, as the price knows it: never opened.
+    """A project about to be sent, as the price knows it: never unpacked.
 
     The bytes and the base are enough to know the same work: under the same
     rules of the normalizer, the same archive on the same version of the base
@@ -234,6 +240,20 @@ class SentArchive:
     """SHA-256 of the bytes, as ``homework_submissions.file_hash``."""
     base_id: uuid.UUID | None
     """The version of the task's base the project is sent on; ``None`` — no base."""
+    chars: int | None = None
+    """How much of it its review will read, at most
+    (:func:`~course_supporter.homework.project_submission.listed_project_chars`);
+    ``None`` — not known, and the price is the typical one: a tar.gz, a broken
+    zip or one too large to list."""
+
+    @staticmethod
+    def hash_of(file: BinaryIO) -> str:
+        """:attr:`file_hash` of a file on the disk, read by pieces."""
+        digest = hashlib.sha256()
+        file.seek(0)
+        while piece := file.read(_PIECE):
+            digest.update(piece)
+        return digest.hexdigest()
 
 
 async def _same_work(
@@ -407,6 +427,13 @@ def _at_ceiling(
     return ReviewPrice(charging.ceiling_units(ceiling_usd), "ceiling")
 
 
+def _chars_sent(reading: Any | None, archive: SentArchive | None) -> int | None:
+    """The size the file about to be sent is priced at; ``None`` — not known."""
+    if reading is not None:
+        return len(reading.text)
+    return archive.chars if archive is not None else None
+
+
 async def review_price(
     session: AsyncSession,
     *,
@@ -422,9 +449,10 @@ async def review_price(
     """P of a review of ``task`` (not a test), whoever pays it (module docstring).
 
     ``reading`` — the doors' reading of the file about to be sent, ``None``
-    for the typical size; ``archive`` — a project about to be sent, known by
-    its bytes (:class:`SentArchive`): 0 if it is the same work, the typical
-    size otherwise; ``read_error`` — the class of the error that broke
+    for the typical size; ``archive`` — a project about to be sent
+    (:class:`SentArchive`): 0 if it is the same work, else priced by what its
+    review will read, or at the typical size when that is not known;
+    ``read_error`` — the class of the error that broke
     the reading of the file sent: the price is the ceiling. 0 for a type
     today's Mentor serves (S2) and for the same work again — in the language
     its review will be written in; asked in another, the work is a new review
@@ -463,8 +491,9 @@ async def review_price(
             reason="path_choice_failed",
             error=type(exc).__name__,
         )
+    read = _chars_sent(reading, archive)
     if choice is None:
-        return ReviewPrice(0, "file" if reading is not None else "typical")
+        return ReviewPrice(0, "typical" if read is None else "file")
     ceiling = Decimal(str(path_ceiling_estimate(config, choice.key)))
     if read_error is not None:
         return _at_ceiling(
@@ -484,8 +513,8 @@ async def review_price(
         response_language=response_language,
     ):
         return ReviewPrice(0, "file")
-    if reading is not None:
-        chars, basis = len(reading.text), "file"
+    if read is not None:
+        chars, basis = read, "file"
     else:
         try:
             async with session.begin_nested():
@@ -591,7 +620,7 @@ async def review_quote(
     enabled = await charging.charging_applies(
         session, payer.account_id
     ) and not in_test_mode(task_type, config)
-    sent = reading is not None or read_error is not None
+    sent = _chars_sent(reading, archive) is not None or read_error is not None
     basis: Basis = "file" if sent else "typical"
     if payer.for_someone_else:
         return Quote(None, None, True, None, enabled, basis, "author")

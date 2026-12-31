@@ -45,7 +45,7 @@ import re
 from collections.abc import Callable, Mapping
 from typing import Final, Literal
 
-from course_supporter.normalizer import Delta, Manifest, ManifestEntry
+from course_supporter.normalizer import Delta, EntryClass, Manifest, ManifestEntry
 
 # ── Tuning constants (calibration candidates) ──────────────────────────────
 # A CHANGED file at or below this raw (submission-side) size is rendered whole
@@ -123,6 +123,41 @@ def build_mentor_context(
     blocks = [block for _kind, _entry, block in units]
     parts = [f"{_SENTINEL} BEGIN", trusted, *blocks, f"{_SENTINEL} END"]
     return "\n".join(parts)
+
+
+def context_chars(
+    *,
+    base_manifest: Manifest,
+    sub_manifest: Manifest,
+    delta: Delta,
+    base_version: int | None,
+) -> int:
+    """How long :func:`build_mentor_context` comes out, told without a text.
+
+    The frame is the builder's own, made with every body unread; in the place
+    of each body -- a new or a changed file that is not binary -- stands its
+    size in bytes. A byte is counted as a character: in none of the encodings
+    the screen reads is a text longer in characters than in bytes, so a text is
+    never understated, and Cyrillic in UTF-8 counts about twice.
+
+    What the sizes cannot tell is left out or taken as it is: the unchanged
+    files a changed one names (NEIGHBOR), the diff a large changed file is
+    shown as, and the text inside a docx or a pdf, whose own size is counted.
+    """
+    frame = build_mentor_context(
+        base_manifest=base_manifest,
+        sub_manifest=sub_manifest,
+        delta=delta,
+        read_text=lambda _side, _entry: None,
+        base_version=base_version,
+        latest_version=base_version,
+    )
+    shown = {*delta.changed, *delta.new}
+    return len(frame) + sum(
+        entry.size - len(_BODY_UNAVAILABLE)
+        for entry in sub_manifest.included
+        if entry.path in shown and entry.cls is not EntryClass.BINARY
+    )
 
 
 # ── Ordering / unit construction (priority: changed -> new -> neighbours) ──

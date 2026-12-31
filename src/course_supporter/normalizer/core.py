@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import io
 import zipfile
+from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from typing import Final, Literal, assert_never
 
@@ -237,36 +238,45 @@ def align_to_base(snapshot: NormalizedSnapshot, base: Manifest) -> NormalizedSna
     the base has. Otherwise, and against an empty base, ``snapshot`` is
     returned as is.
     """
-    prefix = _wrapping_folder(snapshot.manifest, base)
-    if prefix is None:
+    folder = wrapping_folder(snapshot.manifest.included, base)
+    if folder is None:
         return snapshot
-    cut = len(prefix)
     with zipfile.ZipFile(io.BytesIO(snapshot.canonical_zip)) as zf:
         included_pairs = [
-            (replace(entry, path=entry.path[cut:]), zf.read(entry.path))
-            for entry in snapshot.manifest.included
+            (entry, zf.read(folder + entry.path))
+            for entry in out_of_folder(folder, snapshot.manifest.included)
         ]
-    excluded = [
-        replace(entry, path=entry.path[cut:])
-        if entry.path.startswith(prefix) and len(entry.path) > cut
-        else entry
-        for entry in snapshot.manifest.excluded
+    return _snapshot(included_pairs, out_of_folder(folder, snapshot.manifest.excluded))
+
+
+def out_of_folder[Row: (ManifestEntry, ExcludedEntry)](
+    folder: str, rows: Iterable[Row]
+) -> list[Row]:
+    """``rows`` with ``folder`` taken off the paths under it, the others as is."""
+    cut = len(folder)
+    return [
+        replace(row, path=row.path[cut:])
+        if row.path.startswith(folder) and len(row.path) > cut
+        else row
+        for row in rows
     ]
-    return _snapshot(included_pairs, excluded)
 
 
-def _wrapping_folder(sub: Manifest, base: Manifest) -> str | None:
-    """The ``top/`` every included path of ``sub`` lies under, if it wraps ``base``."""
-    if not sub.included or not base.included:
+def wrapping_folder(kept: Sequence[ManifestEntry], base: Manifest) -> str | None:
+    """The ``top/`` every path of ``kept`` lies under, if it wraps ``base``.
+
+    The rule of :func:`align_to_base`, on the included entries alone.
+    """
+    if not kept or not base.included:
         return None
-    tops = {entry.path.partition("/")[0] for entry in sub.included}
-    if len(tops) != 1 or any("/" not in entry.path for entry in sub.included):
+    tops = {entry.path.partition("/")[0] for entry in kept}
+    if len(tops) != 1 or any("/" not in entry.path for entry in kept):
         return None
     prefix = f"{tops.pop()}/"
     base_paths = {entry.path for entry in base.included}
     if any(path.startswith(prefix) for path in base_paths):
         return None
-    if not any(entry.path[len(prefix) :] in base_paths for entry in sub.included):
+    if not any(entry.path[len(prefix) :] in base_paths for entry in kept):
         return None
     return prefix
 

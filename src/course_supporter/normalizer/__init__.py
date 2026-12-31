@@ -26,6 +26,7 @@ from course_supporter.normalizer.hashing import (
     canonicalize_path,
     compute_aggregate_hash,
 )
+from course_supporter.normalizer.listing import list_zip
 from course_supporter.normalizer.models import (
     _PROJECT_NORMALIZE_LIMITS,
     Delta,
@@ -66,6 +67,7 @@ __all__ = [
     "compute_aggregate_hash",
     "compute_delta",
     "denylist_prefix",
+    "list_zip",
     "manifest_from_jsonb",
     "manifest_to_jsonb",
     "normalize_archive",

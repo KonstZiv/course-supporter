@@ -9,6 +9,9 @@ import pytest
 import yaml
 
 from course_supporter.homework.path_config import (
+    REPLY_ANSWER_SAFETY_ACTION,
+    REPLY_ANSWER_STAGE,
+    REPLY_ANSWER_TOPIC_ACTION,
     REPLY_SAFETY_ACTION,
     REPLY_SCREEN_STAGE,
     REPLY_TOPIC_STAGE,
@@ -441,14 +444,29 @@ class TestRepliesEnabled:
             f"Path 'task/first' lists stage '{REPLY_TOPIC_STAGE}'"
         ) in _validation_error(tmp_path, data)
 
-    def test_no_stage_takes_the_reply_screens_name(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        "name",
+        [REPLY_SAFETY_ACTION, REPLY_ANSWER_SAFETY_ACTION, REPLY_ANSWER_TOPIC_ACTION],
+    )
+    def test_no_stage_takes_the_reply_screens_name(
+        self, tmp_path: Path, name: str
+    ) -> None:
         """The register keys a call's cost on the name: two users would sum."""
         data = _config()
-        data["stages"][REPLY_SAFETY_ACTION] = _stage(0.01)
+        data["stages"][name] = _stage(0.01)
 
         assert (
-            f"Stage '{REPLY_SAFETY_ACTION}' takes the name the reply screen's "
-            f"calls are recorded under"
+            f"Stage '{name}' takes the name the reply screen's calls are recorded under"
+        ) in _validation_error(tmp_path, data)
+
+    def test_the_answer_at_once_is_on_no_path(self, tmp_path: Path) -> None:
+        """A job of its own runs it (M-74): on a path nobody would."""
+        data = _config()
+        data["stages"][REPLY_ANSWER_STAGE] = _stage(0.001)
+        data["task_types"]["task"]["paths"]["first"] = ["safety", REPLY_ANSWER_STAGE]
+
+        assert (
+            f"Path 'task/first' lists stage '{REPLY_ANSWER_STAGE}'"
         ) in _validation_error(tmp_path, data)
 
     def test_replies_enabled_is_a_strict_bool(self, tmp_path: Path) -> None:

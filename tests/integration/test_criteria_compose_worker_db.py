@@ -619,7 +619,8 @@ class TestTheReserveOfALostWork:
     ) -> int:
         """The author asks at the price of the hour; the worker does the work, or
         is gone in the middle of it and the queue has no job left."""
-        price = (await _reading(session_factory, world)).compose_price_units
+        view = await _reading(session_factory, world)
+        price: int | None = view.compose_price_units
         assert price is not None
         job = await _ask(session_factory, world, price_units=price)
         if not lost:

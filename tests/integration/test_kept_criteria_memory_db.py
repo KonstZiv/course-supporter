@@ -229,7 +229,9 @@ class TestTheCriteriaKept:
         assert second.rows["c1"].model_verdict == VerdictValue.NOT_MET
         assert second.rows["c1"].verdict == VerdictValue.MET
         assert second.rows["c1"].safeguard_submission_id == first.submission.id
-        assert second.state("c2") == (RemarkState.OPEN, 3), "the reply counts too"
+        # The reply was judged before the text changed, so it counts: 1 + 1 + 1.
+        # One not judged by then never is: the doors read the version in force.
+        assert second.state("c2") == (RemarkState.OPEN, 3)
         assert second.shown_remark("c2") == "remark 1"
         shown = second.evaluated["previous_attempt"]
         assert (shown["criteria_changed"], shown["task_changed"]) == (False, True)

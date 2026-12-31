@@ -51,8 +51,8 @@ class RemarkState(StrEnum):
     """
 
     NEW = "new"
-    """Not credited now; no previous attempt at this version (the first one,
-    another version of the task), or the item was not in it."""
+    """Not credited now; no previous attempt to compare with (the first one, or
+    another version of the task with other criteria), or the item was not in it."""
     OPEN = "open"
     """Not credited then, not credited now."""
     FIXED = "fixed"

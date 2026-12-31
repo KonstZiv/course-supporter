@@ -1807,7 +1807,7 @@ def remark_states(
         earlier: By item id, whether the earlier attempt credited it
             (:func:`credited_items`); ``None`` when there is nothing to
             compare with — a first attempt, or none earlier at the same
-            version of the task.
+            version of the task or on the same list.
         rows: The submission's verdict rows, criteria and points alike.
 
     Returns:

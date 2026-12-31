@@ -97,7 +97,7 @@ class _History:
         body: dict[str, Any] | None = None,
         status: str = "delivered",
         deleted: bool = False,
-        version: str = "a" * 64,
+        version: str | None = "a" * 64,
         student_id: uuid.UUID | None = None,
         tenant_id: uuid.UUID | None = None,
         rows_tenant_id: uuid.UUID | None = None,
@@ -344,6 +344,25 @@ class TestOtherwiseTheEarlierAttemptsWords:
         assert await history.words() == "Criterion c1"
 
 
+class TestTheRunGoesOnOverTheKeptCriteria:
+    """The same list under another version of the task: the run is one (M-71)."""
+
+    async def test_it_began_at_the_earlier_version(self, history: _History) -> None:
+        await history.attempt({"c1": "new"}, "Перша", version="b" * 64)
+        await history.attempt({"c1": "open"}, "Досі")
+
+        assert await history.words() == "Перша: що з c1"
+
+    async def test_a_version_never_recorded_is_not_of_it(
+        self, history: _History
+    ) -> None:
+        """The words stay those of the attempt compared with."""
+        await history.attempt({"c1": "new"}, "Без версії", version=None)
+        await history.attempt({"c1": "open"}, "Досі")
+
+        assert await history.words() == "Досі: що з c1"
+
+
 class TestTheRunKeepsItsBounds:
     """Attempts that are not of the run, between it and the attempt that began
     it: none of them words the remark."""
@@ -356,8 +375,11 @@ class TestTheRunKeepsItsBounds:
         assert await history.words() == "Перша: що з c1"
 
     async def test_another_version_of_the_task(self, history: _History) -> None:
+        """Another text of the task has another list, unless the author kept it."""
         await history.attempt({"c1": "new"}, "Перша")
-        await history.attempt({"c1": "new"}, "Інша версія", version="b" * 64)
+        await history.attempt(
+            {"c1": "new"}, "Інша версія", version="b" * 64, source_id=uuid.uuid4()
+        )
         await history.attempt({"c1": "open"}, "Досі")
 
         assert await history.words() == "Перша: що з c1"

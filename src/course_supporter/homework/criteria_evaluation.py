@@ -536,7 +536,9 @@ async def _with_hint_rungs(
                 tenant_id=submission.tenant_id,
                 student_id=submission.student_id,
                 authored_document_id=submission.authored_document_id,
-                # Where the replies to its remarks are: its version, not ours.
+                # Where the replies to its remarks are: its version, not ours. One
+                # of an earlier version counts only if it was judged there: the
+                # doors read the replies of the version in force alone.
                 task_version=attempt.task_version,
             ),
             [

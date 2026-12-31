@@ -29,7 +29,7 @@ class CriteriaListState(StrEnum):
     The same three states as ``ReferenceState`` (task 06), which the claim
     protocol of task 08 mirrors:
 
-    * ``PENDING`` — a submission has claimed the composition and is calling
+    * ``PENDING`` — a composition has claimed the task's version and is calling
       the model; the list itself is not there yet.
     * ``READY`` — the list is in place and can be read.
     * ``FAILED`` — the composition gave up; ``failure_reason`` says why. A

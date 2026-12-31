@@ -2,9 +2,9 @@
 
 Read the list — the model's, the author's edit, the one in force and the
 contradictions the model found — replace the edit whole, reset it, ask for the
-list to be composed before any student's submission does it or composed again
-(M-67), and keep the criteria of the task's earlier text; and the same reading
-and the same composition for a whole section at once. The author panel's
+list to be composed, or composed again (M-67), and keep the criteria of the
+task's earlier text; and the same reading and the same composition for a whole
+section at once. The author panel's
 criteria screen (course-supporter-ui, ``CriteriaEditorPage``) calls these same
 routes; an author may also use an HTTP client.
 

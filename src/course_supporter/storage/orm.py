@@ -4031,7 +4031,7 @@ class TaskCriteriaList(SoftDeleteMixin, Base):
             postgresql_where=text("deleted_at IS NULL"),
         ),
         # One live row per task — a claim or a ready list. This is what makes
-        # "a second submission cannot start a second composition" a rule of the
+        # "a version is not composed twice at once" a rule of the
         # database rather than of the code.
         Index(
             "uq_task_criteria_lists_authored_document_id_active",

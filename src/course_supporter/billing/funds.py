@@ -16,7 +16,7 @@ Purpose:
       summaries (the Methodist): the same action of the author, by the same
       rule and key (operator 2026-11-23, the author's guide).
     * :func:`preparation_started` / :func:`preparation_ended` — the criteria
-      decomposition, a submission's or the author's; never waits for units.
+      decomposition the author asked for; never waits for units.
     * :func:`billing_note` — what a student is told about a review that cost
       more than was charged: more than its reserve, or than the price shown
       before the submission (notification 6.3).
@@ -683,7 +683,7 @@ async def node_summary_regeneration_ended(
     )
 
 
-# ── A task preparation a submission runs (criteria decomposition) ─────
+# ── The preparation of a task (criteria decomposition) ────────────────
 
 
 @dataclass(frozen=True, slots=True)

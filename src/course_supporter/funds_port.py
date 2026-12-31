@@ -23,8 +23,8 @@ Input and output:
     * :meth:`FundsPort.check_and_reserve` — before the submission's first paid
       call, with the path's ceiling estimate. Returns a :class:`FundsAnswer`:
       allowed, or refused with a :class:`FundsRefusalReason`.
-    * :meth:`FundsPort.account_stage_cost` — after a stage completes, with the
-      stage's actual price from the call register. Returns nothing.
+    * :meth:`FundsPort.account_stage_cost` — after a stage completes, with what
+      its providers billed, from the call register. Returns nothing.
     * :meth:`FundsPort.release_remainder` — at the end, with the
       :class:`SubmissionOutcome`: completed or failed. Returns nothing.
 
@@ -245,7 +245,10 @@ class FundsPort(Protocol):
     async def account_stage_cost(
         self, context: SubmissionContext, stage_cost_usd: float
     ) -> None:
-        """After a stage completes: the stage's actual price, in dollars."""
+        """After a stage completes: what its providers billed, in dollars.
+
+        Not the payer's fact: that one is at the platform's tariff.
+        """
         ...
 
     async def release_remainder(

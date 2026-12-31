@@ -153,7 +153,7 @@ class RefusedError(StopError):
 
     def __init__(self, status: int, code: str | None, details: str) -> None:
         super().__init__(f"сервер відмовив: {status} {code or ''} {details}")
-        self.status, self.details = status, details
+        self.status, self.code, self.details = status, code, details
 
 
 # ── The list ───────────────────────────────────────────────────────
@@ -996,7 +996,15 @@ class Work:
         if not self.execute:
             return
         params = {"scope": self.args.scope}
-        done = await self.api.call("POST", f"{url}/compose", params=params)
+        # What was printed above is what the author agrees to pay at most.
+        if (units := found[self.args.scope]["price_units"]) is not None:
+            params["shown_price_units"] = units
+        try:
+            done = await self.api.call("POST", f"{url}/compose", params=params)
+        except RefusedError as exc:
+            if why := _COMPOSE_REFUSED.get(exc.code or ""):
+                raise StopError(why) from exc
+            raise
         self.say(f"+ у черзі: {len(done['queued'])}, {_units(done['price_units'])}")
         titles = {task["document_id"]: task["title"] for task in found["tasks"]}
         for skipped in done["skipped"]:
@@ -1074,6 +1082,13 @@ _SKIPPED: Final = {
     "task_busy": "із завданням іде інша робота",
     "task_not_ready": "завдання ще не оброблено",
     "author_edit": "діє правка автора, новий перелік — кнопкою завдання в панелі",
+}
+_COMPOSE_REFUSED: Final = {
+    "price_changed": (
+        "ціна змінилася, тож нічого не запущено: запустіть команду ще раз, "
+        "вона покаже нову"
+    ),
+    "insufficient_units": "бракує юнітів, нічого не запущено: ціна й залишок вище",
 }
 
 

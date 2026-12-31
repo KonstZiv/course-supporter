@@ -789,8 +789,8 @@ class TestThePriceShown:
 
         assert resp.status_code == 402, resp.text
 
-    @pytest.mark.parametrize("why", ["not_charged", "not_priced", "nothing_to_do"])
-    async def test_nothing_is_compared_without_a_charge_or_a_sum(
+    @pytest.mark.parametrize("why", ["not_charged", "nothing_to_do"])
+    async def test_nothing_is_compared_without_a_charge_or_a_task(
         self,
         client: Client,
         world: World,
@@ -807,16 +807,50 @@ class TestThePriceShown:
             monkeypatch.setattr(
                 charging, "charging_enabled", lambda settings=None: False
             )
-        if why == "not_priced":
-            prices = iter([Decimal("0.05"), None])
-            monkeypatch.setattr(
-                "course_supporter.homework.criteria_edit_service.preparation_e_usd",
-                lambda **_: next(prices),
-            )
 
         resp = await _post(client, node_id, "missing", shown_price_units=0)
 
         assert resp.status_code == 202, resp.text
+
+    @pytest.mark.parametrize("shown", [True, False])
+    async def test_one_unknown_price_starts_none_of_what_was_shown(
+        self,
+        client: Client,
+        world: World,
+        session_factory: Factory,
+        queue: MagicMock,
+        monkeypatch: pytest.MonkeyPatch,
+        shown: bool,
+    ) -> None:
+        """The guide of one task's section cannot be read at the press. A press
+        that names no price is what it was: the others' threshold, no more."""
+        node_id, tasks = await _section(session_factory, world, tasks=2)
+        account = await routes._author_account(session_factory, world)
+        await routes._units(session_factory, account, 1000)
+        price = (await _get(client, node_id))["missing"]["price_units"]
+        prices = iter([Decimal("0.05"), None])
+        monkeypatch.setattr(
+            "course_supporter.homework.criteria_edit_service.preparation_e_usd",
+            lambda **_: next(prices),
+        )
+
+        sent = {"shown_price_units": price} if shown else {}
+        resp = await _post(client, node_id, "missing", **sent)
+
+        if not shown:
+            assert resp.status_code == 202, resp.text
+            assert resp.json()["queued"] == _ids(tasks)
+            return
+        assert resp.status_code == 409, resp.text
+        assert resp.json()["detail"] == {
+            "code": "price_changed",
+            "details": {
+                "price_units": None,
+                "shown_price_units": price,
+                "available_units": 1000,
+            },
+        }
+        queue.enqueue_job.assert_not_awaited()
 
     async def test_each_task_costs_no_more_than_its_price_of_the_press(
         self,

@@ -482,8 +482,9 @@ async def compose_section_criteria(
       sum: nothing is queued. Where a price is unknown, the sum of the others
       is checked. An author with credit, or charging off, is not checked.
     * **409** ``price_changed`` when ``shown_price_units`` — the sum the author
-      saw — is below the present one: nothing is queued, as by the task's own
-      button. Not checked where a price is unknown.
+      saw — is below the present one, or the present one is unknown because one
+      of the chosen tasks has no price (``price_units: null``): nothing is
+      queued, as by the task's own button.
     * **404** ``Node not found``, as for the reading.
 
     Each task's price at this moment is the most an author without credit is

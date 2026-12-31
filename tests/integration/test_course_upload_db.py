@@ -1526,9 +1526,7 @@ async def test_a_long_wait_is_cut_to_a_minute_and_said(bench: Bench) -> None:
 # ── criteria ───────────────────────────────────────────────────────
 
 
-async def test_criteria_prints_the_reading_and_composes_on_execute(
-    bench: Bench,
-) -> None:
+async def _two_tasks_to_compose(bench: Bench) -> None:
     await bench.create()
     await bench.processed()
     for key in ("01.5", "01.6"):
@@ -1539,6 +1537,12 @@ async def test_criteria_prints_the_reading_and_composes_on_execute(
                 update(Job).where(Job.subject_id == task_id).values(status="complete")
             )
             await session.commit()
+
+
+async def test_criteria_prints_the_reading_and_composes_on_execute(
+    bench: Bench,
+) -> None:
+    await _two_tasks_to_compose(bench)
     before = len(bench.wire.writes)
 
     shown = await bench.run("criteria", "--section", "01")
@@ -1567,6 +1571,65 @@ async def test_criteria_prints_the_reading_and_composes_on_execute(
     assert "Складається зараз: 2" in again.text
     assert "+ у черзі: 0, 0 юнітів" in again.text
     assert "! «Позивний» пропущено: уже складається" in again.text
+
+
+@pytest.mark.parametrize("known", [True, False])
+async def test_criteria_names_the_sum_it_has_just_printed(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch, known: bool
+) -> None:
+    await _two_tasks_to_compose(bench)
+    if not known:
+        monkeypatch.setattr(
+            "course_supporter.homework.criteria_edit_service.preparation_e_usd",
+            lambda **_: None,
+        )
+    asked: list[dict[str, str]] = []
+
+    async def watch(request: httpx.Request, _: Any) -> None:
+        if request.method == "POST":
+            asked.append(dict(request.url.params))
+
+    bench.wire.fault = watch
+    done = await bench.run("criteria", "--section", "01", "--execute")
+
+    assert done.code == 0, done.text
+    [params] = asked
+    if known:
+        units = int(params.pop("shown_price_units"))
+        assert units > 0
+        assert f"Без критеріїв: 2, {units} юнітів" in done.text
+    else:
+        assert "Без критеріїв: 2, ціна невідома" in done.text
+    assert params == {"scope": "missing"}
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "words"),
+    [
+        (
+            409,
+            "price_changed",
+            "ціна змінилася, тож нічого не запущено: запустіть команду ще раз",
+        ),
+        (402, "insufficient_units", "бракує юнітів, нічого не запущено"),
+        (409, "SOMETHING_ELSE", "сервер відмовив: 409 SOMETHING_ELSE"),
+    ],
+)
+async def test_criteria_says_a_refusal_in_words(
+    bench: Bench, status: int, code: str, words: str
+) -> None:
+    await _two_tasks_to_compose(bench)
+
+    async def refuse(request: httpx.Request, _: Any) -> httpx.Response | None:
+        if request.method != "POST":
+            return None
+        return httpx.Response(status, json={"detail": {"code": code, "details": {}}})
+
+    bench.wire.fault = refuse
+    done = await bench.run("criteria", "--section", "01", "--execute")
+
+    assert done.code == course_upload.EXIT_STOPPED
+    assert words in done.text
 
 
 @pytest.mark.parametrize(

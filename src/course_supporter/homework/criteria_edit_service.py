@@ -851,18 +851,19 @@ class CriteriaEditService:
 
         A task without a price is not refused for it, as by its own button, and
         does not lift the threshold from the others: theirs is still checked.
-        ``shown_price_units`` is the sum the author saw; there is no sum to
-        compare it with while one of the prices is unknown.
+        ``shown_price_units`` is the sum the author saw; while one of the prices
+        is unknown there is no present sum, and that refuses it.
 
         Raises:
             UnitsRefusedError: the author cannot cover the known prices.
-            PriceChangedError: the sum is above the one shown.
+            PriceChangedError: the sum is above the one shown, or unknown.
         """
         known = sum(task.view.compose_price_units or 0 for task in tasks)
         quote = await self._section_quote(node, known)
         require_enough(quote, "the criteria lists of the section cannot be composed")
-        if price_of_all(tasks) is not None:
-            _require_price_shown(quote, shown_price_units)
+        _require_price_shown(
+            replace(quote, price_units=price_of_all(tasks)), shown_price_units
+        )
 
     async def _section_quote(self, node: CourseNode, price_units: int | None) -> Quote:
         root = await CourseNodeRepository(self._session).get_root_for(

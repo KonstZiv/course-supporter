@@ -46,8 +46,6 @@ from tests.integration.test_billing_quotes_routes_db import (
 )
 from tests.integration.test_billing_same_project_db import (
     course,  # noqa: F401 - the fixture: the recorded project behind the portal
-    project_world,  # noqa: F401 - the fixture it stands on
-    s3_client,  # noqa: F401 - the fixture: the real storage
     walk_through_the_doors,
 )
 from tests.integration.test_billing_shown_price_cap_db import (
@@ -58,6 +56,12 @@ from tests.integration.test_billing_shown_price_cap_db import (
     _taken,
     _zip,
     storage,  # noqa: F401 - the fixture: the storage and the queue of the doors
+)
+from tests.integration.test_project_review_e2e_db import (
+    s3_client,  # noqa: F401 - the fixture: the real storage
+)
+from tests.integration.test_project_review_e2e_db import (
+    world as project_world,  # noqa: F401 - the fixture ``course`` stands on
 )
 
 pytestmark = pytest.mark.requires_db

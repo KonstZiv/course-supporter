@@ -9,10 +9,12 @@ THE definition of "the highest price", read by everyone who prices or charges
 in units:
 
 * an estimate prices each step in :func:`top_window` (``cost_estimate.core``);
-* the payer's fact and the public numbers bring the register's rows to it
-  (:func:`platform_costs`; ``billing.charging``, ``billing.public_numbers``);
+* the payer's fact brings the register's rows to it (:func:`platform_costs`,
+  ``billing.charging``);
+* an estimate stored while the hour still priced it is brought by its steps
+  (:func:`platform_estimate`; ``billing.public_numbers``, ``billing.held``);
 * the calibration report puts both beside each other in it
-  (:func:`platform_estimate`, ``cost_estimate.report``).
+  (``cost_estimate.report``).
 
 A row or a step is brought by the window it was priced in: every price of a
 model, the cached input's too, is multiplied by the window's one multiplier

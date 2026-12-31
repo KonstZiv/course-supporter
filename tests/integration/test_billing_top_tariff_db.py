@@ -28,12 +28,18 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from structlog.testing import capture_logs
 
-from course_supporter.billing import charging, costs, earnings, estimates, funds
+from course_supporter.billing import charging, costs, earnings, estimates, funds, held
 from course_supporter.billing.kinds import ActionKind, MovementKind
 from course_supporter.billing.partner_report import partner_report
 from course_supporter.cost_kinds import TariffWindow
 from course_supporter.funds_port import SubmissionOutcome
-from course_supporter.storage.orm import ActionCostEstimate, ExternalServiceCall, Job
+from course_supporter.storage.orm import (
+    ActionCostEstimate,
+    AuthoredDocument,
+    ExternalServiceCall,
+    HomeworkSubmission,
+    Job,
+)
 from tests._helpers.billing_cleanup import drop_billing_of_tenant
 from tests._helpers.tariff_rows import DEEPSEEK, MOMENTS, move_to_window, sent_at
 from tests.integration import test_billing_charging_db as bil
@@ -199,6 +205,38 @@ class TestAReview:
             e for e in logs if e["event"] == "platform_tariff_model_not_in_catalog"
         ]
         assert (warned["log_level"], warned["model_id"]) == ("warning", "deepseek-gone")
+
+
+@pytest.mark.parametrize(
+    ("window", "needed"),
+    [
+        pytest.param(OFF_PEAK, 108, id="priced_by_the_hour"),
+        pytest.param(PEAK, bil.P, id="at_the_highest_price"),
+    ],
+)
+async def test_a_review_held_before_the_tariff_needs_what_its_start_will_ask(
+    session_factory: Factory, window: TariffWindow, needed: int
+) -> None:
+    """At the row's P it would start only to be refused again on every sweep."""
+    w = await bil.make_world(session_factory)
+    await _shown_price(session_factory, w)
+    step = {"model": DEEPSEEK, "window": window.value, "cost_usd": "0.05"}
+    async with session_factory() as session:
+        row = (
+            await session.scalars(
+                select(ActionCostEstimate).where(
+                    ActionCostEstimate.action_key == bil.key_of(w)
+                )
+            )
+        ).one()
+        row.breakdown = [{"step": "criteria_evaluation", **step}]
+        await session.flush()
+        submission = await session.get(HomeworkSubmission, w.submission_id)
+        assert submission is not None
+        task = await session.get(AuthoredDocument, submission.authored_document_id)
+        assert task is not None
+
+        assert await held.price_of_held(session, submission, task) == needed
 
 
 class TestAProcessing:

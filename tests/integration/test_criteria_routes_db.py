@@ -59,6 +59,7 @@ from course_supporter.homework.criteria_form import (
 )
 from course_supporter.homework.criteria_list_service import (
     CLAIM_SILENCE_LIMIT,
+    CriteriaComposer,
     CriteriaListService,
 )
 from course_supporter.homework.criteria_verdicts import item_scopes
@@ -1742,11 +1743,22 @@ async def _run_the_work(
     session_factory: async_sessionmaker[AsyncSession],
     queue: MagicMock,
     task_id: uuid.UUID,
-    composer: _Composer,
+    composer: CriteriaComposer,
 ) -> Job:
     """The queued composition job, run by the real task body and the real seam."""
     jobs = await _composition_jobs(session_factory, task_id)
     [job] = [job for job in jobs if job.status in IN_FLIGHT_STATUSES]
+    return await _run_the_job(session_factory, queue, job.id, task_id, composer)
+
+
+async def _run_the_job(
+    session_factory: async_sessionmaker[AsyncSession],
+    queue: MagicMock,
+    job_id: uuid.UUID,
+    task_id: uuid.UUID,
+    composer: CriteriaComposer,
+) -> Job:
+    """The same for one job by its id, whatever its state."""
     ctx = {
         "session_factory": session_factory,
         "stage_router": MagicMock(),
@@ -1763,9 +1775,9 @@ async def _run_the_work(
         "course_supporter.workers.criteria_compose.build_criteria_list_service",
         build,
     ):
-        await arq_compose_criteria(ctx, str(job.id), str(task_id))
+        await arq_compose_criteria(ctx, str(job_id), str(task_id))
     async with session_factory() as session:
-        done = await session.get(Job, job.id)
+        done = await session.get(Job, job_id)
     assert done is not None
     return done
 

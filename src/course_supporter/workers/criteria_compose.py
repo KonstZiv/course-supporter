@@ -14,7 +14,8 @@ What this body adds is only the road around it:
    and stays if none is. Either way the price of the moment the author asked
    (``price_units`` there) is the most the author is charged: the work may start
    hours later, at another price. The work has ``COMPOSITION_TIME_LIMIT`` from
-   the first start of its job; run again after that, it composes nothing.
+   the first start of its job; run again after that, or closed by a new request
+   meanwhile, it composes nothing.
 2. **Continue the waiting** — the same rule the author's edit follows
    (:func:`~course_supporter.homework.path_continuation.resume_awaiting_criteria`):
    students' works held for this list are put back in the queue. Usually there
@@ -84,7 +85,10 @@ async def arq_compose_criteria(
         )
     else:
         outcome = await service.get_or_compose(
-            document_id, price_cap_units=price_cap_units, deadline=deadline
+            document_id,
+            job_id=uuid.UUID(job_id),
+            price_cap_units=price_cap_units,
+            deadline=deadline,
         )
     if not isinstance(outcome, CriteriaInForce):
         stop = outcome.stop.value if outcome.stop is not None else None

@@ -78,12 +78,13 @@ from course_supporter.storage.course_node_repository import CourseNodeRepository
 from course_supporter.storage.orm import (
     AuthoredDocument,
     BillingMovement,
+    BillingReservation,
     CourseNode,
     HomeworkSubmission,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Collection
 
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -798,6 +799,27 @@ async def preparation_ended(
             await session.commit()
     except Exception:
         logger.exception("billing_preparation_end_failed", key=charge.action_key)
+
+
+async def preparations_held(
+    session: AsyncSession, action_keys: Collection[str]
+) -> dict[str, int]:
+    """The units in the active reserves of these preparations, by action key.
+
+    A preparation without an active reserve is absent. Asked of the ones nobody
+    carries out any more: their units are not among the available ones until
+    the next work takes the reserve over or somebody releases it.
+    """
+    if not action_keys:
+        return {}
+    rows = await session.execute(
+        select(BillingReservation.action_key, BillingReservation.units).where(
+            BillingReservation.action_kind == ActionKind.TASK_PREPARATION.value,
+            BillingReservation.action_key.in_(action_keys),
+            BillingReservation.state == ReservationState.ACTIVE.value,
+        )
+    )
+    return {key: units for key, units in rows.tuples()}
 
 
 # ── What the student is told (notification 6.3) ───────────────────────

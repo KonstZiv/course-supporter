@@ -233,7 +233,9 @@ async def compose_criteria(
       current reading (``status = "composing"``); nothing is queued. A
       composition nobody carries out any more — its claim is silent, its job is
       past its time (``claim_is_abandoned``, ``composition_is_lost``) — is not
-      "being composed": the request queues a new one in its place.
+      "being composed": the request closes it and queues a new one in its place,
+      unless it has come back meanwhile. The units in the reserve it left are
+      the author's to spend on this request: they count as available.
     * Otherwise, if the author can pay for it, one composition is queued and
       the answer is **202** with
       ``status = "composing"``. It is truthful at once, not after the worker
@@ -279,12 +281,16 @@ async def compose_criteria(
         raise _task_busy(document_id)
     try:
         await service.require_units_to_compose(
-            document_id, ask.view, shown_price_units=shown_price_units
+            document_id, ask, shown_price_units=shown_price_units
         )
     except UnitsRefusedError as exc:
         raise HTTPException(status_code=402, detail=exc.detail_body()) from exc
     except PriceChangedError as exc:
         raise HTTPException(status_code=409, detail=exc.detail_body()) from exc
+    if not await service.close_lost(document_id, ask.left):
+        # The composition taken for lost has come back: it is the one under way.
+        await session.rollback()
+        return _response(await service.read(document_id))
     try:
         await enqueue_criteria_composition(
             redis=arq,
@@ -295,7 +301,6 @@ async def compose_criteria(
             # stays one composition, whoever asks for it first.
             again=ask.view.in_force is not None,
             price_units=ask.view.compose_price_units,
-            in_place_of=ask.lost_job_id,
         )
     except IntegrityError as exc:
         # Another job took the task's one slot between the read and the insert.
@@ -504,6 +509,11 @@ async def compose_section_criteria(
     wanted = [(task.document.id, task) for task in chosen]
     queued: dict[uuid.UUID, SectionTask] = {}
     for document_id, task in wanted:
+        if not await service.close_lost(document_id, task.left):
+            # The composition taken for lost has come back.
+            await session.rollback()
+            skipped[document_id] = SkipReason.COMPOSING
+            continue
         try:
             await enqueue_criteria_composition(
                 redis=arq,
@@ -512,7 +522,6 @@ async def compose_section_criteria(
                 authored_document_id=document_id,
                 again=task.view.in_force is not None,
                 price_units=task.view.compose_price_units,
-                in_place_of=task.lost_job_id,
             )
         except IntegrityError:
             # Another job took the task's one slot since the reading.

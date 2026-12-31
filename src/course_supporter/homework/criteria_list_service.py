@@ -25,6 +25,7 @@ Interface:
     :func:`build_criteria_list_service` — the production wiring.
     :func:`claim_is_abandoned` — the one rule for a claim whose claimer is gone.
     :func:`composition_is_lost` — the same for the job of a composition.
+    :func:`charge_key` — the key a composition reserves and is charged by.
     :func:`recorded_stop` — how a task's last composition gave up, which the
     author's reading of a task without a list states (task 09b).
 
@@ -71,6 +72,15 @@ The end of a composition (M-71):
     limit, or whose claim has fallen silent, is lost (:func:`composition_is_lost`):
     the author's reading says so, and the button makes a new job in its place.
 
+    A lost job may come back: the queue hands it over again, or its worker was
+    only stuck. Whoever is first goes on, under one lock — on the job's row. The
+    button closes the job only if it is still lost once the lock is taken
+    (``CriteriaEditService.close_lost``). The composition takes the same lock in
+    the transaction of every step another one would have to respect: to claim,
+    take over or renew a claim, to settle the charge, to store the list. A job
+    closed meanwhile calls no model, stores nothing (``superseded``) and leaves
+    the reserve alone: it is the next job's, or released already.
+
 Composing again (M-67):
     A list in force is composed again only when the author asks, whatever has
     changed around the task since. Until the new list is stored the old one is
@@ -94,9 +104,10 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Final, Protocol
 
@@ -113,6 +124,7 @@ from course_supporter.billing.funds import (
 )
 from course_supporter.config import get_settings
 from course_supporter.cost_estimate.hooks import shadow_task_preparation
+from course_supporter.cost_estimate.shadow import preparation_key
 from course_supporter.criteria_kinds import CriteriaLayer
 from course_supporter.criteria_list_state import CriteriaListState
 from course_supporter.homework.composition_input import (
@@ -304,8 +316,8 @@ class UnavailableReason(StrEnum):
     """Another job's composition did not finish within the wait."""
 
     SUPERSEDED = "superseded"
-    """The list the author asked for again was not stored — the task, its list
-    or the request itself changed meanwhile."""
+    """The request does not hold any more: its job was closed, or — for a list
+    asked for again — the task or its list changed while the model answered."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -492,6 +504,30 @@ def recorded_stop(failure_reason: str | None) -> LadderStop | None:
         return None
 
 
+_CHARGED_KIND: Final = "criteria_decomposition"
+
+
+def charge_key(
+    authored_document_id: uuid.UUID,
+    content_hash: str,
+    *,
+    again: uuid.UUID | None = None,
+) -> str:
+    """The key a composition reserves and is charged by.
+
+    The first list of a version has one key, whoever composes it: a job made in
+    the place of a lost one takes over its reserve. A list composed again is an
+    action of its own, by the job that was asked for it (``again``).
+    """
+    return preparation_key(
+        authored_document_id, _charged_as(content_hash, again), _CHARGED_KIND
+    )
+
+
+def _charged_as(content_hash: str, again: uuid.UUID | None) -> str:
+    return content_hash if again is None else f"{content_hash}:{again}"
+
+
 def _edit_applies(document: AuthoredDocument, override: TaskCriteriaOverride) -> bool:
     return override.deleted_at is None and _is_current(override, document)
 
@@ -520,8 +556,8 @@ class _Snapshot:
     ``content_hash`` and ``task_type`` are the document's, taken once they are
     known to be set: they are the version key a claim is made for.
     ``charged_as`` is the version part of the composition's charge
-    (``cost_estimate.shadow.preparation_key``): the content hash alone for the
-    first list of a version, so that it is paid for once, whoever composes it.
+    (:func:`charge_key`). ``job_id`` — the author's request that is being carried
+    out, the row every step locks; None without one.
     ``price_cap_units`` is the price the author agreed to; None for a job queued
     before prices were kept or while the price could not be told
     (``billing.funds.preparation_started``). ``deadline`` — when the call is
@@ -537,6 +573,7 @@ class _Snapshot:
     node_final: NodeSummaryFinal | None
     root_final: NodeSummaryFinal | None
     now: datetime
+    job_id: uuid.UUID | None = None
     price_cap_units: int | None = None
     deadline: datetime | None = None
 
@@ -572,6 +609,10 @@ class _Claim:
 
     list_id: uuid.UUID
     claimed_at: datetime
+
+
+class _JobClosedError(Exception):
+    """The job being carried out is not in flight any more: nothing to go on for."""
 
 
 class CriteriaListService:
@@ -614,6 +655,7 @@ class CriteriaListService:
         self,
         authored_document_id: uuid.UUID,
         *,
+        job_id: uuid.UUID | None = None,
         price_cap_units: int | None = None,
         deadline: datetime | None = None,
     ) -> CriteriaInForce | CriteriaUnavailable:
@@ -624,6 +666,8 @@ class CriteriaListService:
 
         Args:
             authored_document_id: The task.
+            job_id: The author's request; once its job is closed, nothing is
+                composed for it.
             price_cap_units: The price the author agreed to; a composition made
                 here is charged no more.
             deadline: When a composition made here is cut off.
@@ -647,8 +691,14 @@ class CriteriaListService:
         )
         if in_force is not None:
             return in_force
-        return await self._compose_missing(
-            replace(snapshot, price_cap_units=price_cap_units, deadline=deadline)
+        return await self._unless_closed(
+            self._compose_missing,
+            replace(
+                snapshot,
+                job_id=job_id,
+                price_cap_units=price_cap_units,
+                deadline=deadline,
+            ),
         )
 
     async def compose_again(
@@ -699,7 +749,8 @@ class CriteriaListService:
                 return stored
         snapshot = replace(
             snapshot,
-            charged_as=f"{snapshot.content_hash}:{job_id}",
+            charged_as=_charged_as(snapshot.content_hash, job_id),
+            job_id=job_id,
             price_cap_units=price_cap_units,
             deadline=deadline,
         )
@@ -708,8 +759,20 @@ class CriteriaListService:
             and old.state == CriteriaListState.READY
             and _is_current(old, snapshot.document)
         ):
-            return await self._compose_in_place_of(old, snapshot, job_id=job_id)
-        return await self._compose_missing(snapshot)
+            return await self._unless_closed(self._compose_in_place_of, snapshot)
+        return await self._unless_closed(self._compose_missing, snapshot)
+
+    async def _unless_closed(
+        self,
+        compose: Callable[
+            [_Snapshot], Awaitable[CriteriaInForce | CriteriaUnavailable]
+        ],
+        snapshot: _Snapshot,
+    ) -> CriteriaInForce | CriteriaUnavailable:
+        try:
+            return await compose(snapshot)
+        except _JobClosedError:
+            return self._unavailable(snapshot.document.id, UnavailableReason.SUPERSEDED)
 
     async def _compose_missing(
         self, snapshot: _Snapshot
@@ -766,6 +829,28 @@ class CriteriaListService:
             now=await _database_now(session),
         )
 
+    # ── The job being carried out ───────────────────────────────────
+
+    async def _locked_status(
+        self, session: AsyncSession, snapshot: _Snapshot
+    ) -> str | None:
+        """The status of the job, its row locked until ``session`` commits.
+
+        None without a job: a composition nobody asked for by one.
+        """
+        if snapshot.job_id is None:
+            return None
+        job = await JobRepository(session).lock(snapshot.job_id)
+        return job.status if job is not None else "failed"
+
+    async def _require_in_flight(
+        self, session: AsyncSession, snapshot: _Snapshot
+    ) -> None:
+        """Lock the job's row and go on only while the job is in flight."""
+        status = await self._locked_status(session, snapshot)
+        if status is not None and status not in IN_FLIGHT_STATUSES:
+            raise _JobClosedError
+
     # ── Claiming ────────────────────────────────────────────────────
 
     async def _claim(
@@ -780,6 +865,7 @@ class CriteriaListService:
         """
         document, release = snapshot.document, snapshot.live
         async with self._session_factory() as session:
+            await self._require_in_flight(session, snapshot)
             repo = TaskCriteriaListRepository(session)
             if release is not None:
                 await repo.release(release.id)
@@ -806,9 +892,10 @@ class CriteriaListService:
         return claim
 
     async def _take_over(
-        self, live: TaskCriteriaList, authored_document_id: uuid.UUID
+        self, live: TaskCriteriaList, snapshot: _Snapshot
     ) -> datetime | None:
         async with self._session_factory() as session:
+            await self._require_in_flight(session, snapshot)
             claimed_at = await TaskCriteriaListRepository(session).take_over(
                 live.id, seen_claimed_at=live.claimed_at
             )
@@ -816,7 +903,7 @@ class CriteriaListService:
         if claimed_at is not None:
             logger.warning(
                 "criteria_list_claim_taken_over",
-                authored_document_id=str(authored_document_id),
+                authored_document_id=str(snapshot.document.id),
                 list_id=str(live.id),
                 abandoned_claim_at=live.claimed_at.isoformat(),
             )
@@ -830,7 +917,7 @@ class CriteriaListService:
         document = snapshot.document
         claim = _Claim(list_id, claimed_at)
         stop = asyncio.Event()
-        heartbeat = asyncio.create_task(self._heartbeat(claim, stop))
+        heartbeat = asyncio.create_task(self._heartbeat(claim, stop, snapshot))
         try:
             try:
                 composed = await self._ask_the_model(snapshot)
@@ -854,10 +941,14 @@ class CriteriaListService:
             raise
 
         async with self._session_factory() as session:
-            stored = await TaskCriteriaListRepository(session).mark_ready(
-                list_id, claimed_at=claim.claimed_at, **composed.as_stored()
-            )
+            closed = await self._locked_status(session, snapshot) == "failed"
+            stored = not closed and await TaskCriteriaListRepository(
+                session
+            ).mark_ready(list_id, claimed_at=claim.claimed_at, **composed.as_stored())
             await session.commit()
+        if closed:
+            self._write_refused(document.id, list_id)
+            raise _JobClosedError
         if not stored:
             # The claim was taken over while the model was answering; the list
             # belongs to the new claimer, and this answer is not written.
@@ -866,10 +957,13 @@ class CriteriaListService:
         return self._stored(document.id, list_id, composed)
 
     async def _compose_in_place_of(
-        self, old: TaskCriteriaList, snapshot: _Snapshot, *, job_id: uuid.UUID
+        self, snapshot: _Snapshot
     ) -> CriteriaInForce | CriteriaUnavailable:
-        """Compose a new list while ``old`` is in force, then swap the two."""
-        document_id = snapshot.document.id
+        """Compose a new list while the live one is in force, then swap the two."""
+        document_id, old = snapshot.document.id, snapshot.live
+        assert old is not None  # the caller's condition
+        async with self._session_factory() as session:
+            await self._require_in_flight(session, snapshot)
         try:
             composed = await self._ask_the_model(snapshot)
         except LadderExhaustedError as exc:
@@ -883,11 +977,10 @@ class CriteriaListService:
                 document_id, UnavailableReason.COMPOSITION_FAILED, stop=exc.stop
             )
         async with self._session_factory() as session:
-            job = await JobRepository(session).get_by_id(job_id)
-            withdrawn = job is not None and job.status not in IN_FLIGHT_STATUSES
+            status = await self._locked_status(session, snapshot)
             new_id = (
                 None
-                if withdrawn
+                if status not in IN_FLIGHT_STATUSES
                 else await TaskCriteriaListRepository(session).replace_ready(
                     old.id, form_version=CRITERIA_FORM_VERSION, **composed.as_stored()
                 )
@@ -902,8 +995,9 @@ class CriteriaListService:
         """Read the input, reserve, call the model and settle the call's fact.
 
         A failure releases the reserve and is raised; a call cut off by the
-        deadline is one, of the kind that may pass. A cancelled job keeps the
-        reserve: the job that runs the composition again settles it.
+        deadline is one, of the kind that may pass. A cancelled call keeps the
+        reserve: the job that runs the composition again settles it. A job closed
+        while the model answered leaves it to whom it belongs now (:meth:`_end`).
         """
         document = snapshot.document
         async with self._session_factory() as session:
@@ -919,7 +1013,7 @@ class CriteriaListService:
             task_chars = criteria_decomposition_task_chars(given)
             # Never raises; its own transaction (cost_estimate/shadow.py).
             await shadow_task_preparation(
-                kind="criteria_decomposition",
+                kind=_CHARGED_KIND,
                 authored_document_id=document.id,
                 version=snapshot.charged_as,
                 task_chars=task_chars,
@@ -931,7 +1025,7 @@ class CriteriaListService:
             charge = await preparation_started(
                 self._session_factory,
                 document=document,
-                kind="criteria_decomposition",
+                kind=_CHARGED_KIND,
                 version=snapshot.charged_as,
                 task_chars=task_chars,
                 price_cap_units=snapshot.price_cap_units,
@@ -943,12 +1037,12 @@ class CriteriaListService:
             async with asyncio.timeout(left):
                 composition = await self._composer.compose(**asdict(given))
         except TimeoutError as exc:
-            await preparation_ended(self._session_factory, charge, fact_usd=None)
+            await self._end(snapshot, charge, fact_usd=None)
             raise _out_of_time() from exc
         except Exception:
-            await preparation_ended(self._session_factory, charge, fact_usd=None)
+            await self._end(snapshot, charge, fact_usd=None)
             raise
-        await self._charge_composition(charge)
+        await self._charge_composition(snapshot, charge)
         return _Composed(given, composition, prompt_hash, snapshot.concepts_available)
 
     @staticmethod
@@ -985,15 +1079,37 @@ class CriteriaListService:
             list_id=str(list_id),
         )
 
-    async def _charge_composition(self, charge: PreparationCharge | None) -> None:
+    async def _charge_composition(
+        self, snapshot: _Snapshot, charge: PreparationCharge | None
+    ) -> None:
         """Settle the composition's fact: this job's calls of the stage (BIL-E)."""
         job_id = get_current_job_id()
         if charge is None or job_id is None:
-            await preparation_ended(self._session_factory, charge, fact_usd=None)
+            await self._end(snapshot, charge, fact_usd=None)
             return
         async with self._session_factory() as session:
-            fact = await job_fact_usd(session, job_id, action="criteria_decomposition")
-        await preparation_ended(self._session_factory, charge, fact_usd=fact)
+            fact = await job_fact_usd(session, job_id, action=_CHARGED_KIND)
+        await self._end(snapshot, charge, fact_usd=fact)
+
+    async def _end(
+        self,
+        snapshot: _Snapshot,
+        charge: PreparationCharge | None,
+        *,
+        fact_usd: Decimal | None,
+    ) -> None:
+        """Settle or release the reserve, unless the job was closed meanwhile.
+
+        The job's row stays locked until the reserve is dealt with: a request
+        that closes the job either finds it done or is respected here.
+        """
+        if charge is None:
+            return
+        async with self._session_factory() as session:
+            if await self._locked_status(session, snapshot) == "failed":
+                logger.warning("criteria_charge_left_to_next", key=charge.action_key)
+                return
+            await preparation_ended(self._session_factory, charge, fact_usd=fact_usd)
 
     async def _fail(self, claim: _Claim, reason: str) -> None:
         async with self._session_factory() as session:
@@ -1008,16 +1124,25 @@ class CriteriaListService:
             recorded=recorded,
         )
 
-    async def _heartbeat(self, claim: _Claim, stop: asyncio.Event) -> None:
-        """Renew the claim every interval until stopped, or until it is lost."""
+    async def _heartbeat(
+        self, claim: _Claim, stop: asyncio.Event, snapshot: _Snapshot
+    ) -> None:
+        """Renew the claim every interval until stopped, or until it is lost.
+
+        A job closed meanwhile has lost it too: its claim falls silent, and the
+        next job takes it over.
+        """
         interval = self._heartbeat_interval.total_seconds()
         while not await _stopped_within(stop, interval):
             try:
                 async with self._session_factory() as session:
+                    await self._require_in_flight(session, snapshot)
                     renewed = await TaskCriteriaListRepository(session).renew(
                         claim.list_id, claimed_at=claim.claimed_at
                     )
                     await session.commit()
+            except _JobClosedError:
+                renewed = None
             except Exception as exc:
                 # A missed beat, not a lost claim: the next one tries again,
                 # and only a claim silent for the whole limit is abandoned.
@@ -1028,8 +1153,8 @@ class CriteriaListService:
                 )
                 continue
             if renewed is None:
-                # Taken over: the claim is somebody else's, and this claimer's
-                # final write will be refused.
+                # Taken over, or the job is closed: the claim is somebody else's,
+                # and this claimer's final write will be refused.
                 logger.warning(
                     "criteria_list_heartbeat_lost", list_id=str(claim.list_id)
                 )
@@ -1077,7 +1202,7 @@ class CriteriaListService:
             if claim_is_abandoned(
                 row.claimed_at, now, abandoned_after=self._abandoned_after
             ):
-                claimed_at = await self._take_over(row, document_id)
+                claimed_at = await self._take_over(row, snapshot)
                 if claimed_at is not None:
                     return await self._compose(snapshot, row.id, claimed_at)
                 continue  # taken over by another composition: wait

@@ -36,6 +36,10 @@ The rules:
       composition its worker left is not under way
       (``criteria_list_service.composition_is_lost``): it is one that gave up
       for a reason that may pass, and a new request takes its place.
+    * What a lost composition left does not stand in the way of the next one: the
+      units in its reserve count as available for the request (:class:`Left`),
+      and the request closes its job under the lock the composition itself
+      respects (:meth:`CriteriaEditService.close_lost`).
     * What the database says of a task is read once, for all the rules
       together (:class:`_Facts`), and for many tasks at once: the status, what
       a request to compose does and its price are the same rules whoever asks —
@@ -81,11 +85,13 @@ from typing import TYPE_CHECKING, Any, Final
 
 from sqlalchemy import func, select
 
+from course_supporter.billing import charging
 from course_supporter.billing.charging import price_of
 from course_supporter.billing.estimates import (
     criteria_decomposition_task_chars,
     preparation_e_usd,
 )
+from course_supporter.billing.funds import preparations_held
 from course_supporter.billing.kinds import ActionKind
 from course_supporter.billing.quotes import (
     Quote,
@@ -120,6 +126,7 @@ from course_supporter.homework.criteria_list_service import (
     CRITERIA_TASK_TYPES,
     CriteriaInForce,
     UnavailableReason,
+    charge_key,
     choose_in_force,
     claim_is_abandoned,
     composition_is_lost,
@@ -327,6 +334,12 @@ Total over :class:`CriteriaReasonCode`, and guarded below: a reason without
 an advice would reach the author as a state with nothing to do about it.
 """
 
+_NO_USE_TO_REPEAT: Final = frozenset(
+    {CriteriaReasonCode.LIMIT_REACHED, CriteriaReasonCode.COMPOSITION_ERROR}
+)
+"""The endings the same input meets again: a section's button passes such a task
+over, only the task's own button tries it once more."""
+
 _unadvised = set(CriteriaReasonCode) - set(NOT_COMPOSED_MESSAGES)
 if _unadvised:  # pragma: no cover — test-locked
     msg = f"Reason codes without an advice: {sorted(c.value for c in _unadvised)}"
@@ -425,7 +438,8 @@ class _Facts:
     ``context`` is None while the task has no ready summary: there is nothing
     to compose from. ``earlier`` is read only when nothing is in force.
     ``job`` is the one in flight; ``again`` — the last request for a new list,
-    in flight or long over.
+    in flight or long over. ``held`` — the units in active reserves of the task's
+    compositions, by the key of the charge.
     """
 
     live: TaskCriteriaList | None
@@ -439,6 +453,7 @@ class _Facts:
     node_final: NodeSummaryFinal | None
     root_final: NodeSummaryFinal | None
     earlier: EarlierCriteria | None
+    held: Mapping[str, int]
     charging_enabled: bool
     now: datetime
 
@@ -456,6 +471,15 @@ class _Facts:
         ):
             return None
         return job
+
+    @property
+    def unfinished(self) -> Job | None:
+        """The last request nobody carried to its end: :attr:`lost`, or one for a
+        new list that was closed as such before the author asked again."""
+        if self.lost is not None:
+            return self.lost
+        again = self.again
+        return again if again is not None and _closed_as_lost(again) else None
 
     @property
     def _composition(self) -> Job | None:
@@ -516,16 +540,34 @@ class ComposeAction(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
-class ComposeAsk:
-    """What :meth:`CriteriaEditService.compose_asked` decided, and the reading.
+class Left:
+    """What an earlier composition, carried to its end by nobody, left behind.
 
-    ``lost_job_id`` — the request nobody carries out, whose place the new one
-    takes (``enqueue.enqueue_criteria_composition``).
+    Attributes:
+        job_id: Its job, still in flight by its row: closed when the new one is
+            queued (:meth:`CriteriaEditService.close_lost`).
+        reserve: The key of its reserve, if the new composition will not take it
+            over — it has another key; released together with the closing.
+        units: The units in its reserve, whichever happens to it: the author
+            does not see them among the available ones, and the new composition
+            may count on them.
     """
+
+    job_id: uuid.UUID | None = None
+    reserve: str | None = None
+    units: int = 0
+
+
+_NOTHING_LEFT: Final = Left()
+
+
+@dataclass(frozen=True, slots=True)
+class ComposeAsk:
+    """What :meth:`CriteriaEditService.compose_asked` decided, and the reading."""
 
     action: ComposeAction
     view: CriteriaView
-    lost_job_id: uuid.UUID | None = None
+    left: Left = _NOTHING_LEFT
 
 
 class ComposeScope(StrEnum):
@@ -565,18 +607,21 @@ class SectionTask:
         document: The task.
         view: Its reading, without the count of its reviews.
         action: What ``compose_asked(again=True)`` answers for it now.
-        lost_job_id: See :class:`ComposeAsk`.
+        left: What an earlier composition of it left behind.
     """
 
     document: AuthoredDocument
     view: CriteriaView
     action: ComposeAction
-    lost_job_id: uuid.UUID | None = None
+    left: Left = _NOTHING_LEFT
 
     def in_scope(self, scope: ComposeScope) -> bool:
         """Is the task one ``scope`` is about — whether or not it can be composed?"""
         if scope is ComposeScope.MISSING:
-            return self.view.in_force is None
+            return (
+                self.view.in_force is None
+                and self.view.reason_code not in _NO_USE_TO_REPEAT
+            )
         return self.view.input_changed is True
 
     @property
@@ -594,7 +639,9 @@ class CriteriaSection:
     Attributes:
         tasks: In the order the course's tree shows them.
         charging_enabled: Will the compositions be charged to the author.
-        available_units: What the author has; None while nothing is charged.
+        available_units: What the author has, the units left in the reserves of
+            the lost compositions both buttons would replace included; None
+            while nothing is charged.
     """
 
     tasks: tuple[SectionTask, ...]
@@ -766,12 +813,49 @@ class CriteriaEditService:
                 "the task has no ready summary yet — its text is not processed, "
                 "so there is nothing to compose a list from",
             )
-        return ComposeAsk(action, view, facts.lost.id if facts.lost else None)
+        return ComposeAsk(action, view, _left_behind(task, facts, view))
+
+    async def close_lost(self, authored_document_id: uuid.UUID, left: Left) -> bool:
+        """Make way for a new composition; False when the lost one came back.
+
+        Under the lock the composition itself takes at each of its steps
+        (``criteria_list_service``, "The end of a composition"): the job is
+        judged once more and, still lost, closed — as the worker's start closes
+        a stranded one, without an ``error_category``. A reserve the new
+        composition will not take over is released with it, so the lost one,
+        should it come back, has nothing to be paid from.
+
+        Writes in the caller's transaction: the caller commits it with the new
+        job, or rolls back — on False too, to let the row go.
+        """
+        if left.job_id is not None:
+            jobs = JobRepository(self._session)
+            job = await jobs.lock(left.job_id)
+            if job is None or job.status not in IN_FLIGHT_STATUSES:
+                return False
+            attempts = await TaskCriteriaListRepository(self._session).latest_attempts(
+                [authored_document_id]
+            )
+            claim = attempts.get(authored_document_id)
+            if not composition_is_lost(job, claim=claim, now=await self._now()):
+                return False
+            await jobs.update_status(
+                job.id,
+                "failed",
+                error_message="Closed by a new request: nobody carried it out.",
+            )
+        if left.reserve is not None:
+            await charging.fail(
+                self._session,
+                action_kind=ActionKind.TASK_PREPARATION,
+                action_key=left.reserve,
+            )
+        return True
 
     async def require_units_to_compose(
         self,
         authored_document_id: uuid.UUID,
-        view: CriteriaView,
+        ask: ComposeAsk,
         *,
         shown_price_units: int | None = None,
     ) -> None:
@@ -780,8 +864,9 @@ class CriteriaEditService:
         Composing from the author's button is the author's own action
         (``charging.threshold_applies``, ``own_action=True``): an author
         without credit starts it only when ``available >= P``, P the price the
-        reading shows (``view.compose_price_units``). An author with credit is
-        never stopped; with charging off, nothing is checked.
+        reading shows (``view.compose_price_units``). The units a lost
+        composition left in its reserve count as available. An author with
+        credit is never stopped; with charging off, nothing is checked.
 
         ``shown_price_units`` is the price the author saw on the button, if the
         surface sends it. The price depends on the hour, and a dearer work is
@@ -792,11 +877,16 @@ class CriteriaEditService:
                 **402** ``insufficient_units``, as a submission's refusal).
             PriceChangedError: P is above the price shown, or unknown (**409**).
         """
-        if not view.charging_enabled:
+        if not ask.view.charging_enabled:
             return
         task = await self._require_text_task(authored_document_id)
-        quote = await self._author_quote(
-            task.tenant_id, task.document.course_root_id, view.compose_price_units
+        quote = _with_units_left(
+            await self._author_quote(
+                task.tenant_id,
+                task.document.course_root_id,
+                ask.view.compose_price_units,
+            ),
+            ask.left.units,
         )
         require_enough(quote, "the criteria list cannot be composed")
         _require_price_shown(quote, shown_price_units)
@@ -834,12 +924,19 @@ class CriteriaEditService:
             known = facts[document.id]
             view = _view_of(tasks[document.id], known)
             action = _compose_action(view, known, again=True)
-            lost = known.lost.id if known.lost else None
-            rows.append(SectionTask(document, view, action, lost))
-        return CriteriaSection(
-            tasks=tuple(rows),
-            charging_enabled=quote.charging_enabled,
-            available_units=quote.available_units if quote.charging_enabled else None,
+            left = _left_behind(tasks[document.id], known, view)
+            rows.append(SectionTask(document, view, action, left))
+        section = CriteriaSection(tuple(rows), quote.charging_enabled, None)
+        if not section.charging_enabled:
+            return section
+        left_units = sum(
+            task.left.units
+            for scope in ComposeScope
+            for task in section.to_compose(scope)
+        )
+        return replace(
+            section,
+            available_units=_with_units_left(quote, left_units).available_units,
         )
 
     async def require_units_for_section(
@@ -853,6 +950,8 @@ class CriteriaEditService:
 
         A task without a price is not refused for it, as by its own button, and
         does not lift the threshold from the others: theirs is still checked.
+        What the lost compositions of ``tasks`` left in their reserves counts as
+        available.
         ``shown_price_units`` is the sum the author saw; while one of the prices
         is unknown there is no present sum, and that refuses it.
 
@@ -861,7 +960,10 @@ class CriteriaEditService:
             PriceChangedError: the sum is above the one shown, or unknown.
         """
         known = sum(task.view.compose_price_units or 0 for task in tasks)
-        quote = await self._section_quote(node, known)
+        quote = _with_units_left(
+            await self._section_quote(node, known),
+            sum(task.left.units for task in tasks),
+        )
         require_enough(quote, "the criteria lists of the section cannot be composed")
         _require_price_shown(
             replace(quote, price_units=price_of_all(tasks)), shown_price_units
@@ -1006,8 +1108,17 @@ class CriteriaEditService:
             ],
         )
         quote = await self._author_quote(tenant_id, documents[0].course_root_id, None)
-        # The database's clock, the one ``claimed_at`` is written by.
-        now = (await session.execute(select(func.now()))).scalar_one()
+        held = await preparations_held(
+            session,
+            {charge_key(task.document.id, task.content_hash) for task in tasks}
+            | {
+                _charge_key_of(job, document)
+                for document in documents
+                for job in (jobs.get(document.id), again.get(document.id))
+                if job is not None
+            },
+        )
+        now = await self._now()
         return {
             document.id: _Facts(
                 live=live.get(document.id),
@@ -1021,11 +1132,17 @@ class CriteriaEditService:
                 node_final=finals[document.id][0],
                 root_final=finals[document.id][1],
                 earlier=earlier.get(document.id),
+                held=held,
                 charging_enabled=quote.charging_enabled,
                 now=now,
             )
             for document in documents
         }
+
+    async def _now(self) -> datetime:
+        """The database's clock, the one ``claimed_at`` is written by."""
+        now: datetime = (await self._session.execute(select(func.now()))).scalar_one()
+        return now
 
 
 def _view_of(task: _Task, facts: _Facts) -> CriteriaView:
@@ -1112,6 +1229,66 @@ def _compose_action(view: CriteriaView, facts: _Facts, *, again: bool) -> Compos
     return ComposeAction.QUEUE
 
 
+def _charge_key_of(job: Job, document: AuthoredDocument) -> str:
+    """The key the composition of ``job`` reserves by.
+
+    A job queued before the version was kept with it is of the present one.
+    """
+    asked = job.input_params or {}
+    return charge_key(
+        document.id,
+        asked.get("content_hash") or document.content_hash or "",
+        again=job.id if asked.get("again") else None,
+    )
+
+
+def _left_behind(task: _Task, facts: _Facts, view: CriteriaView) -> Left:
+    """What the last composition of the task, carried out by nobody, left.
+
+    The first list of a version has one key whoever composes it, so a reserve
+    found under it is the one the new composition will take over: it is not
+    released — reserved again by the same key, it would stay released, and the
+    composition would cost nothing. Any other key is nobody's to come back to.
+    """
+    taken_over = (
+        charge_key(task.document.id, task.content_hash)
+        if view.in_force is None
+        else None
+    )
+    job = facts.unfinished
+    theirs = _charge_key_of(job, task.document) if job is not None else None
+    released = theirs if theirs != taken_over and theirs in facts.held else None
+    return Left(
+        job_id=facts.lost.id if facts.lost is not None else None,
+        reserve=released,
+        units=sum(facts.held.get(key, 0) for key in (taken_over, released) if key),
+    )
+
+
+def _with_units_left(quote: Quote, units: int) -> Quote:
+    """``quote`` for an author who has ``units`` more, left by lost compositions."""
+    if not units:
+        return quote
+    missing = quote.missing_units
+    if missing is not None:
+        missing = max(0, missing - units)
+    return replace(
+        quote,
+        available_units=(quote.available_units or 0) + units,
+        missing_units=missing,
+        enough=quote.enough or missing == 0,
+    )
+
+
+def _closed_as_lost(job: Job) -> bool:
+    """Was the job closed because nobody carried it out?
+
+    By the worker's start or by a new request: they alone fail a job without a
+    category, the seam gives every failure of a body one.
+    """
+    return job.status == "failed" and job.error_category is None
+
+
 def _price_units(given: CompositionInput) -> int | None:
     """P of composing from ``given``: the price shown, the threshold, the cap.
 
@@ -1155,8 +1332,8 @@ def _why_not_again(task: _Task, facts: _Facts) -> CriteriaReasonCode | None:
 
     From the last job with ``again`` (``workers/criteria_compose.py``): a
     failed job broke on a defect — unless nobody carried it to its end: a job
-    still in flight and lost, or one the worker's start closed, which alone
-    fails a job without a category; a finished one says in its result how the
+    still in flight and lost, or one closed as such (:func:`_closed_as_lost`); a
+    finished one says in its result how the
     model gave up. None — nothing to explain: no such request, one under way,
     cancelled or made for another version of the task; or a model's list stored
     since the request, by it or after it. The author's edit is not that list:
@@ -1180,7 +1357,7 @@ def _why_not_again(task: _Task, facts: _Facts) -> CriteriaReasonCode | None:
         and live.created_at > job.queued_at
     ):
         return None
-    if lost or (job.status == "failed" and job.error_category is None):
+    if lost or _closed_as_lost(job):
         return CriteriaReasonCode.MODELS_UNAVAILABLE
     if job.status == "failed":
         return CriteriaReasonCode.COMPOSITION_ERROR

@@ -15,7 +15,7 @@ last_updated: 2026-12-31
 
 # How the platform understands your course
 
-The Course Supporter platform does not read your course the way a student does. It turns the materials into text, builds section descriptions from that text, and then relies on exactly these descriptions when it reviews work automatically. Once you know which assistant reads what and when, it becomes clear what to upload as an educational material and what as a methodological one, and why a section description is worth reviewing before the first piece of work is submitted.
+The Course Supporter platform does not read your course the way a student does. It turns the materials into text, builds section descriptions from that text, and then relies on exactly these descriptions when it reviews work automatically. Once you know which assistant reads what and when, it becomes clear what to upload as an educational material and what as a methodological one, and why a section description is worth reviewing before the criteria are composed.
 
 ## Who reads what {#who-reads}
 
@@ -61,4 +61,4 @@ As of November 2026, the Mentor assesses work of the "Short assignment", "Assign
 
 And one more rule worth knowing before you run the Methodist for the first time. A material or test added after the run marks the section description as outdated: the label "materials changed (матеріали змінились)" appears on the section card. Running the Methodist again rewrites only such sections, but in them it erases your edits and removes the approval. The change goes upwards: a material added to a lesson makes the descriptions of the lesson, the block above it and the whole course outdated.
 
-Hence the two rules that [The author's path, step by step](index.md#steps) starts with: first all materials and tests, then the Methodist, then editing the descriptions; and get the "Description" field of a section with an assignment right before the first piece of work is submitted.
+Hence the two rules that [The author's path, step by step](index.md#steps) starts with: first all materials and tests, then the Methodist, then editing the descriptions; and put the "Description" field of a section with an assignment in order before you compose the criteria.

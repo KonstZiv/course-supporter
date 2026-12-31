@@ -14,6 +14,7 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
+from course_supporter.security.stage1 import archive_kind_for_filename
 from course_supporter.storage.orm import (
     HomeworkStatus,
     HomeworkSubmission,
@@ -119,6 +120,7 @@ class HomeworkRepository:
         delivery_mode: str = "webhook",
         base_id: uuid.UUID | None = None,
         price_cap_units: int | None = None,
+        copy_of_submission_id: uuid.UUID | None = None,
     ) -> HomeworkSubmission:
         """Create a new homework submission.
 
@@ -147,6 +149,9 @@ class HomeworkRepository:
             price_cap_units: The price the doors took the work at, the most
                 its student is charged (``billing/charging.py``); ``None`` —
                 no such bound.
+            copy_of_submission_id: The attempt whose review the doors decided
+                to give again (``homework/attempt_dedup.py``); ``None`` — the
+                run decides.
 
         Returns:
             The newly created HomeworkSubmission.
@@ -167,6 +172,7 @@ class HomeworkRepository:
             delivery_mode=delivery_mode,
             base_id=base_id,
             price_cap_units=price_cap_units,
+            copy_of_submission_id=copy_of_submission_id,
         )
         self._session.add(submission)
         await self._session.flush()
@@ -416,20 +422,25 @@ class HomeworkRepository:
         student_id: uuid.UUID,
         authored_document_id: uuid.UUID,
         file_hash: str,
+        archive_kind: str | None,
         base_id: uuid.UUID | None,
     ) -> str | None:
         """The fingerprint of the student's latest reviewed attempt with this file.
 
         For the price of a project before it is sent (``billing/quotes.py``):
-        the same bytes (``file_hash``) on the same version of the base
-        (``base_id``, ``None`` — no base) are the same work, so its fingerprint
-        is known without opening the archive. Attempts as in
-        :meth:`latest_unchanged_attempt`: the student's own, live, reviewed; one
-        whose fingerprint was not recorded is passed over, as the dedup passes
-        it. ``None`` — no such attempt.
+        the same bytes (``file_hash``) read as the same kind of archive
+        (``archive_kind``) on the same version of the base (``base_id``,
+        ``None`` — no base) are the same work, so its fingerprint is known
+        without opening the archive. The kind is asked of the attempt's file
+        name by the function the project's doors read it by
+        (:func:`~course_supporter.security.stage1.archive_kind_for_filename`):
+        one file can be a zip of one project and a tar.gz of another. Attempts
+        as in :meth:`latest_unchanged_attempt`: the student's own, live,
+        reviewed; one whose fingerprint was not recorded is passed over, as the
+        dedup passes it. ``None`` — no such attempt.
         """
         stmt = (
-            select(HomeworkSubmission.fingerprint)
+            select(HomeworkSubmission.fingerprint, HomeworkSubmission.original_filename)
             .where(
                 HomeworkSubmission.tenant_id == tenant_id,
                 HomeworkSubmission.student_id == student_id,
@@ -444,9 +455,11 @@ class HomeworkRepository:
             .order_by(
                 HomeworkSubmission.created_at.desc(), HomeworkSubmission.id.desc()
             )
-            .limit(1)
         )
-        return (await self._session.execute(stmt)).scalar_one_or_none()
+        for fingerprint, name in await self._session.execute(stmt):
+            if archive_kind_for_filename(name or "") == archive_kind:
+                return str(fingerprint)
+        return None
 
     async def store_dedup_of(
         self,

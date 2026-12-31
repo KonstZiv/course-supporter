@@ -306,6 +306,7 @@ to delete, run the same command with --execute (and without --dry-run)
 | утримані й застряглі подачі: `homework_submissions.status`, `error_message`; їхні резерви (`billing_reservations`) | облік | `rejected`, `cancelled_account_deleted`; звільнити |
 | `student_enrollments` | доступ | видалити |
 | `material_openings` (які матеріали студент відкрив і коли вперше) | особисте поза роботою | видалити |
+| `homework_submissions.price_cap_units`, `copy_of_submission_id` (ціна, за якою прийнято роботу, і номер власної попередньої подачі; без зовнішнього ключа) | облік | без змін |
 | `homework_submissions.student_note`, `webhook_url`; `remark_comments.body` (лише студента), `student_feedback.text` | особисте поза роботою | NULL / маркер |
 | репліки студента в пізніших рецензіях: `review_result.replies[].said`, той самий текст у `review_markdown` | особисте поза роботою | маркер |
 | `external_service_calls.input_text`, `output_text` викликів для подач студента | особисте поза роботою (коментар, репліки дослівно) | маркер |

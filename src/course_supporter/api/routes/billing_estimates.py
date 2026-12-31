@@ -96,6 +96,7 @@ from course_supporter.homework.test_object import (
 from course_supporter.homework.test_object_service import TestObjectService
 from course_supporter.models.source import AssignmentType, SourceType
 from course_supporter.reference_kinds import ReferenceKind
+from course_supporter.security.stage1 import archive_kind_for_filename
 from course_supporter.storage.orm import (
     AuthoredDocument,
     CourseNode,
@@ -313,7 +314,6 @@ async def _project_for_quote(
     """
     from course_supporter.homework.project_submission import listed_project_chars
     from course_supporter.homework.text_budget import project_context_budget_chars
-    from course_supporter.security.stage1 import archive_kind_for_filename
 
     file_hash = await asyncio.to_thread(SentArchive.hash_of, file.file)
     kind = archive_kind_for_filename(file.filename or "")
@@ -334,7 +334,7 @@ async def _project_for_quote(
         logger.warning(
             "billing_quote_project_not_listed", kind=kind, error=type(exc).__name__
         )
-    return SentArchive(file_hash, base_id, chars)
+    return SentArchive(file_hash, kind, base_id, chars)
 
 
 async def file_for_quote(

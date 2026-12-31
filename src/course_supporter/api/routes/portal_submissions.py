@@ -305,7 +305,7 @@ async def submit_portal_homework(
     # cannot cover its price is refused before anything is stored (402
     # insufficient_units); then one whose price is above the one they were shown
     # (409 price_changed). Nothing is refused while charging is off. ---
-    price_cap_units = await _require_units(
+    price_cap_units, copy_of = await _require_units(
         session,
         task_doc,
         student,
@@ -333,6 +333,7 @@ async def submit_portal_homework(
         base_id=base_id,
         max_upload_bytes=max_upload,
         price_cap_units=price_cap_units,
+        copy_of_submission_id=copy_of,
     )
 
     if result.duplicate:
@@ -428,23 +429,22 @@ async def _require_units(
     response_language: str | None,
     shown_price_units: int | None = None,
     base_id: uuid.UUID | None = None,
-) -> int | None:
-    """The price this work is taken at (``billing.quotes.accepted_price``), or a
-    refusal: 402 ``{"detail": {"code": "insufficient_units", "details": {...}}}``
+) -> tuple[int | None, uuid.UUID | None]:
+    """The price this work is taken at (``billing.quotes.accepted_price``) and,
+    for the same work at 0, the attempt whose review it is given; or a refusal:
+    402 ``{"detail": {"code": "insufficient_units", "details": {...}}}``
     of a review its student cannot pay for, then 409 ``price_changed`` of one
     whose price is above ``shown_price_units``. One count serves the refusals
-    and the price kept with the submission.
+    and what is kept with the submission.
 
     The price of the file as the doors read it — the same function as the
     estimate route (``billing.quotes.review_quote``), with the language the
     form names (``response_language``, ``None``: none): the same work asked for
     in another language than its earlier review's is a new, paid review and is
-    priced as one, so the price here is the one the copy rule will follow
-    (a project is the same work on the same ``base_id``); a
-    file the doors refuse
-    is left to them (it is refused for free); a price that could not be
-    estimated is the ceiling N (BIL-E2, 4a). The test route does not ask: a
-    test is free for everyone. A review the author pays for is never refused
+    priced as one (a project is the same work on the same ``base_id``); a file
+    the doors refuse is left to them (it is refused for free); a price that
+    could not be estimated is the ceiling N (BIL-E2, 4a). The test route does
+    not ask: a test is free for everyone. A review the author pays for is never refused
     here: it is taken, and waits for the author's units if it must (5a, item 2).
     """
     from course_supporter.billing.charging import charging_possible
@@ -458,7 +458,7 @@ async def _require_units(
     from course_supporter.security.exceptions import SecurityRejectedError
 
     if not charging_possible() or task_doc.task_type == AssignmentType.TEST.value:
-        return None
+        return None, None
     from course_supporter.api.routes.billing_estimates import (
         FileForQuote,
         file_for_quote,
@@ -476,7 +476,7 @@ async def _require_units(
                 response_language=response_language,
             )
         except SecurityRejectedError:
-            return None
+            return None, None
     quote = await review_quote(
         session,
         task=task_doc,
@@ -492,7 +492,7 @@ async def _require_units(
     except UnitsRefusedError as exc:
         raise HTTPException(status_code=402, detail=exc.detail_body()) from exc
     try:
-        return accepted_price(quote, shown_price_units)
+        return accepted_price(quote, shown_price_units), quote.copy_of
     except PriceChangedError as exc:
         raise HTTPException(status_code=409, detail=exc.detail_body()) from exc
 

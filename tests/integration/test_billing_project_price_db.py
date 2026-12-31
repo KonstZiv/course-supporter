@@ -32,7 +32,6 @@ from course_supporter.homework.text_budget import project_context_budget_chars
 from course_supporter.normalizer import manifest_to_jsonb, normalize_archive
 from course_supporter.storage.orm import ActionCostEstimate, HomeworkSubmission
 from course_supporter.storage.project_base_repository import ProjectBaseRepository
-from course_supporter.storage.s3 import S3Client
 from tests._helpers.recorded_project import PROJECT
 from tests.integration import test_project_review_e2e_db as project_walk
 from tests.integration.test_billing_charging_db import balance, reservations
@@ -46,8 +45,9 @@ from tests.integration.test_billing_quotes_routes_db import (
     world,  # noqa: F401 - the fixture: a course, its tasks and a student
 )
 from tests.integration.test_billing_same_project_db import (
+    Sender,
     course,  # noqa: F401 - the fixture: the recorded project behind the portal
-    walk_through_the_doors,
+    sender,  # noqa: F401 - the fixture: its student, the real doors and the run
 )
 from tests.integration.test_billing_shown_price_cap_db import (
     _make_it_a_project,
@@ -192,44 +192,39 @@ async def test_the_doors_ask_for_the_price_the_form_shows(
 
 
 async def test_the_run_starts_at_the_price_the_form_shows(
-    session_factory: Sessions,
-    s3_client: S3Client,  # noqa: F811
-    course: dict[str, Any],  # noqa: F811
-    monkeypatch: pytest.MonkeyPatch,
+    sender: Sender,  # noqa: F811
 ) -> None:
     """The real run of a real project: with exactly the price shown on the
     account it starts, and the price it counts from the text is the same."""
-    from course_supporter.billing.accounts import get_or_create_student_account
-
     # Without the file no price can know: an author's file the changed one names.
     files = PROJECT | {"app.py": PROJECT["app.py"].partition(b"\n")[2]}
     del files[".env"]
-    async with session_factory() as session:
-        account = await get_or_create_student_account(
-            session, tenant_id=course["tenant_id"], student_id=course["student_id"]
-        )
-        await session.commit()
-    price = await walk_through_the_doors(
-        session_factory, s3_client, course, monkeypatch, files
-    )
-    shown = await price()
-    await buy(session_factory, account.id, shown)
+    archive = project_walk._zip(files)
+    shown = await sender.price(archive)
+    await buy(sender.sessions, sender.account, shown)
 
-    outcome = await project_walk._Walk(session_factory, s3_client, course).run(files)
+    submission = (await sender.send(archive)).submission
 
-    submission: HomeworkSubmission = outcome.submission
     assert submission.status == "completed"
     assert submission.price_cap_units == shown > 0
-    async with session_factory() as session:
-        counted = await session.scalar(
+    assert await _counted(sender, submission) == shown
+    (held,) = await reservations(sender.sessions, ActionKind.REVIEW, str(submission.id))
+    assert held.units == shown
+    assert (await balance(sender.sessions, sender.account)).available >= 0
+
+
+async def _counted(
+    sender: Sender,  # noqa: F811
+    submission: HomeworkSubmission,
+) -> int | None:
+    """The price the run counted from the text it read: its estimate row."""
+    async with sender.sessions() as session:
+        units: int | None = await session.scalar(
             select(ActionCostEstimate.p_units).where(
                 ActionCostEstimate.action_key == str(submission.id)
             )
         )
-    assert counted == shown
-    (held,) = await reservations(session_factory, ActionKind.REVIEW, str(submission.id))
-    assert held.units == shown
-    assert (await balance(session_factory, account.id)).available >= 0
+    return units
 
 
 # ── What cannot be listed has the price of the largest review ─────────

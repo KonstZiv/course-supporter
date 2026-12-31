@@ -10,7 +10,9 @@ steps the price grows: the author writes a guide, the model's peak hour comes.
   the price they took the work at, C, kept with the submission;
 * the run: its threshold, its reserve and its charge are each at most C;
 * a review held for units: the same C decides when it goes on;
-* C = 0, the same work again: nothing is charged, whatever the run finds;
+* C = 0, the same work again: nothing is charged
+  (``test_billing_promised_copy_db.py``: the doors decide it, the run carries
+  it out);
 * no C — the author pays, a test, charging off, the partner's API — and
   everything is as it was.
 
@@ -73,7 +75,6 @@ from course_supporter.storage.orm import (
 from course_supporter.storage.task_criteria_list_repository import (
     TaskCriteriaListRepository,
 )
-from tests._helpers.remark_comments import a_stored_comment
 from tests.integration import test_text_review_e2e_db as text_walk
 from tests.integration.test_billing_charging_db import (
     balance,
@@ -113,7 +114,7 @@ than any price of this module but the ceiling."""
 REVISION = "submission_price_cap"
 BELOW = "material_purpose_and_opened"
 TABLE = "homework_submissions"
-FREE_BY_CAP = "billing_review_free_by_cap"
+COLUMNS = {"price_cap_units", "copy_of_submission_id"}
 CAP_FROM_RESERVE = "billing_review_cap_from_reserve"
 
 
@@ -728,7 +729,7 @@ async def test_nothing_changed_and_the_student_pays_what_they_did(
     )
 
 
-@pytest.mark.parametrize("cap", [0, 30, None])
+@pytest.mark.parametrize("cap", [30, None])
 async def test_the_charge_is_bounded_whatever_was_reserved(
     session_factory: Sessions,
     world: World,  # noqa: F811
@@ -776,15 +777,13 @@ class TestTheSameWorkAgain:
         before = await balance(session_factory, world.student)
         assert await _shown(world) == 0
 
-        with capture_logs() as logs:
-            again = await _taken(world, shown=0)
-            reviewed = await _walk(session_factory, in_force, tmp_path, again)
+        again = await _taken(world, shown=0)
+        reviewed = await _walk(session_factory, in_force, tmp_path, again)
 
         assert reviewed.status == "completed"
         assert reviewed.price_cap_units == 0
         assert not await reservations(session_factory, ActionKind.REVIEW, str(again))
         assert await balance(session_factory, world.student) == before
-        assert FREE_BY_CAP not in {entry["event"] for entry in logs}
 
     async def test_a_review_the_copy_cannot_read_is_no_free_work(
         self,
@@ -805,44 +804,6 @@ class TestTheSameWorkAgain:
             await session.commit()
 
         assert await _shown(world) > 0
-
-    async def test_a_reply_before_the_start_does_not_make_it_paid(
-        self,
-        session_factory: Sessions,
-        world: World,  # noqa: F811
-        tmp_path: Path,
-    ) -> None:
-        """(9) The doors took it at 0; the run finds a reply and reviews it in
-        full: 0 units all the same, one WARNING, and a balance left alone."""
-        in_force = await _list_in_force(session_factory, world)
-        first = await _first_attempt(session_factory, world, in_force, tmp_path)
-        before = await balance(session_factory, world.student)
-        again = await _taken(world, shown=0)
-        async with session_factory() as session:
-            attempt = await session.get(HomeworkSubmission, first)
-            assert attempt is not None
-            await a_stored_comment(session, attempt)
-            await session.commit()
-        context = _context(world, again, AssignmentType.TASK, Decimal("0.08"))
-
-        port = funds.LedgerFundsPort(session_factory)
-        with capture_logs() as logs:
-            started = [await port.check_and_reserve(context, 0.91) for _ in range(2)]
-            await call(
-                session_factory, await _job_of(session_factory, again), usd_of(40)
-            )
-            await port.release_remainder(context, SubmissionOutcome.COMPLETED)
-            await port.release_remainder(context, SubmissionOutcome.COMPLETED)
-
-        assert {answer.decision for answer in started} == {FundsDecision.ALLOWED}
-        moved = await sums(session_factory, ActionKind.REVIEW, str(again))
-        assert moved == {MovementKind.PLATFORM_COVERED.value: 40}
-        assert await balance(session_factory, world.student) == before
-        warned = [entry for entry in logs if entry["event"] == FREE_BY_CAP]
-        assert [
-            (e["log_level"], e["submission_id"], e["price_units"]) for e in warned
-        ] == [("warning", str(again), charging.price_of(Decimal("0.08")))]
-        assert "error" not in {entry["log_level"] for entry in logs}
 
 
 # ── No C: everything as it was ────────────────────────────────────────
@@ -945,7 +906,7 @@ class TestNoPriceToKeep:
                 response_language=None,
                 shown_price_units=0,
             )
-        assert kept is None
+        assert kept == (None, None)
 
     async def test_the_partners_api_is_not_asked(
         self,
@@ -977,7 +938,8 @@ class TestNoPriceToKeep:
             )
         assert response.status_code == 202, response.text
         taken = uuid.UUID(response.json()["submission_id"])
-        assert (await _stored(session_factory, taken)).price_cap_units is None
+        kept = await _stored(session_factory, taken)
+        assert (kept.price_cap_units, kept.copy_of_submission_id) == (None, None)
 
     async def _charged_as_before(
         self,
@@ -1015,27 +977,28 @@ async def test_the_migration_goes_down_and_up_over_a_live_row(
     session_factory: Sessions,
     world: World,  # noqa: F811
 ) -> None:
-    """Up, down and up again: the submission stays, its price is the only loss,
-    and the live column is the ORM's."""
+    """Up, down and up again: the submission stays, what the doors kept is the
+    only loss, and the live columns are the ORM's."""
     kept = await _a_submission(session_factory, world, price_cap_units=7)
     cfg = Config("alembic.ini")
     engine = create_engine(get_settings().database_url)
     try:
         command.downgrade(cfg, BELOW)
         names = {c["name"] for c in inspect(engine).get_columns(TABLE)}
-        assert "price_cap_units" not in names
+        assert not names & COLUMNS
         command.upgrade(cfg, REVISION)
-        [column] = [
-            c
-            for c in inspect(engine).get_columns(TABLE)
-            if c["name"] == "price_cap_units"
-        ]
+        added = [c for c in inspect(engine).get_columns(TABLE) if c["name"] in COLUMNS]
+        keys = inspect(engine).get_foreign_keys(TABLE)
     finally:
         command.upgrade(cfg, "head")
         engine.dispose()
 
-    assert (column["nullable"], column["default"]) == (True, None)
-    assert column["comment"] == HomeworkSubmission.__table__.c.price_cap_units.comment
+    assert {c["name"] for c in added} == COLUMNS
+    for column in added:
+        assert (column["nullable"], column["default"]) == (True, None)
+        orm = HomeworkSubmission.__table__.c[column["name"]]
+        assert column["comment"] == orm.comment
+    assert not [key for key in keys if COLUMNS & set(key["constrained_columns"])]
     assert (await _stored(session_factory, kept)).price_cap_units is None
 
 

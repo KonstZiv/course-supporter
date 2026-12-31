@@ -93,6 +93,9 @@ async def price_of_held(
     Without a row, or when E cannot be made, the threshold of a review priced
     at its ceiling (:func:`.quotes.ceiling_threshold`, whoever pays): the
     task's typical price, else ``available > 0``. A test: 0, it needs no units.
+
+    A row priced by the hour, before the platform's tariff (2026-12-31), is
+    priced again at that tariff, as the next run will: more than its ``p_units``.
     """
     from course_supporter.billing.quotes import ceiling_threshold
 

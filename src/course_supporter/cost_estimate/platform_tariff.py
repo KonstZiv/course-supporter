@@ -19,7 +19,9 @@ in units:
 A row or a step is brought by the window it was priced in: every price of a
 model, the cached input's too, is multiplied by the window's one multiplier
 (``llm/pricing.py``), so its cost times the ratio of the two multipliers is its
-exact cost in the highest window.
+exact cost in the highest window. The multipliers are those of today's catalog,
+not of the row's ``catalog_version``: a charge follows its calls at once, so only
+the reports over older rows would see a tariff that has changed since.
 """
 
 from __future__ import annotations

@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.datastructures import UploadFile as StarletteUploadFile
 from structlog.testing import capture_logs
 
-from course_supporter.billing.kinds import ActionKind
+from course_supporter.billing.kinds import ActionKind, MovementKind
 from course_supporter.billing.quotes import SentArchive
 from course_supporter.homework import project_submission
 from course_supporter.homework.text_budget import project_context_budget_chars
@@ -34,7 +34,7 @@ from course_supporter.storage.orm import ActionCostEstimate, HomeworkSubmission
 from course_supporter.storage.project_base_repository import ProjectBaseRepository
 from tests._helpers.recorded_project import PROJECT
 from tests.integration import test_project_review_e2e_db as project_walk
-from tests.integration.test_billing_charging_db import balance, reservations
+from tests.integration.test_billing_charging_db import balance, reservations, sums
 from tests.integration.test_billing_quotes_routes_db import (
     World,
     _charging_on,  # noqa: F401 - the fixture: charging on, test mode off
@@ -316,6 +316,47 @@ async def test_a_base_without_a_readable_manifest_breaks_no_price(
 
     shown = await _estimate(project, _zip(FILES))
     assert (shown["price_units"], shown["basis"]) == (largest, "file")
+
+
+async def test_a_small_tar_gz_pays_for_itself_and_nothing_the_second_time(
+    sender: Sender,  # noqa: F811
+) -> None:
+    """Shown the largest price, charged what its review cost: no more than the
+    price of the same project, told from its text. The same archive again — 0."""
+    archive = _tar_gz(PROJECT)
+    its_own = await sender.price(project_walk._zip(PROJECT))
+    shown = await sender.price(archive, "p.tar.gz")
+    assert shown > its_own
+    await buy(sender.sessions, sender.account, shown)
+
+    first = (await sender.send(archive, "p.tar.gz")).submission
+    left = await balance(sender.sessions, sender.account)
+
+    assert (first.status, first.price_cap_units) == ("completed", shown)
+    counted = await _counted(sender, first)
+    assert counted is not None and counted <= its_own
+    moved = await sums(sender.sessions, ActionKind.REVIEW, str(first.id))
+    assert 0 < moved[MovementKind.DEBIT.value] <= counted
+    assert left.available == shown - moved[MovementKind.DEBIT.value]
+
+    await sender.was_given_the_copy(await sender.send(archive, "p.tar.gz"))
+    assert await balance(sender.sessions, sender.account) == left
+
+
+async def test_a_broken_zip_is_refused_and_costs_nothing(
+    sender: Sender,  # noqa: F811
+) -> None:
+    archive = project_walk._zip(PROJECT)[:-30]
+    shown = await sender.price(archive)
+    await buy(sender.sessions, sender.account, shown)
+
+    refused = (await sender.send(archive)).submission
+
+    assert refused.status == "rejected"
+    assert refused.review_result is None
+    assert not sender.walk.router.calls
+    assert not await sums(sender.sessions, ActionKind.REVIEW, str(refused.id))
+    assert (await balance(sender.sessions, sender.account)).available == shown
 
 
 # ── How the archive is read ───────────────────────────────────────────

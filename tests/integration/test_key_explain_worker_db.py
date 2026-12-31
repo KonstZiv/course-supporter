@@ -51,7 +51,11 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from course_supporter.agents.key_explainer import STAGE_NAME
+from course_supporter.billing import charging, funds, ledger
+from course_supporter.billing.accounts import get_or_create_author_account
+from course_supporter.billing.kinds import MovementKind
 from course_supporter.call_outcome import CallOutcome, FundsDecision, RequestKind
+from course_supporter.cost_kinds import TariffWindow
 from course_supporter.funds_port import (
     FUNDS_PORT_ACTION,
     FundsAnswer,
@@ -86,6 +90,7 @@ from course_supporter.service_logging import get_current_job_id
 from course_supporter.storage.content_hash import compute_content_hash
 from course_supporter.storage.orm import (
     AuthoredDocument,
+    BillingMovement,
     DocumentSegment,
     DocumentSummary,
     ExternalServiceCall,
@@ -96,6 +101,7 @@ from course_supporter.storage.orm import (
 from course_supporter.storage.task_reference_repository import TaskReferenceRepository
 from course_supporter.storage.test_object_repository import TestObjectRepository
 from course_supporter.workers.key_explain import arq_explain_key
+from tests._helpers.billing_cleanup import drop_billing_of_tenant
 from tests._helpers.course_node_factory import make_root_course_node
 from tests._helpers.priced import priced_exact
 
@@ -127,10 +133,11 @@ class _RouterDouble:
         *,
         content: str,
         cost_usd: float = _COST,
+        window: TariffWindow = TariffWindow.FLAT,
     ) -> None:
         self._session_factory = session_factory
         self._content = content
-        self._cost = cost_usd
+        self._priced = priced_exact(cost_usd, window)
         self.calls = 0
         self.raise_instead: Exception | None = None
 
@@ -153,7 +160,7 @@ class _RouterDouble:
             provider="deepseek_thinking",
             model_id="deepseek-v4-pro",
             success=True,
-            priced=priced_exact(self._cost),
+            priced=self._priced,
             unit_type="tokens",
             unit_in=1200,
             unit_out=400,
@@ -583,6 +590,101 @@ class TestTheWorkThatFailsLate:
         assert state == ReferenceState.FAILED.value
         assert reason is not None and reason.startswith("generation failed:")
         assert await _job_status(session_factory, seeded["job_id"]) == "failed"
+
+
+@pytest.fixture()
+async def paying_author(
+    session_factory: async_sessionmaker[AsyncSession],
+    seeded: dict[str, uuid.UUID],
+    monkeypatch: pytest.MonkeyPatch,
+) -> AsyncGenerator[uuid.UUID]:
+    """Charging on, and the task's author with 500 units."""
+    monkeypatch.setattr(charging, "charging_enabled", lambda settings=None: True)
+    async with session_factory() as session:
+        account = await get_or_create_author_account(
+            session, tenant_id=seeded["tenant_id"]
+        )
+        await ledger.credit_purchase(
+            session,
+            account_id=account.id,
+            units=500,
+            amount_paid_minor=500,
+            currency="EUR",
+            provider="fake",
+        )
+        await session.commit()
+        account_id = account.id
+    yield account_id
+    await drop_billing_of_tenant(session_factory, seeded["tenant_id"])
+
+
+class TestThePayersFact:
+    """The port hears the payer's fact — at the model's highest price — on both
+    ends of the work; what the calls really cost is the job's own result."""
+
+    @pytest.mark.parametrize(
+        ("window", "times"), [(TariffWindow.OFF_PEAK, 2), (TariffWindow.PEAK, 1)]
+    )
+    @pytest.mark.parametrize(
+        ("content", "outcome"),
+        [(_GOOD, SubmissionOutcome.COMPLETED), (_BAD, SubmissionOutcome.FAILED)],
+    )
+    async def test_both_ends_tell_the_port_the_same_fact(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        seeded: dict[str, uuid.UUID],
+        content: str,
+        outcome: SubmissionOutcome,
+        window: TariffWindow,
+        times: int,
+    ) -> None:
+        router = _RouterDouble(session_factory, content=content, window=window)
+        port = _CountingPort()
+
+        await arq_explain_key(
+            _ctx(session_factory, router, port),
+            str(seeded["job_id"]),
+            str(seeded["version_id"]),
+        )
+
+        assert port.outcomes == [outcome]
+        assert port.accounted == [pytest.approx(_COST * times)]
+        (row,) = await _stage_rows(session_factory, seeded["job_id"])
+        assert float(row.cost_usd or 0) == pytest.approx(_COST), "the provider's"
+
+    @pytest.mark.parametrize(
+        ("content", "units"),
+        [
+            pytest.param(_GOOD, 42, id="written"),  # 0.0231 x 2 x 900 = 41.58
+            pytest.param(_BAD, None, id="failed"),
+        ],
+    )
+    async def test_the_journal_charges_it_and_nothing_for_a_failure(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        seeded: dict[str, uuid.UUID],
+        paying_author: uuid.UUID,
+        content: str,
+        units: int | None,
+    ) -> None:
+        router = _RouterDouble(
+            session_factory, content=content, window=TariffWindow.OFF_PEAK
+        )
+
+        await arq_explain_key(
+            _ctx(session_factory, router, funds.LedgerFundsPort(session_factory)),
+            str(seeded["job_id"]),
+            str(seeded["version_id"]),
+        )
+
+        async with session_factory() as session:
+            debited = await session.scalar(
+                select(func.sum(BillingMovement.units)).where(
+                    BillingMovement.account_id == paying_author,
+                    BillingMovement.kind == MovementKind.DEBIT.value,
+                )
+            )
+        assert debited == units
 
 
 class TestTheWorkThatIsWrittenDown:

@@ -33,7 +33,6 @@ from course_supporter.cost_estimate.core import (
     fact_units,
     price_units,
     reserve_units,
-    window_with_guard,
 )
 from course_supporter.cost_estimate.settings import (
     EstimateSettings,
@@ -51,9 +50,12 @@ from course_supporter.llm.ladder_config import StageConfig, load_ladder_config
 from course_supporter.llm.registry import ModelRegistryConfig, load_registry
 from course_supporter.llm.token_budget import tokens_for_chars
 from course_supporter.models.source import AssignmentType
+from tests._helpers.tariff_rows import MOMENTS
 
 CONFIG = Path("config")
 MONDAY_NOON = datetime(2026, 11, 2, 12, 0, tzinfo=UTC)  # off-peak everywhere
+DEEPSEEK: Final = {"deepseek-flash", "deepseek-v4-flash", "deepseek-v4-pro"}
+"""The models with a time-of-day tariff (``tariffs.deepseek_peak``)."""
 
 
 @pytest.fixture(scope="module")
@@ -219,85 +221,77 @@ class TestTheAuthorsGuide:
         )
 
 
-# ── Peak hours and the guard interval ──
+# ── The hour does not move the price ──
 
 
-class TestPeakWindow:
-    """DeepSeek: peak 01:00-04:00 and 06:00-10:00 UTC, Monday to Friday."""
+class TestTheHourDoesNotMoveThePrice:
+    """The platform's tariff (the owner, 2026-12-31): a step is priced at its
+    model's highest price at midnight, in DeepSeek's morning peak, on a Saturday
+    and on a Chinese public holiday alike."""
 
-    @pytest.mark.parametrize(
-        ("at", "guard", "window"),
-        [
-            (datetime(2026, 11, 2, 7, 0, tzinfo=UTC), 15, TariffWindow.PEAK),
-            (datetime(2026, 11, 2, 0, 50, tzinfo=UTC), 15, TariffWindow.PEAK),
-            (datetime(2026, 11, 2, 0, 50, tzinfo=UTC), 5, TariffWindow.OFF_PEAK),
-            (datetime(2026, 11, 2, 0, 45, tzinfo=UTC), 15, TariffWindow.PEAK),
-            (datetime(2026, 11, 2, 0, 44, tzinfo=UTC), 15, TariffWindow.OFF_PEAK),
-            (datetime(2026, 11, 2, 4, 0, tzinfo=UTC), 15, TariffWindow.OFF_PEAK),
-            (datetime(2026, 11, 2, 5, 50, tzinfo=UTC), 15, TariffWindow.PEAK),
-            (datetime(2026, 11, 7, 7, 0, tzinfo=UTC), 15, TariffWindow.OFF_PEAK),
-            # DD-BIL-HOL: Chinese public holidays
-            (datetime(2027, 1, 1, 2, 0, tzinfo=UTC), 15, TariffWindow.OFF_PEAK),
-            (datetime(2027, 1, 1, 0, 50, tzinfo=UTC), 15, TariffWindow.OFF_PEAK),
-            (datetime(2027, 1, 8, 0, 50, tzinfo=UTC), 15, TariffWindow.PEAK),
-        ],
-    )
-    def test_window(
+    @pytest.mark.parametrize("at", MOMENTS.values(), ids=MOMENTS)
+    def test_every_action_costs_what_it_costs_in_the_peak(
         self,
-        registry: ModelRegistryConfig,
+        paths: PathConfig,
+        settings: EstimateSettings,
+        catalog: Catalog,
+        ladders: dict[str, StageConfig],
         at: datetime,
-        guard: int,
-        window: TariffWindow,
     ) -> None:
-        model = registry.models["deepseek-v4-pro"]
-        assert window_with_guard(model, at, guard) is window
+        def prices(moment: datetime) -> dict[str, Decimal]:
+            common: dict[str, Any] = {
+                "ladders": ladders,
+                "settings": settings,
+                "catalog": catalog,
+                "at": moment,
+            }
+            found = {
+                kind: estimate_task_preparation(kind=kind, task_chars=7_000, **common)
+                for kind in settings.task_preparation
+            }
+            for kind, factors in (
+                ("text", MaterialFactors(text_chars=9_000, safety_chars=9_000)),
+                ("video", MaterialFactors(duration_sec=600.0)),
+                ("code", MaterialFactors(files=3, text_chars=9_000)),
+            ):
+                found[kind] = estimate_processing(kind=kind, factors=factors, **common)
+            # 400 000 characters pass mistral-small's window: the screen's step
+            # is priced on deepseek-flash, the only DeepSeek a review meets.
+            found["review"] = _review(
+                paths,
+                settings,
+                catalog,
+                AssignmentType.TASK,
+                SubmissionState.FIRST,
+                400_000,
+                at=moment,
+            )
+            for name, estimate in found.items():
+                assert any(s.model in DEEPSEEK for s in estimate.steps), name
+            return {name: estimate.e_usd for name, estimate in found.items()}
 
-    def test_holiday_on_weekday_is_off_peak(
-        self, registry: ModelRegistryConfig
-    ) -> None:
-        model = registry.models["deepseek-v4-pro"]
-        at = datetime(2027, 1, 1, 2, 0, tzinfo=UTC)
-        assert window_with_guard(model, at, guard_minutes=15) is TariffWindow.OFF_PEAK
+        assert prices(at) == prices(MOMENTS["peak_morning"])
 
-    def test_holiday_morning_before_peak_is_off_peak(
-        self, registry: ModelRegistryConfig
-    ) -> None:
-        model = registry.models["deepseek-v4-pro"]
-        at = datetime(2027, 1, 1, 0, 50, tzinfo=UTC)
-        assert window_with_guard(model, at, guard_minutes=15) is TariffWindow.OFF_PEAK
-
-    def test_ordinary_weekday_before_peak_is_peak(
-        self, registry: ModelRegistryConfig
-    ) -> None:
-        model = registry.models["deepseek-v4-pro"]
-        at = datetime(2027, 1, 8, 0, 50, tzinfo=UTC)
-        assert window_with_guard(model, at, guard_minutes=15) is TariffWindow.PEAK
-
-    def test_a_model_without_tariff_is_flat(
-        self, registry: ModelRegistryConfig
-    ) -> None:
-        model = registry.models["qwen3.7-max"]
-        assert window_with_guard(model, MONDAY_NOON, 15) is TariffWindow.FLAT
-
-    def test_peak_doubles_a_deepseek_step(
+    def test_a_deepseek_step_is_at_twice_the_catalog_price(
         self,
         settings: EstimateSettings,
         catalog: Catalog,
         ladders: dict[str, StageConfig],
     ) -> None:
-        def at(moment: datetime) -> Decimal:
-            return estimate_task_preparation(
-                kind="criteria_decomposition",
-                ladders=ladders,
-                settings=settings,
-                catalog=catalog,
-                task_chars=7000,
-                at=moment,
-            ).e_usd
-
-        off = at(MONDAY_NOON)
-        peak = at(datetime(2026, 11, 2, 7, 0, tzinfo=UTC))
-        assert peak == off * 2
+        """2.0 x 0.00066 in and 2.0 x 0.00198 out per 1k of deepseek-v4-pro."""
+        [step] = estimate_task_preparation(
+            kind="criteria_decomposition",
+            ladders=ladders,
+            settings=settings,
+            catalog=catalog,
+            task_chars=7_000,
+            at=MONDAY_NOON,
+        ).steps
+        assert (step.price_in_per_1k_usd, step.price_out_per_1k_usd) == (
+            Decimal("0.00132"),
+            Decimal("0.00396"),
+        )
+        assert (step.window, step.peak) == (TariffWindow.PEAK, True)
 
 
 # ── Units ──
@@ -609,7 +603,7 @@ class TestProcessing:
         transcribe            scribe_v1        600 s                0.037
         safety_check_authored mistral-small    3980 in, 8192 out    0.006063420
         video_pass_1_vision   qwen3.5-flash    6583 in, 8192 out x 19 0.048298209
-        video_pass_2a_mapping deepseek-v4-pro 188529 in, 21000 out  0.16600914
+        video_pass_2a_mapping deepseek-v4-pro 188529 in, 21000 out  0.33201828
         video_pass_2c_denoise gemini-3.1-flash-lite 3101/3500 x 0.5 0.003012625
         """
         estimate = estimate_processing(
@@ -626,10 +620,10 @@ class TestProcessing:
         assert by_step["video_pass_1_vision"].calls == 19
         assert by_step["video_pass_2a_mapping"].tokens_in == 188_529
         assert by_step["video_pass_2c_denoise"].calls == Decimal("0.5")
-        assert estimate.e_usd == Decimal("0.260383394")
+        assert estimate.e_usd == Decimal("0.426392534")
         assert estimate.kind is ActionKind.PROCESSING
 
-    def test_peak_moves_only_deepseek(
+    def test_only_deepseek_is_priced_at_a_peak(
         self,
         settings: EstimateSettings,
         catalog: Catalog,
@@ -641,7 +635,7 @@ class TestProcessing:
             ladders=ladders,
             settings=settings,
             catalog=catalog,
-            at=datetime(2026, 11, 2, 7, 0, tzinfo=UTC),
+            at=MONDAY_NOON,
         )
         peak = {s.step for s in estimate.steps if s.peak}
         assert peak == {"video_pass_2a_mapping"}
@@ -847,13 +841,10 @@ class TestExpectedCallCost:
         self, registry: ModelRegistryConfig
     ) -> None:
         model = registry.models["deepseek-v4-pro"]
-        off = expected_call_cost(
-            model, at=MONDAY_NOON, guard_minutes=0, tokens_in=1000, tokens_out=1000
-        )
+        off = expected_call_cost(model, at=MONDAY_NOON, tokens_in=1000, tokens_out=1000)
         peak = expected_call_cost(
             model,
             at=datetime(2026, 11, 2, 7, 0, tzinfo=UTC),
-            guard_minutes=0,
             tokens_in=1000,
             tokens_out=1000,
         )
@@ -861,9 +852,9 @@ class TestExpectedCallCost:
         assert peak == off * 2
 
     def test_no_model_or_no_size_no_number(self, registry: ModelRegistryConfig) -> None:
-        assert expected_call_cost(None, at=MONDAY_NOON, guard_minutes=0) is None
+        assert expected_call_cost(None, at=MONDAY_NOON) is None
         model = registry.models["deepseek-v4-pro"]
-        assert expected_call_cost(model, at=MONDAY_NOON, guard_minutes=0) is None
+        assert expected_call_cost(model, at=MONDAY_NOON) is None
 
 
 # ── Settings ──
@@ -875,7 +866,6 @@ class TestSettings:
     ) -> None:
         assert settings.margin == Decimal("0.2")
         assert settings.units_per_usd == Decimal(900)
-        assert settings.guard_minutes == 15
 
     def test_calibration_flags(self, settings: EstimateSettings) -> None:
         """Stage 2 calibration (READING-2026-11-07.md): review stages and
@@ -903,7 +893,7 @@ class TestSettings:
         "change",
         [
             "margin: -0.1",
-            "guard_minutes: -1",
+            "guard_minutes: 15",  # gone with the price by the hour
             "units_per_usd: 0",
             "unknown_key: 1",
         ],
@@ -945,8 +935,10 @@ FACT_TASK_1107_01A1AA80: Final = Decimal("0.134982")
 FACT_TASK_1107_01A1AD2A: Final = Decimal("0.109401")
 # 12 838, task/repeat_without_replies
 FACT_TASK_1107_01A1B354: Final = Decimal("0.118365")
-# criteria_decomposition in job 01a1aa2e (READING-2026-11-07.md:88, 352, 378)
-FACT_TASK_PREP_01A1AA2E: Final = Decimal("0.025633")
+# criteria_decomposition in job 01a1aa2e (READING-2026-11-07.md:88, 352, 378):
+# $0.025633 billed off-peak (2026-11-05 05:28 UTC), twice that at the
+# platform's tariff the estimate is made at.
+FACT_TASK_PREP_01A1AA2E: Final = 2 * Decimal("0.025633")
 
 
 class TestCalibratedLiveBounds:

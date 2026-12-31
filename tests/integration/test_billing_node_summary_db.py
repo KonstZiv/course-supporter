@@ -42,7 +42,7 @@ from course_supporter.billing.kinds import ActionKind, MovementKind, Reservation
 from course_supporter.call_outcome import CallOutcome, RequestKind
 from course_supporter.cost_estimate.actions import MaterialFactors, NodeSummaryFactors
 from course_supporter.cost_estimate.node_summary import read_node_summary_factors
-from course_supporter.cost_kinds import CostKind
+from course_supporter.cost_kinds import CostKind, TariffWindow
 from course_supporter.jobs.job_type import JOB_SUBJECT_TYPE, JobType
 from course_supporter.security.exceptions import ErrorCategory
 from course_supporter.storage.database import get_session
@@ -240,6 +240,7 @@ class _Methodist:
 
     session_factory: async_sessionmaker[AsyncSession]
     fail: bool = False
+    window: TariffWindow | None = None
     runs: int = 0
     seen_reserve: list[int | None] = field(default_factory=list)
 
@@ -262,13 +263,18 @@ class _Methodist:
                 (RequestKind.FIRST, "0.04"),  # the payer's
                 (RequestKind.STRUCTURAL_RETRY, "0.02"),  # the platform's
             ):
-                session.add(_call(job_id, kind, usd))
+                session.add(_call(job_id, kind, usd, self.window))
             await session.commit()
         if self.fail:
             raise RuntimeError("the model broke on purpose")
 
 
-def _call(job_id: uuid.UUID, kind: RequestKind, usd: str) -> ExternalServiceCall:
+def _call(
+    job_id: uuid.UUID,
+    kind: RequestKind,
+    usd: str,
+    window: TariffWindow | None = None,
+) -> ExternalServiceCall:
     return ExternalServiceCall(
         job_id=job_id,
         action="methodist_bottomup",
@@ -282,6 +288,7 @@ def _call(job_id: uuid.UUID, kind: RequestKind, usd: str) -> ExternalServiceCall
         unit_out=10,
         cost_usd=Decimal(usd),
         cost_kind=CostKind.ESTIMATED.value,
+        tariff_window=None if window is None else window.value,
         call_started_at=datetime.now(UTC),
         created_at=datetime.now(UTC),
     )
@@ -451,6 +458,27 @@ class TestReserveAndFact:
             MovementKind.RESERVE_RELEASE.value: TWO_E - F,
         }
         assert await available(session_factory, w.author) == 500 - F
+
+    @pytest.mark.parametrize(
+        ("window", "fact"), [(TariffWindow.OFF_PEAK, 2 * F), (TariffWindow.PEAK, F)]
+    )
+    async def test_the_fact_is_at_the_models_highest_price(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        methodist: _Methodist,
+        window: TariffWindow,
+        fact: int,
+    ) -> None:
+        """The Methodist runs on DeepSeek: a night's run is charged as a morning's."""
+        w = await make_world(session_factory)
+        await buy(session_factory, w.author, 500)
+        job_id = await new_job(session_factory, w)
+        methodist.window = window
+
+        await run_job(session_factory, job_id, w.section_id)
+
+        moved = await sums(session_factory, job_id)
+        assert moved[MovementKind.DEBIT.value] == fact
 
     async def test_a_failed_run_releases_the_reserve_and_charges_nothing(
         self, session_factory: async_sessionmaker[AsyncSession], methodist: _Methodist

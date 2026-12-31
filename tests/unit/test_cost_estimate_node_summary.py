@@ -42,6 +42,7 @@ from course_supporter.homework.path_config import (
 from course_supporter.llm.ladder_config import StageConfig, load_ladder_config
 from course_supporter.llm.registry import ModelRegistryConfig, load_registry
 from course_supporter.llm.token_budget import tokens_for_chars
+from tests._helpers.tariff_rows import MOMENTS
 
 CONFIG = Path("config")
 MONDAY_NOON = datetime(2026, 11, 2, 12, 0, tzinfo=UTC)  # off-peak everywhere
@@ -100,18 +101,19 @@ class TestRegenerationEstimate:
         ladders: dict[str, StageConfig],
     ) -> None:
         """Bottom-up on deepseek-v4-pro, the first rung (1M window, ratio 0.5):
-        off-peak $0.00066 in / $0.00198 out per 1k (config/external_services.yaml).
+        $0.00132 in / $0.00396 out per 1k, its peak price — the platform's tariff
+        whatever the hour (config/external_services.yaml).
 
         node 1: 40 000 chars -> 11 428 tokens + 5 350 prompt = 16 778 in,
                 32 768 out (the rung's pin)
-                (16 778 x 0.00066 + 32 768 x 0.00198) / 1000 = 0.07595412
+                (16 778 x 0.00132 + 32 768 x 0.00396) / 1000 = 0.15190824
         node 2: 10 000 chars ->  2 857 tokens + 5 350 prompt =  8 207 in,
                 32 768 out
-                ( 8 207 x 0.00066 + 32 768 x 0.00198) / 1000 = 0.07029726
+                ( 8 207 x 0.00132 + 32 768 x 0.00396) / 1000 = 0.14059452
         top-down, three calls of 0 material + 4 110 prompt = 4 110 in,
                 min(4 734, 8 192) out
-                3 x (4 110 x 0.00066 + 4 734 x 0.00198) / 1000
-                = 3 x 0.01208592 = 0.03625776
+                3 x (4 110 x 0.00132 + 4 734 x 0.00396) / 1000
+                = 3 x 0.02417184 = 0.07251552
         """
         estimate = _estimate(
             NodeSummaryFactors(
@@ -132,7 +134,7 @@ class TestRegenerationEstimate:
                 Decimal(2),
                 12_493,  # mean of 16 778 and 8 207, rounded up
                 32_768,
-                Decimal("0.14625138"),
+                Decimal("0.29250276"),
             ),
             (
                 "methodist_topdown",
@@ -140,10 +142,10 @@ class TestRegenerationEstimate:
                 Decimal(3),
                 4_110,
                 4_734,
-                Decimal("0.03625776"),
+                Decimal("0.07251552"),
             ),
         ]
-        assert estimate.e_usd == Decimal("0.18250914")
+        assert estimate.e_usd == Decimal("0.36501828")
         assert estimate.uncalibrated  # every number is "не калібровано"
         assert estimate.catalog_version == catalog.version
         assert estimate.inputs["kind"] == "node_summary_regeneration"
@@ -169,23 +171,21 @@ class TestRegenerationEstimate:
         assert estimate.steps == ()
         assert estimate.e_usd == 0
 
-    def test_peak_doubles_it(
+    @pytest.mark.parametrize("at", MOMENTS.values(), ids=MOMENTS)
+    def test_the_hour_does_not_move_it(
         self,
+        at: datetime,
         settings: EstimateSettings,
         catalog: Catalog,
         ladders: dict[str, StageConfig],
     ) -> None:
-        """Both rungs-1 are DeepSeek: the same job at 07:00 UTC costs twice."""
+        """Both first rungs are DeepSeek: the price is the peak's at any hour."""
         factors = NodeSummaryFactors(bottomup_chars=[12_000], topdown_nodes=1, nodes=2)
-        off = _estimate(factors, settings, catalog, ladders).e_usd
-        peak = _estimate(
-            factors,
-            settings,
-            catalog,
-            ladders,
-            at=datetime(2026, 11, 2, 7, 0, tzinfo=UTC),
-        ).e_usd
-        assert peak == off * 2
+
+        def e_usd(moment: datetime) -> Decimal:
+            return _estimate(factors, settings, catalog, ladders, at=moment).e_usd
+
+        assert e_usd(at) == e_usd(MOMENTS["peak_morning"])
 
     def test_a_repeat_rate_in_the_settings_multiplies_the_calls(
         self,

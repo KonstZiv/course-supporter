@@ -35,7 +35,7 @@ from course_supporter.billing import charging, funds, ledger
 from course_supporter.billing.accounts import get_or_create_author_account
 from course_supporter.billing.kinds import ActionKind, MovementKind
 from course_supporter.cost_estimate.shadow import preparation_key
-from course_supporter.cost_kinds import CostKind
+from course_supporter.cost_kinds import CostKind, TariffWindow
 from course_supporter.criteria_list_state import CriteriaListState
 from course_supporter.enqueue import enqueue_criteria_composition
 from course_supporter.homework.criteria_edit_service import (
@@ -171,8 +171,10 @@ class _PaidComposer:
         session_factory: async_sessionmaker[AsyncSession],
         *,
         error: BaseException | None = None,
+        window: TariffWindow = TariffWindow.FLAT,
     ) -> None:
         self.calls = 0
+        self._window = window
         self._session_factory = session_factory
         self._error = error
 
@@ -187,14 +189,15 @@ class _PaidComposer:
                 ExternalServiceCall(
                     job_id=job_id,
                     action="criteria_decomposition",
-                    provider="gemini",
-                    model_id="gemini-2.5-flash",
+                    provider="deepseek_thinking",
+                    model_id="deepseek-v4-pro",
                     success=True,
                     unit_type="tokens",
                     unit_in=10,
                     unit_out=10,
                     cost_usd=Decimal(FACT),
                     cost_kind=CostKind.ESTIMATED.value,
+                    tariff_window=self._window.value,
                     call_started_at=datetime.now(UTC),
                     created_at=datetime.now(UTC),
                 )
@@ -337,6 +340,31 @@ class TestTheWork:
         assert reading.status is CriteriaStatus.READY
         assert reading.in_force is not None
         assert [c.text for c in reading.in_force.criteria] == ["Has a base case"]
+
+    @pytest.mark.parametrize(
+        ("window", "units"),
+        [(TariffWindow.OFF_PEAK, 2 * FACT_UNITS), (TariffWindow.PEAK, FACT_UNITS)],
+    )
+    async def test_the_charge_is_at_the_models_highest_price(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        world: dict[str, Any],
+        window: TariffWindow,
+        units: int,
+    ) -> None:
+        """A list composed at night costs what one composed in the peak does."""
+        await _buy(session_factory, world)
+        job = await _ask(session_factory, world)
+
+        await _run(
+            session_factory,
+            job,
+            world,
+            _PaidComposer(session_factory, window=window),
+        )
+
+        moved = await _moved(session_factory, world)
+        assert moved[MovementKind.DEBIT.value] == units
 
     async def test_the_call_is_in_the_register_under_this_job(
         self,

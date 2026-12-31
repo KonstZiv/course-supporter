@@ -374,22 +374,18 @@ class JobRepository:
             if job.subject_id is not None and (job.input_params or {}).get("again")
         }
 
-    async def close_lost(self, job_id: uuid.UUID) -> None:
-        """Fail a job in flight that nobody carries out; one at rest stays as it is.
+    async def lock(self, job_id: uuid.UUID) -> Job | None:
+        """The job as it is now, its row locked until the transaction ends.
 
-        Without an ``error_category``, as the worker's start closes a stranded
-        job: the seam gives every failure of a body one, so its absence says
-        that the job did not fail of itself.
+        ``KEY SHARE`` stays allowed: a row that refers to the job — a recorded
+        call of the model — is not held up by the lock.
         """
-        job = await self._session.get(
-            Job, job_id, with_for_update=True, populate_existing=True
+        return await self._session.get(
+            Job,
+            job_id,
+            with_for_update={"key_share": True},
+            populate_existing=True,
         )
-        if job is not None and job.status in IN_FLIGHT_STATUSES:
-            await self.update_status(
-                job_id,
-                "failed",
-                error_message="Closed by a new request: nobody carried it out.",
-            )
 
     async def get_inflight_job_for_subject(
         self, subject_type: str | None, subject_id: uuid.UUID | None

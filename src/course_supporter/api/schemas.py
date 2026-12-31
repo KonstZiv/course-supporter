@@ -1557,7 +1557,11 @@ class SectionCriteriaResponse(BaseModel):
 
     tasks: list[SectionTaskCriteria]
     missing: SectionCompositions = Field(
-        description="Tasks without criteria that can be composed now."
+        description=(
+            "Tasks without criteria that can be composed now; not those whose "
+            "last attempt ended in a way a repeat does not help "
+            "(``limit_reached``, ``composition_error``)."
+        )
     )
     changed: SectionCompositions = Field(
         description=(
@@ -1569,7 +1573,11 @@ class SectionCriteriaResponse(BaseModel):
     composing: int = Field(ge=0, description="Lists being composed now.")
     charging_enabled: bool
     available_units: int | None = Field(
-        description="What the author has; null while the account is not charged."
+        description=(
+            "What the author has, the units in the reserves of lost compositions "
+            "the two buttons would replace included; null while the account is "
+            "not charged."
+        )
     )
 
 

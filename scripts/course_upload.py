@@ -35,7 +35,8 @@ author has them composed: ``status`` names the tasks that wait for it, and a
 section with one is not ready.
 
 ``criteria`` is about the section and the sections inside it. ``--scope`` is the
-lists to compose: ``missing`` (the default) — the tasks without criteria;
+lists to compose: ``missing`` (the default) — the tasks without criteria, but not
+those a repeat does not help (``limit_reached``, ``composition_error``);
 ``changed`` — those whose guide or section's description has changed since.
 They are composed one after another, 2 or 3 minutes each: run the command again
 without ``--execute`` to see where they stand.

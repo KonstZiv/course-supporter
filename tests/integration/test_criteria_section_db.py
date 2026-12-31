@@ -637,6 +637,43 @@ class TestTheButton:
         assert body["missing"]["count"] == 1
 
 
+class TestWhereARepeatDoesNotHelp:
+    """The section's button would fail for them each time; the list still shows them."""
+
+    async def test_such_a_task_is_left_to_its_own_button(
+        self, client: Client, world: World, session_factory: Factory
+    ) -> None:
+        node_id, tasks = await _section(session_factory, world, tasks=4)
+        price = (await _get(client, node_id))["tasks"][0]["compose_price_units"]
+        ended = {
+            tasks[0]: "output_ceiling: cut",
+            tasks[1]: "error: KeyError",
+            tasks[2]: "exhausted: busy",
+        }
+        for task_id, reason in ended.items():
+            async with session_factory() as session:
+                task = await session.get_one(AuthoredDocument, task_id)
+            await routes._failed_attempt(
+                session_factory, task_id, reason, content_hash=task.content_hash or ""
+            )
+
+        body = await _get(client, node_id)
+        pressed = await _press(client, node_id, "missing")
+        own = await client[0].post(routes._compose_path(tasks[0]))
+
+        assert [(row["status"], row["reason_code"]) for row in body["tasks"]] == [
+            ("not_composed", "limit_reached"),
+            ("not_composed", "composition_error"),
+            ("not_composed", "models_unavailable"),
+            ("awaiting_first_submission", None),
+        ]
+        assert body["missing"] == {"count": 2, "price_units": 2 * price}
+        assert (pressed["queued"], pressed["skipped"]) == (_ids(tasks[2:]), [])
+        assert pressed["price_units"] == 2 * price
+        assert own.status_code == 202, own.text
+        assert own.json()["status"] == "composing"
+
+
 class TestTheThreshold:
     """On the whole sum, before the first start."""
 

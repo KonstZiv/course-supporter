@@ -340,6 +340,26 @@ async def test_what_changes_before_the_start_does_not_change_the_promise(
     await reviewed.is_the_free_copy(again, await reviewed.walk(again))
 
 
+async def test_the_remarks_of_such_a_copy_take_replies(
+    reviewed: Reviewed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The remarks of a copy are the rows of the attempt it repeats — the one
+    the doors named, though the work is now read against another version."""
+    again = await _taken(reviewed.world, shown=0)
+    await _another_text(reviewed, monkeypatch)
+    copy = await reviewed.walk(again)
+    source = await _stored(reviewed.sessions, reviewed.first)
+    assert copy.task_version != source.task_version
+
+    async with _client() as client:
+        replied = await client.post(
+            f"/api/v1/portal/submissions/{again}/comments",
+            json={"item_id": "c1", "body": _BENIGN},
+        )
+
+    assert replied.status_code == 201, replied.text
+
+
 # ── Whose review, and for whom ────────────────────────────────────────
 
 

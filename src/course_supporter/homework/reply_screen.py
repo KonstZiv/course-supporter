@@ -27,7 +27,9 @@ Where:
     or hostile (K4) — reads these marks. On every run, a continuation's too:
     only a reply not judged yet is judged, so a run that comes again finds
     nothing to pay for, and one that comes after a reply the last run could
-    not judge tries it again.
+    not judge tries it again. One submission is not screened: the same work
+    the portal's doors took at 0 (``copy_of_submission_id``) gets its copy
+    whatever was written, and its student's replies wait for the next one.
 
 The two judgements, per reply:
     1. **Hostile?** — the safety check of the path

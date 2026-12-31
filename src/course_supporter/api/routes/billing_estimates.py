@@ -305,17 +305,19 @@ async def _project_for_quote(
     table of contents are read in a thread, by pieces: an archive may hold
     100 MB. Whatever stops the listing leaves the size unknown, with one WARNING
     ``billing_quote_project_not_listed`` that names the kind of the archive and
-    the class of the error, never a file: the price is then the typical one,
-    and what the review costs above it is the platform's. A tar.gz always ends
+    the class of the error, never a file. The price is then made of the worst
+    that may be (the owner, 2026-12-31): the project counts as all a review can
+    read, and the student is charged what theirs has cost. A tar.gz always ends
     so: only a zip has its names and sizes in one place. The kind is the one
     the run opens it as, by the name: a zip hidden in a tar.gz is not listed.
     """
     from course_supporter.homework.project_submission import listed_project_chars
+    from course_supporter.homework.text_budget import project_context_budget_chars
     from course_supporter.security.stage1 import archive_kind_for_filename
 
     file_hash = await asyncio.to_thread(SentArchive.hash_of, file.file)
     kind = archive_kind_for_filename(file.filename or "")
-    chars: int | None = None
+    chars = project_context_budget_chars()
     try:
         if kind != "zip":
             raise ValueError("no table of contents")
@@ -464,8 +466,8 @@ async def estimate_portal_review(
         response_language=response_language,
     )
     if file is not None and quote.basis == "typical":
-        # A file the price does not read (a test's answers, a project it could
-        # not list): it was still sent, so the basis says so.
+        # A file the price does not read (a test's answers): it was still sent,
+        # so the basis says so.
         quote = replace(quote, basis="file")
     return _review_response(quote)
 

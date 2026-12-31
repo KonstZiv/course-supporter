@@ -240,11 +240,11 @@ class SentArchive:
     """SHA-256 of the bytes, as ``homework_submissions.file_hash``."""
     base_id: uuid.UUID | None
     """The version of the task's base the project is sent on; ``None`` — no base."""
-    chars: int | None = None
+    chars: int
     """How much of it its review will read, at most
     (:func:`~course_supporter.homework.project_submission.listed_project_chars`);
-    ``None`` — not known, and the price is the typical one: a tar.gz, a broken
-    zip or one too large to list."""
+    all a review can read when that is not known: a tar.gz, a broken zip or one
+    too large to list."""
 
     @staticmethod
     def hash_of(file: BinaryIO) -> str:
@@ -428,7 +428,7 @@ def _at_ceiling(
 
 
 def _chars_sent(reading: Any | None, archive: SentArchive | None) -> int | None:
-    """The size the file about to be sent is priced at; ``None`` — not known."""
+    """The size the file about to be sent is priced at; ``None`` — none is sent."""
     if reading is not None:
         return len(reading.text)
     return archive.chars if archive is not None else None
@@ -451,9 +451,8 @@ async def review_price(
     ``reading`` — the doors' reading of the file about to be sent, ``None``
     for the typical size; ``archive`` — a project about to be sent
     (:class:`SentArchive`): 0 if it is the same work, else priced by what its
-    review will read, or at the typical size when that is not known;
-    ``read_error`` — the class of the error that broke
-    the reading of the file sent: the price is the ceiling. 0 for a type
+    review will read; ``read_error`` — the class of the error that broke the
+    reading of the file sent: the price is the ceiling. 0 for a type
     today's Mentor serves (S2) and for the same work again — in the language
     its review will be written in; asked in another, the work is a new review
     and has the usual price. ``response_language`` — the language the form

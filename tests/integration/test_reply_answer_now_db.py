@@ -383,10 +383,11 @@ class TestOneAnswerToAReply:
             await asyncio.wait_for(in_the_middle.wait(), 10)
             check = asyncio.create_task(world.review(_CHANGED, router=checks))
             await asyncio.sleep(1)
-            assert not checks.screened and not check.done(), "it did not wait"
+            waited = not checks.screened and not check.done()
             go_on.set()
             pressed, _ = await asyncio.gather(press, check)
 
+        assert waited, "the check went on beside the press"
         assert pressed.status_code == 202
         assert _asked(checks) == [_OBJECTION]
         await world.run(world.sent[-1], AtOnceRouter(world.sessions))

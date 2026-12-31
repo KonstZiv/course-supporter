@@ -224,6 +224,25 @@ class TestTheCharge:
         assert await purse.held() == []
         assert await purse.available() == 500 - button["price_units"]
 
+    async def test_the_price_agreed_bounds_the_charge_whatever_was_reserved(
+        self, world: AnswerWorld, client: AsyncClient
+    ) -> None:
+        """The reserve is never above the price; the bound does not lean on it."""
+        purse = await _Purse.of_the_student(world, 500)
+        first, reply, button = await _asked(world, client)
+        await world.press(client, first, reply)
+        agreed = button["price_units"] - 1
+        async with world.sessions() as session:
+            job = await session.get(Job, world.sent[-1][0])
+            assert job is not None and job.input_params is not None
+            job.input_params = {**job.input_params, "price_units": agreed}
+            await session.commit()
+
+        await world.run(world.sent[-1], AtOnceRouter(world.sessions, cost=_DEAR))
+
+        assert await purse.charged() == [agreed]
+        assert (await purse.held(), await purse.available()) == ([], 500 - agreed)
+
     async def test_with_exactly_the_price(
         self, world: AnswerWorld, client: AsyncClient
     ) -> None:
@@ -396,13 +415,16 @@ class TestNoAnswerNoCharge:
             )
             await session.commit()
 
+    @pytest.mark.parametrize("second", ["done", "waiting"])
     async def test_a_lost_job_that_came_back_charges_nothing(
-        self, world: AnswerWorld, client: AsyncClient
+        self, world: AnswerWorld, client: AsyncClient, second: str
     ) -> None:
+        """Whether the job that replaced it has answered already or not yet."""
         purse = await _Purse.of_the_student(world, 500)
         first, reply, button = await _asked(world, client)
         await world.press(client, first, reply)
         hung = world.sent[-1]
+        dear = AtOnceRouter(world.sessions, cost=_DEAR)
 
         async def _pressed_again() -> None:
             async with world.sessions() as session:
@@ -413,9 +435,15 @@ class TestNoAnswerNoCharge:
                 )
                 await session.commit()
             assert (await world.press(client, first, reply)).status_code == 202
-            await world.run(world.sent[-1], AtOnceRouter(world.sessions, cost=_DEAR))
+            if second == "done":
+                await world.run(world.sent[-1], dear)
 
         await world.run(hung, AtOnceRouter(world.sessions, meanwhile=_pressed_again))
+        if second == "waiting":
+            assert await world.state(client, first, reply) == "answering"
+            assert await purse.charged() == []
+            await world.run(world.sent[-1], dear)
+        assert await world.state(client, first, reply) == "answered"
         assert await purse.charged() == [button["price_units"]]
         assert await purse.held() == []
 

@@ -239,12 +239,16 @@ class TestExplanations:
         quote = await self._quote(document, price)
         require_enough(quote, "the explanations cannot be written")
         _require_price_shown(quote, shown_price_units)
-        await ReferenceService(self._session, queue).order_explanations(
+        ordered = await ReferenceService(self._session, queue).order_explanations(
             document,
             content_digest=published.content_digest,
             answers_digest=published.answers_digest,
             language=language,
         )
+        if await self._status(ordered) not in _ORDERED:
+            # Another job got in after the check above, so a stuck version was
+            # taken for one being written and left as it is.
+            raise GenerationInProgressError(document.id)
         await self._session.commit()
         logger.info(
             "test_explanations_ordered",

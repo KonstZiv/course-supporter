@@ -55,8 +55,8 @@ A test written in the system (task 07b):
     explanations are asked for by two axes — the visible digest and the key's
     digest — through :meth:`ReferenceService.order_explanations`: by a check
     of the draft (task 07c) and by a publication, both in the course language,
-    and by the author's order in another one
-    (:mod:`course_supporter.homework.test_explanations`). A student's
+    and by the author's order in a language they choose, the course's again
+    included (:mod:`course_supporter.homework.test_explanations`). A student's
     submission orders nothing (the owner, 30.12): its review reads what is
     written for the version it was taken for
     (:meth:`ReferenceService.explanations_of`). A version left ``pending`` with

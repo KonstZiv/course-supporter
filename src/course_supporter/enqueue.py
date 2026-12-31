@@ -453,7 +453,7 @@ async def enqueue_key_explanation(
 ) -> Job:
     """Create the Job for one reference version and enqueue its generation.
 
-    Always the author's own act: a student's submission asks for none (31.12).
+    Always the author's own act: a student's submission asks for none.
 
     ``price_units`` — the price of the moment the author pressed the button
     that showed it; kept in the job's ``input_params``, where the work reads
@@ -494,7 +494,7 @@ async def enqueue_key_explanation(
         job_type=JobType.KEY_EXPLANATION,
         input_params={
             "reference_id": str(reference_id),
-            # Only a row older than 31.12 says True.
+            # True only in rows of when a submission still asked (to 2026-12-31).
             "requested_by_submission": False,
             **({} if price_units is None else {"price_units": price_units}),
         },

@@ -212,7 +212,8 @@ curl https://api.pythoncourse.me/api/v1/documents/$TEST_ID/reference -H "X-API-K
 The response carries `status`: `awaiting_key` — the test is not published yet, `generating` — the
 explanations are being written, `ready` — everything is ready, `failed` — the explanations could not
 be written (the cause is named in `failure_reason`; to try again, publish the test once more or
-[order them](#explanation-languages) in the course language). If the explanations were not written because your package ran out of units, `failure_code` is
+[order them](#explanation-languages) in the course language). If the explanations were not written
+because your package ran out of units, `failure_code` is
 `insufficient_units`: buy a package in the author app and publish the test again; for other causes, `failure_code` is `null`. Next to it — `answers` (the letters
 of the correct options of the current version), `pass_threshold`, `explanations` (your own and those
 the system wrote) and `doubts` (see [Doubt](tests.md#doubt)). What the check found for a draft that is
@@ -285,8 +286,8 @@ answers with the same body as reading.
   [`EXPLANATION_LANGUAGE_NOT_OFFERED`](#EXPLANATION_LANGUAGE_NOT_OFFERED),
   [`EXPLANATIONS_NOT_NEEDED`](#EXPLANATIONS_NOT_NEEDED).
 
-No more than the price at the moment of the request is deducted, whenever the work starts; if the
-explanations could not be written — nothing.
+No more than the price at the moment of the request is deducted, whenever the work starts (with credit —
+the actual cost); if the explanations could not be written — nothing.
 
 ## Download a test as YAML {#export}
 

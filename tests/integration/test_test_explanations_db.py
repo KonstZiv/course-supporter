@@ -35,11 +35,14 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from course_supporter.auth.context import TenantContext
 from course_supporter.billing import admin, charging, ledger
-from course_supporter.billing.funds import preparation_key
 from course_supporter.billing.kinds import ActionKind
+from course_supporter.cost_estimate.shadow import preparation_key
 from course_supporter.funds_port import FundsRefusalReason
 from course_supporter.homework.explanation_queue import ArqExplanationQueue
-from course_supporter.homework.reference_service import funds_refused_reason
+from course_supporter.homework.reference_service import (
+    ReferenceService,
+    funds_refused_reason,
+)
 from course_supporter.jobs import JobType
 from course_supporter.storage.orm import (
     AuthoredDocument,
@@ -523,6 +526,36 @@ class TestTheOrder:
         answer = await _order(client, german)
 
         assert [winner[0].status_code, answer.status_code] == [202, 202], answer.text
+        assert await _states(session_factory, german, "eng") == ["pending"]
+
+    async def test_a_stuck_one_is_not_said_to_be_ordered_when_another_got_in_first(
+        self,
+        client: Client,
+        german: uuid.UUID,
+        session_factory: Factory,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Ukrainian is ordered between this order's check and its writing: the
+        stuck English is left as it is, and the answer must say so."""
+        await _brought_to(client, session_factory, german, "stuck")
+        real = ReferenceService.order_explanations
+        other: list[Response] = []
+
+        async def _another_first(
+            self: ReferenceService, *args: Any, **axes: Any
+        ) -> Any:
+            if not other:
+                monkeypatch.setattr(ReferenceService, "order_explanations", real)
+                other.append(await _order(client, german, "ukr"))
+            return await real(self, *args, **axes)
+
+        monkeypatch.setattr(ReferenceService, "order_explanations", _another_first)
+
+        answer = await _order(client, german)
+
+        assert other[0].status_code == 202, other[0].text
+        assert answer.status_code == 409, answer.text
+        assert answer.json()["detail"]["code"] == "GENERATION_IN_PROGRESS"
         assert await _states(session_factory, german, "eng") == ["pending"]
 
 

@@ -12,9 +12,10 @@ Interface:
         check it and read what its check found (task 07c), publish it, read
         the version in force, and tell the explanation work which body a
         version of explanations was asked for (task 07c); mark the tests of the
-        author's tree as a draft, published, or changed since. The explanations
-        of a published version in another language are the author's order of
-        their own: :mod:`course_supporter.homework.test_explanations`.
+        author's tree as a draft, published, or changed since. Explanations of
+        a published version in another language, or again in the course's, are
+        the author's separate order:
+        :mod:`course_supporter.homework.test_explanations`.
     :data:`WRITTEN_TEST_URL` — the source URL every test written in the
         system carries.
     :class:`Publication` — the version a publication gave, and whether it is

@@ -275,8 +275,8 @@ curl -X POST "https://api.pythoncourse.me/api/v1/tests/$TEST_ID/explanations?lan
   [`EXPLANATION_LANGUAGE_NOT_OFFERED`](#EXPLANATION_LANGUAGE_NOT_OFFERED),
   [`EXPLANATIONS_NOT_NEEDED`](#EXPLANATIONS_NOT_NEEDED).
 
-Спишеться не більше за ціну на мить запиту, хоч би коли почалася робота; якщо пояснення написати не
-вдалося — нічого.
+Спишеться не більше за ціну на мить запиту, хоч би коли почалася робота (з кредитом — фактична
+вартість); якщо пояснення написати не вдалося — нічого.
 
 ## Вивантажити тест у YAML {#export}
 

@@ -109,10 +109,10 @@ async def arq_explain_key(
     version's own state — ``pending → ready | failed(reason)`` — because that
     is what the author reads, and it outlives the job row.
 
-    ``requested_by_submission`` — only for a job queued before 31.12, when a
-    student's submission still asked: the author's units never stop it
-    (BIL-E). Otherwise the author asked, and the threshold of the author's own
-    action applies.
+    ``requested_by_submission`` — only for a job queued while a student's
+    submission still asked for the work (to 2026-12-31): the author's units
+    never stop it (BIL-E). Otherwise the author asked, and the threshold of the
+    author's own action applies.
 
     Returns the dict the seam persists to ``Job.result_data``.
     """

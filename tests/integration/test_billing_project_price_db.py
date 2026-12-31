@@ -4,7 +4,8 @@ What a project's review will read is told from its zip's table of contents
 (``tests/unit/test_project_price_size.py`` holds that size to the real door's).
 Here: the number the form shows, the one kept with the submission and the one
 its run starts at are the same number; and whatever cannot be listed has the
-typical price, as every project had before, and breaks no request.
+price of the largest review (the owner, 2026-12-31: a price is made of the worst
+that may be) and breaks no request.
 """
 
 from __future__ import annotations
@@ -231,7 +232,18 @@ async def test_the_run_starts_at_the_price_the_form_shows(
     assert (await balance(session_factory, account.id)).available >= 0
 
 
-# ── What cannot be listed has the typical price ───────────────────────
+# ── What cannot be listed has the price of the largest review ─────────
+
+
+LARGE = {"main.py": _code(12_000)}
+"""More than a review can read."""
+
+
+async def _largest(world: World) -> int:  # noqa: F811
+    """The price of a project that fills the context, told by its zip."""
+    body = await _estimate(world, _zip(LARGE))
+    units: int = body["price_units"]
+    return units
 
 
 def _too_many() -> bytes:
@@ -242,6 +254,7 @@ def _too_many() -> bytes:
     ("name", "archive", "kind", "error"),
     [
         ("p.tar.gz", lambda: _tar_gz(FILES), "tar.gz", "ValueError"),
+        ("p.tar.gz", lambda: _tar_gz(LARGE), "tar.gz", "ValueError"),
         # Listed by its tail, it would be the price of nothing for a project of
         # any size: the run opens it by its name.
         (
@@ -253,9 +266,15 @@ def _too_many() -> bytes:
         ("p.zip", lambda: _zip(FILES)[:-30], "zip", "BadZipFile"),
         ("p.zip", _too_many, "zip", "NormalizerLimitError"),
     ],
-    ids=["tar_gz", "a_zip_behind_a_tar_gz", "broken", "too_many_entries"],
+    ids=[
+        "a_small_tar_gz",
+        "a_large_tar_gz",
+        "a_zip_behind_a_tar_gz",
+        "broken",
+        "too_many_entries",
+    ],
 )
-async def test_what_cannot_be_listed_has_the_typical_price(
+async def test_what_cannot_be_listed_has_the_largest_price(
     session_factory: Sessions,
     project: World,
     name: str,
@@ -264,14 +283,16 @@ async def test_what_cannot_be_listed_has_the_typical_price(
     error: str,
 ) -> None:
     data = archive()
+    largest = await _largest(project)
     typical = await _estimate(project, None)
+    assert (typical["basis"], typical["price_units"] < largest) == ("typical", True)
 
     with capture_logs() as logs:
         shown = await _estimate(project, data, name)
     await buy(session_factory, project.student, shown["price_units"])
     taken = await _taken(project, shown=shown["price_units"], data=data, name=name)
 
-    assert shown["price_units"] == typical["price_units"]
+    assert (shown["price_units"], shown["basis"]) == (largest, "file")
     kept = (await _stored(session_factory, taken)).price_cap_units
     assert kept == shown["price_units"]
     (warning,) = [entry for entry in logs if entry["event"] == NOT_LISTED]
@@ -286,6 +307,8 @@ async def test_what_cannot_be_listed_has_the_typical_price(
 async def test_a_base_without_a_readable_manifest_breaks_no_price(
     session_factory: Sessions, project: World
 ) -> None:
+    """What is the student's own in the zip is not known: the largest price."""
+    largest = await _largest(project)
     async with session_factory() as session:
         bases = ProjectBaseRepository(session)
         row = await bases.create_version(
@@ -296,8 +319,8 @@ async def test_a_base_without_a_readable_manifest_breaks_no_price(
         )
         await session.commit()
 
-    shown, typical = [await _estimate(project, sent) for sent in (_zip(FILES), None)]
-    assert shown["price_units"] == typical["price_units"]
+    shown = await _estimate(project, _zip(FILES))
+    assert (shown["price_units"], shown["basis"]) == (largest, "file")
 
 
 # ── How the archive is read ───────────────────────────────────────────

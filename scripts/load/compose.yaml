@@ -1,0 +1,125 @@
+# A local stand shaped like docker-compose.prod.yaml: every service on the same
+# two cores, the load generator and the stubs on the others. The network is
+# internal, so nothing here can reach a real model, mailbox or payment service.
+#
+# The images of the stores are the pinned ones of the repository's own compose
+# files; the four application services run one image, built from
+# Dockerfile.worker (a superset of the API's image).
+
+name: cs-load
+
+x-app: &app
+  image: ${STAND_IMAGE:-cs-stand:local}
+  cpuset: ${SERVICE_CORES:-0,1}
+  env_file: stand.env
+  networks: [stand]
+  healthcheck: {disable: true}
+  logging: {driver: json-file, options: {max-size: "50m", max-file: "5"}}
+
+services:
+  app:
+    <<: *app
+    command:
+      [python, -m, uvicorn, "course_supporter.api:app", --host, 0.0.0.0, --port, "8000",
+       --workers, "2", --log-level, info, --timeout-worker-healthcheck, "120"]
+
+  worker:
+    <<: *app
+    command: [python, -m, arq, course_supporter.worker.WorkerSettings]
+
+  homework-worker:
+    <<: *app
+    environment:
+      # Only this container: the materials' worker keeps the value of stand.env.
+      WORKER_MAX_JOBS: ${REVIEWS_AT_ONCE:-1}
+    command: [python, -m, arq, course_supporter.worker.HomeworkWorkerSettings]
+
+  mail-worker:
+    <<: *app
+    command: [python, -m, arq, course_supporter.mail_worker.MailWorkerSettings]
+    deploy: {resources: {limits: {memory: 256M}}}
+
+  postgres:
+    image: pgvector/pgvector:pg17@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
+    cpuset: ${SERVICE_CORES:-0,1}
+    environment:
+      POSTGRES_USER: course_supporter
+      POSTGRES_PASSWORD: stand
+      POSTGRES_DB: course_supporter
+    volumes:
+      - postgres:/var/lib/postgresql/data
+      - ../init-db.sh:/docker-entrypoint-initdb.d/init-db.sh:ro
+    networks: [stand]
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U course_supporter]
+      interval: 5s
+      retries: 12
+
+  redis:
+    image: redis:7-alpine
+    cpuset: ${SERVICE_CORES:-0,1}
+    command: redis-server --appendonly yes --maxmemory 128mb --maxmemory-policy noeviction
+    networks: [stand]
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      retries: 12
+
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.48@sha256:4e61d15fd35994cb1e43e1e553dff106794841fd9a99ade2fc8c8bfce4d7872d
+    cpuset: ${SERVICE_CORES:-0,1}
+    environment:
+      WEED_MASTER_VOLUME_GROWTH_COPY_1: "1"
+    entrypoint: [/bin/sh, -c]
+    command:
+      - |
+        set -e
+        printf '{"identities":[{"name":"stand","credentials":[{"accessKey":"stand","secretKey":"stand-secret"}],"actions":["Admin","Read","Write","List","Tagging"]}]}' > /tmp/s3.json
+        weed server -dir=/data -ip=127.0.0.1 -ip.bind=0.0.0.0 \
+          -master.volumeSizeLimitMB=1024 -volume.max=0 \
+          -s3 -s3.port=8333 -s3.config=/tmp/s3.json &
+        pid=$$!
+        trap 'kill -TERM $$pid' TERM INT
+        until echo "s3.bucket.list" | weed shell -master=127.0.0.1:9333 >/dev/null 2>&1; do sleep 1; done
+        echo "s3.bucket.create -name course-materials" | weed shell -master=127.0.0.1:9333
+        wait $$pid
+    volumes: [seaweedfs:/data]
+    networks: [stand]
+    healthcheck:
+      test: [CMD-SHELL, "wget -q -O /dev/null http://127.0.0.1:8333/healthz && wget -q -O /dev/null http://127.0.0.1:8888/buckets/course-materials/"]
+      interval: 5s
+      retries: 24
+      start_period: 10s
+
+  # ── not a part of the measured server: on the other cores ──
+
+  stub-models:
+    <<: *app
+    cpuset: ${LOAD_CORES:-2,3}
+    volumes: [".:/load:ro"]
+    command: [python, /load/stub_models.py]
+
+  stub-mail:
+    <<: *app
+    cpuset: ${LOAD_CORES:-2,3}
+    volumes: [".:/load:ro"]
+    command: [python, /load/stub_mail.py]
+
+  # The box the scripts run in: `docker compose exec load python /load/<script>`.
+  load:
+    <<: *app
+    user: root
+    cpuset: ${LOAD_CORES:-2,3}
+    volumes:
+      - ".:/load:ro"
+      - "${RESULTS_DIR:-./results}:/results"
+      - "/var/run/docker.sock:/var/run/docker.sock:ro"  # collect.py reads stats
+    command: [sleep, infinity]
+
+networks:
+  stand:
+    internal: true
+
+volumes:
+  postgres:
+  seaweedfs:

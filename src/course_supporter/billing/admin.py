@@ -83,6 +83,7 @@ from course_supporter.billing.kinds import (
     RefundState,
     RuleScope,
 )
+from course_supporter.billing.payer import paid_as
 from course_supporter.billing.rules import end_rule
 from course_supporter.storage.orm import (
     BillingAccount,
@@ -543,9 +544,14 @@ async def create_payment_rule(
         BillingNotFoundError: no such live tenant, course (root) or student
             in the tenant.
         BillingInvalidError: the target does not match the scope, or the payer
-            is not the author account of the tenant.
+            is not the author account of the tenant; or the kind follows another
+            kind's rule (an answer to a reply: the review's).
         BillingConflictError: an active rule for this target and kind exists.
     """
+    if paid_as(action_kind) is not action_kind:
+        raise BillingInvalidError(
+            f"{action_kind.value} is paid by the {paid_as(action_kind).value} rule"
+        )
     actor = audit.require_actor(actor)
     await _live_tenant(session, tenant_id)
     await _check_target(

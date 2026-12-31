@@ -31,6 +31,8 @@ Interface:
     reply", for a query over ``remark_comments``.
     :func:`is_lost` — the same rule for a job already read.
     :class:`ReplyAnswerJobs` — the jobs of a reply and of a review.
+    :func:`about_submission` — the jobs of a student's work for a cost report:
+    its checks and the answers to the replies on its review.
 
 The clock is the database's in the query and the caller's in :func:`is_lost`;
 the limits are minutes, not the difference between the two.
@@ -43,12 +45,12 @@ from collections.abc import Collection
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Final
 
-from sqlalchemy import ColumnElement, and_, exists, func, or_, select
+from sqlalchemy import ColumnElement, and_, case, exists, func, or_, select
 from sqlalchemy.orm import aliased
 
 from course_supporter.jobs import JOB_SUBJECT_TYPE, JobType
 from course_supporter.storage.job_repository import IN_FLIGHT_STATUSES
-from course_supporter.storage.orm import Job, RemarkComment
+from course_supporter.storage.orm import HomeworkSubmission, Job, RemarkComment
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -104,6 +106,28 @@ def being_answered() -> ColumnElement[bool]:
                 ),
             ),
         )
+    )
+
+
+def about_submission() -> ColumnElement[bool]:
+    """Join condition: the submission a row of ``jobs`` is about.
+
+    Its checks — the first job and every continuation — and the answers given
+    at once to the replies on its review. An equality on the submission's id,
+    so a report over all jobs joins by it as before.
+    """
+    return HomeworkSubmission.id == case(
+        (
+            Job.subject_type == JOB_SUBJECT_TYPE[JobType.HOMEWORK_PROCESSING],
+            Job.subject_id,
+        ),
+        (
+            Job.subject_type == _SUBJECT,
+            select(RemarkComment.submission_id)
+            .where(RemarkComment.id == Job.subject_id)
+            .correlate(Job)
+            .scalar_subquery(),
+        ),
     )
 
 

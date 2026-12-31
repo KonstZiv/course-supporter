@@ -170,6 +170,10 @@ Not ``reply_safety`` and ``reply_topic``: those are the platform's cost
 holds the judgment of the reply. The prompts and ladders are the same.
 """
 
+_ACTIONS_OF_THE_SCREEN: Final = frozenset(
+    {REPLY_SAFETY_ACTION, REPLY_ANSWER_SAFETY_ACTION, REPLY_ANSWER_TOPIC_ACTION}
+)
+
 
 class SubmissionState(StrEnum):
     """Where a submission stands, as far as choosing its path goes.
@@ -462,7 +466,8 @@ def validate_path_config(
       the file defines :data:`REPLY_SCREEN_STAGE` and :data:`REPLY_TOPIC_STAGE`
       as model stages, the two questions the screen asks;
     * no stage is named :data:`REPLY_SAFETY_ACTION`, the reply screen's name
-      in the register, for the reason a ladder stage's name is refused; and no
+      in the register, nor either of the screen's names inside an answer given
+      at once, for the reason a ladder stage's name is refused; and no
       path lists :data:`REPLY_TOPIC_STAGE`, which carries the name its calls
       are recorded under: listed, its cost would be summed with the screen's;
     * a ``test`` path lists no stage — a test makes no model call;
@@ -480,7 +485,7 @@ def validate_path_config(
                 f"ladders: a path stage needs its own name, because the call "
                 f"register keys a call's cost on it"
             )
-        if stage_name == REPLY_SAFETY_ACTION:
+        if stage_name in _ACTIONS_OF_THE_SCREEN:
             errors.append(
                 f"Stage '{stage_name}' takes the name the reply screen's calls "
                 f"are recorded under: the call register keys a call's cost on it"

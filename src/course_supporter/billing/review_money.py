@@ -7,6 +7,9 @@ apart.
 
 The rules:
 
+- An answer to a student's reply given at once (M-74) is paid as a review is
+  (:func:`.payer.paid_as`): its units and money are in every sum here, under
+  its own action; it is not a review and is not counted as one.
 - A review is counted once when it has a ``debit`` on a student's own account
   in the period (a review the author pays for under a rule has its debit on the
   author's account and is not here). ``units`` of a row are those debits.
@@ -29,7 +32,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from fractions import Fraction
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 from sqlalchemy import ColumnElement, func, select
 
@@ -39,6 +42,8 @@ from course_supporter.billing.kinds import (
     BatchSource,
     MovementKind,
 )
+from course_supporter.billing.links import ActionRef
+from course_supporter.billing.payer import paid_as
 from course_supporter.storage.orm import (
     BillingAccount,
     BillingBatch,
@@ -49,6 +54,12 @@ from course_supporter.storage.orm import (
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
+
+
+PAID_AS_REVIEW: Final = tuple(
+    kind.value for kind in ActionKind if paid_as(kind) is ActionKind.REVIEW
+)
+"""The actions of a student's own money: a review, an answer to their reply."""
 
 
 def batch_share(units: int, amount_paid_minor: int, batch_units: int) -> Fraction:
@@ -103,7 +114,8 @@ class ReviewFigures:
 
 @dataclass(frozen=True, slots=True)
 class ReviewDebit:
-    """Debits of one review from one batch: its money, or its gift units.
+    """Debits of one review, or of one answer to a reply, from one batch: its
+    money, or its gift units.
 
     ``units`` — all the units debited (money or gift); ``student_id`` — the
     student whose own account was debited; ``batch_id`` — the batch they were
@@ -118,6 +130,12 @@ class ReviewDebit:
     currency: str | None
     money: Fraction
     batch_id: uuid.UUID
+    kind: ActionKind = ActionKind.REVIEW
+
+    @property
+    def action(self) -> ActionRef:
+        """The action debited, as the journal keys it."""
+        return ActionRef(self.kind, self.action_key)
 
 
 class ReviewTally:
@@ -132,7 +150,8 @@ class ReviewTally:
         self.money: dict[str, Fraction] = {}
 
     def add(self, debit: ReviewDebit) -> None:
-        self.keys.add(debit.action_key)
+        if debit.kind is ActionKind.REVIEW:
+            self.keys.add(debit.action_key)
         self.units += debit.units
         self.gift_units += debit.gift_units
         if debit.currency is not None:
@@ -174,10 +193,10 @@ def tally(debits: list[ReviewDebit]) -> ReviewTally:
 
 
 def student_review_debits() -> tuple[ColumnElement[bool], ...]:
-    """Debits for a review on a student's own account of a tenant."""
+    """Debits of :data:`PAID_AS_REVIEW` on a student's own account of a tenant."""
     return (
         BillingMovement.kind == MovementKind.DEBIT.value,
-        BillingMovement.action_kind == ActionKind.REVIEW.value,
+        BillingMovement.action_kind.in_(PAID_AS_REVIEW),
         BillingMovement.action_key.is_not(None),
         BillingAccount.kind == AccountKind.STUDENT.value,
         BillingAccount.tenant_id.is_not(None),
@@ -205,6 +224,7 @@ async def review_debits(
         select(
             BillingAccount.tenant_id,
             BillingAccount.student_id,
+            BillingMovement.action_kind,
             BillingMovement.action_key,
             BillingBatch.id,
             BillingBatch.source,
@@ -227,6 +247,7 @@ async def review_debits(
         .group_by(
             BillingAccount.tenant_id,
             BillingAccount.student_id,
+            BillingMovement.action_kind,
             BillingMovement.action_key,
             BillingBatch.id,
             BillingBatch.source,
@@ -246,6 +267,7 @@ async def review_debits(
     for (
         t_id,
         s_id,
+        kind,
         key,
         b_id,
         source,
@@ -255,7 +277,7 @@ async def review_debits(
         is_marked,
         units,
     ) in rows:
-        if t_id is None or key is None:
+        if t_id is None or kind is None or key is None:
             continue
         free = not paid_batch(
             source=source,
@@ -277,6 +299,7 @@ async def review_debits(
                     else batch_share(int(units), int(paid), int(batch_units))
                 ),
                 batch_id=b_id,
+                kind=ActionKind(kind),
             )
         )
     return found
@@ -296,6 +319,7 @@ async def excluded_test_reviews(
         .join(Student, Student.id == BillingAccount.student_id)
         .where(
             *student_review_debits(),
+            BillingMovement.action_kind == ActionKind.REVIEW.value,
             Student.is_test_student.is_(True),
             BillingMovement.created_at >= start_dt,
             BillingMovement.created_at < end_dt_exclusive,

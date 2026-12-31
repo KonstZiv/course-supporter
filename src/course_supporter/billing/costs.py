@@ -75,6 +75,7 @@ from course_supporter.billing.links import (
     link_actions,
 )
 from course_supporter.billing.review_money import (
+    PAID_AS_REVIEW,
     ReviewDebit,
     ReviewTally,
     excluded_test_reviews,
@@ -97,6 +98,7 @@ from course_supporter.storage.orm import (
     Student,
     Tenant,
 )
+from course_supporter.storage.reply_answer_jobs import about_submission
 
 ZERO_USD = Decimal("0")
 
@@ -121,10 +123,9 @@ COVERED_KINDS: frozenset[str] = frozenset(
 )
 """Movements of an action borne by the benefit or the platform."""
 
-_JOB_OF_SUBMISSION = and_(
-    Job.subject_type == JOB_SUBJECT_TYPE[JobType.HOMEWORK_PROCESSING],
-    Job.subject_id == HomeworkSubmission.id,
-)
+_JOB_OF_SUBMISSION = about_submission()
+"""A student's work and the jobs about it, the answers to their replies given at
+once among them (M-74): dollars and units of the student alike."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -403,7 +404,9 @@ def _action_bucket_expr() -> ColumnElement[str]:
     )
     is_processing = Job.job_type.in_(PROCESSING_JOB_TYPES)
     is_review = or_(
-        Job.job_type == JobType.HOMEWORK_PROCESSING.value,
+        Job.job_type.in_(
+            (JobType.HOMEWORK_PROCESSING.value, JobType.REPLY_ANSWER.value)
+        ),
         Job.subject_type == JOB_SUBJECT_TYPE[JobType.HOMEWORK_PROCESSING],
     )
     return case(
@@ -732,8 +735,8 @@ async def _units_by_student(
     tenant_id: uuid.UUID | None,
     include_test_students: bool = False,
 ) -> dict[tuple[uuid.UUID, uuid.UUID], BilledUnits]:
-    """Units of the reviews for each student: billed to the author (under a
-    payment rule) or to the student, and covered.
+    """Units of the reviews, and of the answers to replies, for each student:
+    billed to the author (under a payment rule) or to the student, and covered.
 
     A test student's own billed units are left out unless ``include_test_students``.
     """
@@ -753,7 +756,7 @@ async def _units_by_student(
         .outerjoin(payer_student, payer_student.id == payer.student_id)
         .where(
             *_units_of_actions(),
-            BillingMovement.action_kind == ActionKind.REVIEW.value,
+            BillingMovement.action_kind.in_(PAID_AS_REVIEW),
             beneficiary.kind == AccountKind.STUDENT.value,
             beneficiary.tenant_id.is_not(None),
             beneficiary.student_id.is_not(None),
@@ -881,9 +884,7 @@ async def _query_tasks(
         tenant_id=tenant_id,
         include_test_students=include_test_students,
     )
-    reviewed = [
-        (debit, ActionRef(ActionKind.REVIEW, debit.action_key)) for debit in debits
-    ]
+    reviewed = [(debit, debit.action) for debit in debits]
 
     links = await link_actions(
         session,

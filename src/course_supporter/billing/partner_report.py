@@ -75,9 +75,9 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
 from fractions import Fraction
-from typing import TYPE_CHECKING, Final, Protocol
+from typing import TYPE_CHECKING, Any, Final, Protocol
 
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, func, select
 
 from course_supporter.billing.admin import get_author_settings
 from course_supporter.billing.costs import ZERO_USD, task_titles, utc_bounds
@@ -111,6 +111,7 @@ from course_supporter.storage.orm import (
     Student,
     Tenant,
 )
+from course_supporter.storage.reply_answer_jobs import about_submission
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -343,28 +344,30 @@ class _Cost:
 class _Tally:
     """The exact sums of a row."""
 
-    __slots__ = ("gift_units", "keys", "money")
+    __slots__ = ("actions", "gift_units", "money")
 
     def __init__(self) -> None:
-        self.keys: set[str] = set()
+        self.actions: set[ActionRef] = set()
         self.gift_units = 0
         self.money: dict[str, ProviderMoney] = defaultdict(ProviderMoney)
 
     def add(self, debit: ReviewDebit, batches: dict[uuid.UUID, ProviderBatch]) -> None:
-        self.keys.add(debit.action_key)
+        self.actions.add(debit.action)
         self.gift_units += debit.gift_units
         if debit.currency is not None:
             self.money[debit.currency].add(debit, batches[debit.batch_id])
 
-    def figures(self, costs: dict[str, _Cost], share_bps: int | None) -> PartnerFigures:
+    def figures(
+        self, costs: dict[ActionRef, _Cost], share_bps: int | None
+    ) -> PartnerFigures:
         usd, unknown = ZERO_USD, 0
-        for key in self.keys:
-            cost = costs.get(key)
+        for action in self.actions:
+            cost = costs.get(action)
             if cost is not None:
                 usd += cost.usd
                 unknown += cost.unknown_calls
         return PartnerFigures(
-            reviews=len(self.keys),
+            reviews=sum(a.kind is ActionKind.REVIEW for a in self.actions),
             gift_units=self.gift_units,
             model_cost_usd=usd,
             unknown_cost_calls=unknown,
@@ -433,18 +436,52 @@ def _uuid(value: str) -> uuid.UUID | None:
 
 
 async def _model_costs(
-    session: AsyncSession, tenant_id: uuid.UUID, keys: set[str]
-) -> dict[str, _Cost]:
-    """What the models cost for each review, by its key (module docstring)."""
-    submissions = {found for key in keys if (found := _uuid(key)) is not None}
-    if not submissions:
-        return {}
+    session: AsyncSession, tenant_id: uuid.UUID, actions: set[ActionRef]
+) -> dict[ActionRef, _Cost]:
+    """What the models cost for each review and each answer to a student's reply
+    given at once (M-74), by the action (module docstring)."""
+    ids: dict[ActionKind, set[uuid.UUID]] = defaultdict(set)
+    for action in actions:
+        if (found := _uuid(action.key)) is not None:
+            ids[action.kind].add(found)
+    costs: dict[ActionRef, _Cost] = {}
+    # A review is all the jobs of its submission; an answer is one job.
+    for kind, key, about in (
+        (
+            ActionKind.REVIEW,
+            Job.subject_id,
+            Job.job_type == JobType.HOMEWORK_PROCESSING.value,
+        ),
+        (
+            ActionKind.REPLY_ANSWER,
+            Job.id,
+            Job.job_type == JobType.REPLY_ANSWER.value,
+        ),
+    ):
+        if ids[kind]:
+            costs |= {
+                ActionRef(kind, str(found)): cost
+                for found, cost in await _costs_by(
+                    session, tenant_id, key, about, ids[kind]
+                )
+            }
+    return costs
+
+
+async def _costs_by(
+    session: AsyncSession,
+    tenant_id: uuid.UUID,
+    key: Any,
+    about: ColumnElement[bool],
+    ids: set[uuid.UUID],
+) -> list[tuple[uuid.UUID, _Cost]]:
+    """The cost of the tenant's jobs of one kind, by ``key``."""
     known = ExternalServiceCall.cost_kind.in_(
         (CostKind.EXACT.value, CostKind.ESTIMATED.value)
     )
     rows = await session.execute(
         select(
-            Job.subject_id,
+            key,
             func.sum(ExternalServiceCall.cost_usd).filter(known),
             func.count(ExternalServiceCall.id).filter(
                 ExternalServiceCall.cost_kind == CostKind.UNKNOWN.value
@@ -452,20 +489,20 @@ async def _model_costs(
         )
         .select_from(ExternalServiceCall)
         .join(Job, Job.id == ExternalServiceCall.job_id)
-        .join(HomeworkSubmission, HomeworkSubmission.id == Job.subject_id)
+        .join(HomeworkSubmission, about_submission())
         .where(
-            Job.job_type == JobType.HOMEWORK_PROCESSING.value,
-            Job.subject_id.in_(submissions),
+            about,
+            key.in_(ids),
             HomeworkSubmission.tenant_id == tenant_id,
             ExternalServiceCall.cost_kind.is_not(None),
             ExternalServiceCall.action.notin_(PREPARATION_STAGES),
         )
-        .group_by(Job.subject_id)
+        .group_by(key)
     )
-    return {
-        str(subject): _Cost(Decimal(str(usd)) if usd is not None else ZERO_USD, int(n))
-        for subject, usd, n in rows.tuples()
-    }
+    return [
+        (found, _Cost(Decimal(str(usd)) if usd is not None else ZERO_USD, int(n)))
+        for found, usd, n in rows.tuples()
+    ]
 
 
 async def _own_courses(
@@ -548,10 +585,8 @@ async def partner_report(
     batches = await provider_batches(
         session, {d.batch_id for d in debits if d.currency is not None}, tariffs
     )
-    costs = await _model_costs(session, tenant_id, {d.action_key for d in debits})
-    links = await link_actions(
-        session, {ActionRef(ActionKind.REVIEW, d.action_key) for d in debits}
-    )
+    costs = await _model_costs(session, tenant_id, {d.action for d in debits})
+    links = await link_actions(session, {d.action for d in debits})
     courses = await _own_courses(
         session,
         tenant_id,
@@ -565,7 +600,7 @@ async def partner_report(
     )
     for debit in debits:
         totals.add(debit, batches)
-        link = links[ActionRef(ActionKind.REVIEW, debit.action_key)]
+        link = links[debit.action]
         course = link.course_node_id
         if course is None or course not in courses:
             unlinked.add(debit, batches)

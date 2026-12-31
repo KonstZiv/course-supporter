@@ -95,7 +95,6 @@ from course_supporter.homework.submission_core import (
     TEST_ANSWERS_FILENAME,
     homework_upload_key,
 )
-from course_supporter.jobs.job_type import JOB_SUBJECT_TYPE, JobType
 from course_supporter.remark_kinds import COMMENT_MAX_CHARS, CommentAuthor
 from course_supporter.storage.orm import (
     ActionCostEstimate,
@@ -119,6 +118,7 @@ from course_supporter.storage.orm import (
     SubmissionExplanation,
     Tenant,
 )
+from course_supporter.storage.reply_answer_jobs import about_submission
 from course_supporter.student_deletion.file_names import NameReplacer, name_replacer
 from course_supporter.student_deletion.holds import (
     FINISHED_STATUSES,
@@ -933,15 +933,15 @@ async def _gather(
 async def _student_job_ids(
     session: AsyncSession, submissions: list[HomeworkSubmission]
 ) -> list[uuid.UUID]:
-    """The jobs of the student's submissions: by the typed subject, and the
-    job each submission names."""
+    """The jobs of the student's submissions: by the typed subject, the answers
+    to the replies on their reviews among them (M-74), and the job each
+    submission names."""
     ids = [s.id for s in submissions]
     by_subject = (
         await session.execute(
-            select(Job.id).where(
-                Job.subject_type == JOB_SUBJECT_TYPE[JobType.HOMEWORK_PROCESSING],
-                Job.subject_id.in_(ids),
-            )
+            select(Job.id)
+            .join(HomeworkSubmission, about_submission())
+            .where(HomeworkSubmission.id.in_(ids))
         )
     ).scalars()
     named = {s.job_id for s in submissions if s.job_id is not None}

@@ -27,6 +27,7 @@ from course_supporter.storage.orm import (
     Student,
     StudentCredential,
 )
+from course_supporter.storage.reply_answer_jobs import about_submission
 
 
 class SoftDeleteRepository[ModelT: SoftDeleteMixin]:
@@ -219,10 +220,13 @@ _DEAREST_FIRST = func.coalesce(func.sum(ExternalServiceCall.cost_usd), 0).desc()
 # The homework submission a job is about (BIL-C, decision 5): every job whose
 # subject is the submission — the first one and every continuation — not the
 # one ``homework_submissions.job_id`` happens to point at now.
-_JOB_OF_SUBMISSION = and_(
+_CHECK_OF_SUBMISSION = and_(
     Job.subject_type == JOB_SUBJECT_TYPE[JobType.HOMEWORK_PROCESSING],
     Job.subject_id == HomeworkSubmission.id,
 )
+# For the costs: the answers given at once to the replies on its review too
+# (M-74). They are the student's work's, not "unattributed".
+_JOB_OF_SUBMISSION = about_submission()
 
 
 def _to_exclusive(to_date: date) -> date:
@@ -833,7 +837,7 @@ class HomeworkCostRepository:
         rows = (
             select(ExternalServiceCall.id)
             .join(Job, ExternalServiceCall.job_id == Job.id)
-            .join(HomeworkSubmission, _JOB_OF_SUBMISSION)
+            .join(HomeworkSubmission, _CHECK_OF_SUBMISSION)
             .where(
                 HomeworkSubmission.tenant_id == tenant_id,
                 HomeworkSubmission.id == submission_id,

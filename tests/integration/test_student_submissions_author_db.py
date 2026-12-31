@@ -90,7 +90,7 @@ from tests._helpers.path_config import (
     shipped_with_replies_for,
     shipped_without_replies,
 )
-from tests._helpers.remark_comments import a_stored_comment
+from tests._helpers.remark_comments import a_stored_comment, as_the_channel_says
 
 pytestmark = pytest.mark.requires_db
 
@@ -1449,7 +1449,7 @@ class TestComments:
             theirs = await ac.get(f"/api/v1/portal/submissions/{world[name]}/comments")
             ours = await ac.get(_comments(world["ada"], world[name]))
             assert theirs.status_code == ours.status_code == 200, name
-            assert ours.json() == theirs.json(), name
+            assert ours.json() == as_the_channel_says(theirs.json()), name
         a2 = (await ac.get(_comments(world["ada"], world["a2"]))).json()
         # Two threads, in the order of the review's remarks: the question with
         # the Mentor's answer under it, then the objection nobody answered yet.

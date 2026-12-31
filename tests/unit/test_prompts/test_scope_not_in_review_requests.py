@@ -6,7 +6,7 @@ and the same list without them must give every model stage of every review
 path the same request, byte for byte — the evaluation and the explanation
 each render their criteria field by field
 (``agents/criteria_evaluator._criterion_for_prompt``,
-``agents/review_explainer._criterion_for_prompt``), and this is the lock on
+``agents/review_explainer.criterion_for_prompt``), and this is the lock on
 that. Both the variables the code hands the router and the request each
 stage's own prompt renders from them are compared, so the lock holds for the
 prompt a stage names today and for any later one.

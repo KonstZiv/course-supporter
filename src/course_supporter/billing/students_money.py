@@ -39,8 +39,7 @@ from sqlalchemy import select
 
 from course_supporter.billing.costs import utc_bounds
 from course_supporter.billing.errors import BillingInvalidError
-from course_supporter.billing.kinds import ActionKind
-from course_supporter.billing.links import ActionRef, link_actions
+from course_supporter.billing.links import link_actions
 from course_supporter.billing.review_money import (
     ReviewTally,
     excluded_test_reviews,
@@ -166,9 +165,7 @@ async def students_money(
     excluded = await excluded_test_reviews(
         session, start_dt=start, end_dt_exclusive=end, tenant_id=tenant_id
     )
-    links = await link_actions(
-        session, {ActionRef(ActionKind.REVIEW, debit.action_key) for debit in debits}
-    )
+    links = await link_actions(session, {debit.action for debit in debits})
     titles = await _own_courses(
         session,
         tenant_id,
@@ -184,7 +181,7 @@ async def students_money(
     course_tallies: dict[uuid.UUID, ReviewTally] = defaultdict(ReviewTally)
     for debit in debits:
         totals.add(debit)
-        course = links[ActionRef(ActionKind.REVIEW, debit.action_key)].course_node_id
+        course = links[debit.action].course_node_id
         if course is None or course not in titles or debit.student_id is None:
             unlinked.add(debit)
             continue

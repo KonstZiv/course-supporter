@@ -13,10 +13,11 @@ The rules (operator 2026-10-30, 2026-11-04, 2026-11-11, 2026-11-15):
 
     * Before: the price P = ``ceil(E x (1 + margin) x K)`` (:func:`price_of`,
       THE function of the threshold — the estimate routes and the start of an
-      action call the same one). An action may start only while its payer has
-      ``available >= P`` — where the threshold applies
-      (:func:`threshold_applies`): a student paying for their own review; an
-      author without credit paying for their own action or for a student's
+      action call the same one); for the explanations of a test's key, no more
+      than their ceiling (:func:`key_explanation_price`, the same for both). An
+      action may start only while its payer has ``available >= P`` — where the
+      threshold applies (:func:`threshold_applies`): a student paying for their
+      own review; an author without credit paying for their own action or for a student's
       review under a payment rule (operator 2026-11-15, 5a, item 2: the platform
       does not work on credit — the review waits for the author's units). A
       task preparation a student's submission started never waits for the
@@ -81,6 +82,7 @@ from typing import TYPE_CHECKING, Any, Final
 import structlog
 from sqlalchemy import ColumnElement, and_, func, not_, or_, select
 
+from course_supporter.agents.key_explainer import KEY_EXPLANATION_CEILING_USD
 from course_supporter.billing import ledger
 from course_supporter.billing.errors import (
     ActionAlreadySettledError,
@@ -227,6 +229,21 @@ def ceiling_units(ceiling_usd: Decimal) -> int:
     if k is None:
         return 0
     return int((ceiling_usd * k).to_integral_value(rounding=ROUND_CEILING))
+
+
+def key_explanation_price(e_usd: Decimal) -> int:
+    """P of the explanations of a test's key: ``min(price_of(E), N)``.
+
+    N — the ceiling of the work (``KEY_EXPLANATION_CEILING_USD``), the cap of
+    its reserve and so of what an author without credit is charged. E counts
+    the model's longest answer, far above a usual one: without the cap P would
+    ask such an author to have units that can never be charged (the owner,
+    2026-12-31). The one price for whoever shows it or checks the threshold by
+    it; E, the reserve and the estimate row (its ``p_units`` too) stay the
+    run's own.
+    """
+    ceiling = Decimal(str(KEY_EXPLANATION_CEILING_USD))
+    return min(price_of(e_usd), ceiling_units(ceiling))
 
 
 def reserve_request(e_usd: Decimal, ceiling_usd: Decimal | None) -> int:
@@ -502,6 +519,9 @@ async def shown_price_units(
     session: AsyncSession, action_kind: ActionKind, action_key: str
 ) -> int | None:
     """The price P the payer was shown for the action: its estimate row's ``p_units``.
+
+    Not of a key's explanations: their row keeps the estimate of the run, and
+    the price shown is capped (:func:`key_explanation_price`).
 
     ``None`` when there is no row or it has no P (no rate was set). A review
     whose estimate fell to the ceiling normally has no row: the failure that

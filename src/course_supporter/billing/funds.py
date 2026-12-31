@@ -363,7 +363,7 @@ class LedgerFundsPort:
                 session,
                 action_kind=ActionKind.TASK_PREPARATION,
                 payer=payer,
-                price_units=charging.price_of(e_usd),
+                price_units=charging.key_explanation_price(e_usd),
                 own_action=not context.requested_by_submission,
                 lock=True,
             )

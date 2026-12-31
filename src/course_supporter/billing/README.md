@@ -44,6 +44,10 @@ BIL-E2, BIL-TESTMARK; рішення оператора — у docstring кож�
   `earnings.py`, `partner_report.py`) — справжня вартість: скільки взяв постачальник.
 * **Ціна** `P = ceil(E × (1 + margin) × K)`; **стеля** `N = ceil(стеля шляху USD × K)` — без запасу,
   та сама величина, що обмежує резерв (`ceiling_units`).
+* **Пояснення до тесту** коштують `min(P, N)`, де N — стеля роботи `KEY_EXPLANATION_CEILING_USD`
+  (0,08 $, за чинного K — 72 юніти; рішення власника 31.12): E рахує найдовший можливий вихід моделі,
+  а з автора без кредиту понад резерв, тобто понад N, не списується. Одна функція для показу й порога
+  старту — `charging.key_explanation_price`; рядок оцінки лишається оцінкою прогону.
 * **Поріг** `available ≥ P` (`threshold_applies`): студент за власну перевірку; автор без кредиту — за
   власну дію **і за перевірку студента за правилом оплати** (BIL-E2, 5а п. 2: платформа в борг не
   працює). Автор із `credit_allowed` — без порогу. Підготовка, яку запустила подача студента, —
@@ -345,7 +349,7 @@ Creem перевіряє магазин лише в бойовому режим�
 | `POST /portal/tasks/{id}/estimate` | студент | ціна перевірки: `price_units`, `available_units`, `enough`, `missing_units`, `charging_enabled`, `basis`, `paid_by` |
 | `POST /nodes/{id}/documents/estimate` | автор (`prep`) | ціна обробки матеріалу: `price_units`, `available_units`, `enough`, `missing_units`, `charging_enabled`, `unpriced_reason`, `missing_features` |
 | `POST /nodes/{id}/summary/estimate` | автор (`prep`, свій вузол) | ціна складання описів розділів (Методист), тіло як у `.../summary/generate`; ті самі поля; усі вузли свіжі — `price_units = 0`, `unpriced_reason = "nothing_to_do"` |
-| `POST /documents/{id}/reference/estimate` | автор (`prep`) | ціна пояснень ключа тесту (ті самі поля) |
+| `POST /documents/{id}/reference/estimate` | автор (`prep`) | ціна пояснень ключа тесту, не більша за їхню стелю (ті самі поля) |
 | `GET /portal/billing/outlook` | студент | `reviews_left`, `warning`, `expiring_soon`, `paid_by`, `charging_enabled` |
 | `GET /billing/outlook` | автор (`prep`) | `days_left`, `warning`, `expiring_soon`, `held_reviews`, `charging_enabled` |
 | `GET /billing/spending?from=&to=` | автор (`prep`) | витрати в юнітах по курсах і завданнях |

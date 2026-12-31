@@ -166,15 +166,15 @@ async def world(
 class _PaidComposer:
     """Answers one criterion — and leaves the register row a paid call leaves."""
 
+    window = TariffWindow.FLAT
+
     def __init__(
         self,
         session_factory: async_sessionmaker[AsyncSession],
         *,
         error: BaseException | None = None,
-        window: TariffWindow = TariffWindow.FLAT,
     ) -> None:
         self.calls = 0
-        self._window = window
         self._session_factory = session_factory
         self._error = error
 
@@ -197,7 +197,7 @@ class _PaidComposer:
                     unit_out=10,
                     cost_usd=Decimal(FACT),
                     cost_kind=CostKind.ESTIMATED.value,
-                    tariff_window=self._window.value,
+                    tariff_window=self.window.value,
                     call_started_at=datetime.now(UTC),
                     created_at=datetime.now(UTC),
                 )
@@ -356,12 +356,10 @@ class TestTheWork:
         await _buy(session_factory, world)
         job = await _ask(session_factory, world)
 
-        await _run(
-            session_factory,
-            job,
-            world,
-            _PaidComposer(session_factory, window=window),
-        )
+        composer = _PaidComposer(session_factory)
+        composer.window = window
+
+        await _run(session_factory, job, world, composer)
 
         moved = await _moved(session_factory, world)
         assert moved[MovementKind.DEBIT.value] == units

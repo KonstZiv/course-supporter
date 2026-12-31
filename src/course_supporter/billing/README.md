@@ -53,7 +53,7 @@ BIL-E2, BIL-TESTMARK; рішення оператора — у docstring кож�
   дозволяє його, не читаючи платника; ціна — 0, `enough = true`; утриманий раніше тест
   `resume_funded` продовжує одразу, а в `missing_units` автора він не додає.
 * **Резерв** на старті — `min(2E, стеля, доступне)`; **факт** — вартість викликів реєстру, які оплачує
-  платник (`charging.PAID_BY_PAYER`, рішення оператора 17.11), за тарифом платформи: `request_kind` `first`, `item_repeat`
+  платник (`charging.PAID_BY_PAYER`, рішення оператора 17.11): `request_kind` `first`, `item_repeat`
   і рядки без виду (`NULL`: STT, старі рядки); `structural_retry`, `infra_retry` і будь-яку спробу,
   що сама впала на інфраструктурі (`outcome = 'transport_error'`, зокрема `NULL`), несе платформа. Окремо, незалежно
   від виду, — виклики екрана реплік (`charging.REPLY_SCREEN_CALL`, `action = 'reply_safety'`): у факт

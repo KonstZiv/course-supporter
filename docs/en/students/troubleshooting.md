@@ -74,7 +74,7 @@ Find in the tables what you see on the screen: the next column says what to do, 
 | What you see | What to do | More |
 |---|---|---|
 | The review is in the wrong language | The language is chosen in the "Review language" field before sending. To get a review in another language, send the work again with the language you need — that is a new review, and units are charged | [How to hand in work](submission.md#send) |
-| You disagree with a remark or with the score | Press "Reply" under the remark and write an "Objection" or a "Question". The answer comes with the review of your next submission. Only the work changes the score | [Replies to a review](index.md#replies) |
+| You disagree with a remark or with the score | Press "Write to the Mentor" under the remark and explain what you disagree with. The answer comes with the review of your next submission. Only the work changes the score | [Replies to a review](index.md#replies) |
 | A review of a project has no "Replies to remarks" section | Reviews of projects do not take replies yet | [Replies to a review](index.md#replies) |
 | "This review is no longer the latest…" or "Replies are no longer accepted for this review…" | You can reply only to the remarks of the latest review. Refresh the page and open the latest one | [Replies to a review](index.md#replies) |
 | "You already have … to this remark." | Between two submissions you can write up to 5 replies to one remark. Further ones — to the review of your next submission | [Replies to a review](index.md#replies) |

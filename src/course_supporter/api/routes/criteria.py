@@ -94,8 +94,9 @@ ShownPrice = Annotated[
         ge=0,
         description=(
             "The price the author saw on the button, in units — a section's is "
-            "the sum. When the present one is higher, nothing is started: 409 "
-            "price_changed."
+            "the sum. When the present one is higher or cannot be told, nothing "
+            "is started: 409 price_changed. Not compared while the account is "
+            "not charged."
         ),
     ),
 ]
@@ -250,12 +251,14 @@ async def compose_criteria(
       credit, or charging off, is not checked. The composition a student's
       submission starts has no threshold, as before.
     * P is also the most an author without credit is charged: the job keeps the
-      price of this request, though the work may start later, at a higher one.
-      It depends on the hour, so a surface may send the price it showed
-      (``shown_price_units``): when P is higher now — **409** ``{"code":
-      "price_changed", "details": {"price_units", "shown_price_units",
-      "available_units"}}``, and nothing is queued. Checked after the 402, and
-      only when the work is charged and priced.
+      price of this request and both the reserve and the charge stop at it,
+      though the work may start later, at a higher one. It depends on the hour,
+      so a surface may send the price it showed (``shown_price_units``): when P
+      is higher now — **409** ``{"code": "price_changed", "details":
+      {"price_units", "shown_price_units", "available_units"}}``, and nothing
+      is queued. The same when P cannot be told now, with ``price_units:
+      null``: the charge would have nothing to stop at. Checked after the 402,
+      and only when the work is charged.
     * Another job of the task is in flight — its processing, a key's
       explanations: **409** ``GENERATION_IN_PROGRESS``, nothing queued; the
       request is not wrong, only early.

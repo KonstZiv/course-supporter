@@ -25,7 +25,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import AsyncGenerator, Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -184,10 +184,12 @@ class _PaidComposer:
         session_factory: async_sessionmaker[AsyncSession],
         *,
         error: BaseException | None = None,
+        cost: str | None = None,
     ) -> None:
         self.calls = 0
         self._session_factory = session_factory
         self._error = error
+        self._cost = cost or FACT
 
     async def compose(self, **kwargs: Any) -> CriteriaComposition:
         self.calls += 1
@@ -206,7 +208,7 @@ class _PaidComposer:
                     unit_type="tokens",
                     unit_in=10,
                     unit_out=10,
-                    cost_usd=Decimal(FACT),
+                    cost_usd=Decimal(self._cost),
                     cost_kind=CostKind.ESTIMATED.value,
                     call_started_at=datetime.now(UTC),
                     created_at=datetime.now(UTC),
@@ -589,6 +591,155 @@ class TestThePriceShownIsTheMostCharged:
         moved = await _moved(session_factory, world)
         assert moved["reserve"] == TWO_E
         assert moved[MovementKind.DEBIT.value] == FACT_UNITS
+
+
+class TestTheReserveOfALostWork:
+    """The first list of a version has one charging key: a second press finds the
+    reserve of a work that was lost, and is still charged its own price (M-67)."""
+
+    COST = "0.06"
+    COST_UNITS = 54
+
+    @pytest.fixture(autouse=True)
+    async def _real_prices(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        world: dict[str, Any],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(funds, "preparation_e_usd", estimates.preparation_e_usd)
+        await _buy(session_factory, world)
+
+    async def _press(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        world: dict[str, Any],
+        *,
+        lost: bool = False,
+    ) -> int:
+        """The author asks at the price of the hour; the worker does the work, or
+        is gone in the middle of it and the queue has no job left."""
+        price = (await _reading(session_factory, world)).compose_price_units
+        assert price is not None
+        job = await _ask(session_factory, world, price_units=price)
+        if not lost:
+            done = await _run(
+                session_factory,
+                job,
+                world,
+                _PaidComposer(session_factory, cost=self.COST),
+            )
+            assert (done.result_data or {})["state"] == "ready"
+            return price
+        with pytest.raises(asyncio.CancelledError):
+            await _run(
+                session_factory,
+                job,
+                world,
+                _PaidComposer(session_factory, error=asyncio.CancelledError()),
+            )
+        async with session_factory() as session:
+            await session.execute(
+                update(Job).where(Job.id == job.id).values(status="failed")
+            )
+            await session.commit()
+        await _age_the_claim(session_factory, world)
+        return price
+
+    @pytest.mark.parametrize(
+        ("lost_at", "pressed_at", "most"),
+        [
+            pytest.param(_PEAK, _OFF_PEAK, 34, id="lost_in_the_peak"),
+            pytest.param(_OFF_PEAK, _PEAK, 34, id="lost_off_peak"),
+            pytest.param(_PEAK, _PEAK, 54, id="both_in_the_peak"),
+        ],
+    )
+    async def test_the_charge_is_no_more_than_the_price_of_the_second_press(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        world: dict[str, Any],
+        monkeypatch: pytest.MonkeyPatch,
+        lost_at: datetime,
+        pressed_at: datetime,
+        most: int,
+    ) -> None:
+        _at(monkeypatch, lost_at)
+        reserved = await self._press(session_factory, world, lost=True)
+        _at(monkeypatch, pressed_at)
+        price = await self._press(session_factory, world)
+
+        moved = await _moved(session_factory, world)
+        assert moved["reserve"] == reserved
+        debited = moved[MovementKind.DEBIT.value]
+        assert debited == most <= price
+        covered = moved.get(MovementKind.PLATFORM_COVERED.value, 0)
+        assert covered == self.COST_UNITS - most
+        released = moved.get(MovementKind.RESERVE_RELEASE.value, 0)
+        assert released == reserved - most, "nothing of the reserve is left"
+        assert await _available(session_factory, world) == 500 - most
+
+    async def test_an_author_with_credit_is_charged_the_fact(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        world: dict[str, Any],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        async with session_factory() as session:
+            await admin.update_author_settings(
+                session, world["tenant"], actor="test-admin", credit_allowed=True
+            )
+            await session.commit()
+        _at(monkeypatch, _PEAK)
+        await self._press(session_factory, world, lost=True)
+        _at(monkeypatch, _OFF_PEAK)
+        price = await self._press(session_factory, world)
+
+        assert price < self.COST_UNITS
+        moved = await _moved(session_factory, world)
+        assert MovementKind.PLATFORM_COVERED.value not in moved
+        assert await _available(session_factory, world) == 500 - self.COST_UNITS
+
+    async def test_the_reserve_of_a_submissions_lost_composition_is_no_more(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        world: dict[str, Any],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A submission was shown no price and reserved 2E; the author, who
+        pressed after it was gone, was."""
+        _at(monkeypatch, _OFF_PEAK)
+        job = await _ask(session_factory, world)
+        with job_scope(job.id), pytest.raises(asyncio.CancelledError):
+            await CriteriaListService(
+                session_factory,
+                _PaidComposer(session_factory, error=asyncio.CancelledError()),
+                shadow_estimate=True,
+            ).get_or_compose(world["task"])
+        async with session_factory() as session:
+            await session.execute(
+                update(Job).where(Job.id == job.id).values(status="failed")
+            )
+            await session.commit()
+        await _age_the_claim(session_factory, world)
+
+        price = await self._press(session_factory, world)
+
+        moved = await _moved(session_factory, world)
+        assert moved["reserve"] > price
+        assert moved[MovementKind.DEBIT.value] == price < self.COST_UNITS
+
+
+async def _age_the_claim(
+    session_factory: async_sessionmaker[AsyncSession], world: dict[str, Any]
+) -> None:
+    """The claim's holder has been silent long enough to be taken for gone."""
+    async with session_factory() as session:
+        await session.execute(
+            update(TaskCriteriaList)
+            .where(TaskCriteriaList.authored_document_id == world["task"])
+            .values(claimed_at=TaskCriteriaList.claimed_at - timedelta(minutes=10))
+        )
+        await session.commit()
 
 
 def _at(monkeypatch: pytest.MonkeyPatch, moment: datetime) -> None:

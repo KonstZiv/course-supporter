@@ -628,6 +628,7 @@ class TestThePayersFact:
     @pytest.mark.parametrize(
         ("content", "outcome"),
         [(_GOOD, SubmissionOutcome.COMPLETED), (_BAD, SubmissionOutcome.FAILED)],
+        ids=["written", "failed"],
     )
     async def test_both_ends_tell_the_port_the_same_fact(
         self,

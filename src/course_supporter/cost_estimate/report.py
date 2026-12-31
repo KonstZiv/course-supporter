@@ -244,7 +244,12 @@ def compare(
         steps.setdefault(str(s["step"]), s)
     estimated_by_step = platform_costs(
         (
-            (str(s["step"]), s.get("model"), s.get("window"), Decimal(s["cost_usd"]))
+            (
+                str(s["step"]),
+                s.get("model"),
+                s.get("window"),
+                Decimal(str(s["cost_usd"])),
+            )
             for s in estimate.breakdown
         ),
         models,

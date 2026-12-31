@@ -201,8 +201,8 @@ async def arq_explain_key(
             )
             await repo.mark_failed(version.id, reason)
             await session.commit()
-            # (5) What a failed generation spent is reported, and it is
-            # charged nothing: a failure releases its reserve (KD19, BIL-E S4).
+            # (5) The payer's fact of a failed generation is reported, and it
+            # is charged nothing: a failure releases its reserve (KD19, BIL-E S4).
             fact = await job_fact_usd(session, uuid.UUID(job_id), action=STAGE_NAME)
             await port.account_version_work_cost(
                 context, float(fact), SubmissionOutcome.FAILED

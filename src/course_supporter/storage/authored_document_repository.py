@@ -58,6 +58,7 @@ class AuthoredDocumentRepository:
         raw_hash: str | None = None,
         raw_size_bytes: int | None = None,
         title: str | None = None,
+        purpose: MaterialPurpose | None = None,
     ) -> AuthoredDocument:
         """Create a new material entry with auto-incremented order.
 
@@ -98,6 +99,8 @@ class AuthoredDocumentRepository:
                 (task 07b, decision 7) — a test written in the system has one;
                 ``None`` leaves a material to its active summary's title, and
                 to its filename until it has one.
+            purpose: What the material is for, when its kind says it: a data
+                file is ``task_data``. None: the author has not said.
 
         Returns:
             The newly created AuthoredDocument.
@@ -154,6 +157,7 @@ class AuthoredDocumentRepository:
             raw_hash=raw_hash,
             raw_size_bytes=raw_size_bytes,
             title=title,
+            purpose=None if purpose is None else purpose.value,
         )
         self._session.add(entry)
         await self._session.flush()

@@ -8,7 +8,7 @@ keywords:
   - limitations
   - what to do
   - platform administrator
-last_updated: 2026-12-31
+last_updated: 2027-01-01
 ---
 
 # If something goes wrong
@@ -39,7 +39,8 @@ This is how everything works as of November 2026. Some of the limitations will b
 | You chose "Process materials (Обробити матеріали)", and the window "There are no materials with an error in this section…" («Матеріалів із помилкою в цьому розділі немає…») appeared | This is how it should be: the item repeats processing only for materials in the "Error" state and is not needed before the Methodist | [The section menu](structure.md#menu) |
 | A material has the wrong role — educational instead of methodological or the other way round | Click the "📚 навчальний" (educational) or "📋 методичний" (methodological) label in the material's row. If the Methodist has already written the section description, it will not notice this change: write to the platform administrator and name the section | [The material's role](materials.md#role) |
 | A material got the wrong assignment type, and the type is not shown in the row | The assignment type is not shown after uploading and cannot be changed in the app. Delete the material and upload it again with the right type (units will be charged again for processing), or write to the platform administrator: they can change the type without processing it again | [Worth knowing before uploading](tasks.md#before-upload) |
-| Materials are in the wrong order, or a file in an already uploaded material needs replacing | The order is the order of uploading, and you cannot replace the file in a material. Delete the material and upload a new one. Do not upload the same file twice "just in case": it will be processed and charged twice | [How to upload](materials.md#upload), [Replace, delete, upload again](materials.md#replace) |
+| Materials are in the wrong order | In the section panel, point at the material's row and move it with the up or down arrow | [How to upload](materials.md#upload) |
+| A file in an already uploaded material needs replacing | You cannot replace the file in a material. Delete the material and upload a new one. Do not upload the same file twice "just in case": it will be processed and charged twice | [Replace, delete, upload again](materials.md#replace) |
 
 ## Materials with code *(for programming courses)* {#code}
 

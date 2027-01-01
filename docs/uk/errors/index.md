@@ -12,6 +12,8 @@ error_codes:
   - ANSWERS_DO_NOT_MATCH_TEST
   - STUDENT_NOTE_TOO_LONG
   - STUDENT_NOTE_REJECTED
+  - insufficient_units
+  - price_changed
   - not_latest_review
   - unknown_item
   - parent_not_in_thread
@@ -38,6 +40,9 @@ error_codes:
   - TEST_OBJECT_ROLE_FIXED
   - TEST_IS_AN_OBJECT
   - TEST_OBJECT_NOT_PROCESSED
+  - DATA_IS_A_FILE
+  - DATA_IS_NOT_A_TASK
+  - DATA_NOT_PROCESSED
   - KEY_LIVES_IN_TEST
   - TEST_NO_QUESTIONS
   - TEST_TEXT_EMPTY
@@ -106,6 +111,17 @@ last_updated: 2026-12-31
 | [`STUDENT_NOTE_TOO_LONG`](../api/index.md#STUDENT_NOTE_TOO_LONG) | 422 | коментар довший за 2 000 знаків | попросити студента скоротити коментар і надіслати подачу знову |
 | [`STUDENT_NOTE_REJECTED`](../api/index.md#STUDENT_NOTE_REJECTED) | 422 | у коментарі символи зміни напрямку тексту, тегові чи керівні символи або рядок, що не є правильним Unicode; `details` починається з категорії | попросити студента переписати коментар без них і надіслати подачу знову |
 
+## Ціна перевірки в порталі
+
+Коди, які отримує портал, коли здає роботу студента, що сам платить за перевірку (див.
+[Ціна перевірки в порталі](../api/index.md#review-price)). Нічого з відмовленої здачі не зберігається;
+`details` тут — об'єкт із числами.
+
+| код | стан | причина | що робити |
+|---|---|---|---|
+| [`insufficient_units`](../api/index.md#insufficient_units) | 402 | доступних юнітів не вистачає на перевірку; `details.missing_units` — скільки бракує | запропонувати студентові купити пакет |
+| [`price_changed`](../api/index.md#price_changed) | 409 | ціна зросла, відколи її показали студентові; `details.price_units` — ціна зараз | показати нову ціну й, якщо студент згоден, надіслати роботу ще раз із нею в `shown_price_units` |
+
 ## Репліки до рецензії
 
 Коди, які отримує платформа школи, надсилаючи репліку студента до зауваження рецензії (див.
@@ -157,6 +173,9 @@ last_updated: 2026-12-31
 | [`TEST_OBJECT_ROLE_FIXED`](../authors/api.md#TEST_OBJECT_ROLE_FIXED) | 422 | спроба зробити тест методичним матеріалом: тест завжди навчальний | лишити роль навчальною; щоб прибрати тест від студентів — приховати його |
 | [`TEST_IS_AN_OBJECT`](../authors/api.md#TEST_IS_AN_OBJECT) | 422 | спроба зробити тестом наявний матеріал | створити тест із YAML |
 | [`TEST_OBJECT_NOT_PROCESSED`](../authors/api.md#TEST_OBJECT_NOT_PROCESSED) | 422 | повторна обробка чи ролі файлів для тесту | змінити чернетку й опублікувати |
+| [`DATA_IS_A_FILE`](../authors/api.md#DATA_IS_A_FILE) | 422 | файл даних до завдання дано посиланням або без файла | завантажити його файлом |
+| [`DATA_IS_NOT_A_TASK`](../authors/api.md#DATA_IS_NOT_A_TASK) | 422 | файлу даних дано тип завдання | не вказувати тип завдання; файл поставити після свого завдання |
+| [`DATA_NOT_PROCESSED`](../authors/api.md#DATA_NOT_PROCESSED) | 422 | повторна обробка чи ролі файлів для файла даних | нічого: він готовий, щойно доданий |
 | [`KEY_LIVES_IN_TEST`](../authors/api.md#KEY_LIVES_IN_TEST) | 422 | заміна чи скидання ключа відповідей для тесту | змінити позначки в чернетці й опублікувати |
 
 Незавершену чернетку система зберігає, а місця, які лишилось завершити, називає переліком

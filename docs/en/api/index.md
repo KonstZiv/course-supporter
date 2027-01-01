@@ -268,6 +268,38 @@ colon:
 
 Ask the student to rewrite the comment without this.
 
+## The price of a review in the portal {#review-price}
+
+A student who pays for their own review sees its price before submitting:
+**`POST /api/v1/portal/tasks/{authored_document_id}/estimate`** with the portal session and the same
+file in the `file` field answers with the price `price_units` and the available units
+`available_units`. The submission —
+**`POST /api/v1/portal/tasks/{authored_document_id}/submissions`** — takes this price in an optional
+form field `shown_price_units`: a whole number of units, 0 or more.
+
+At the moment of submission the price is counted again. If it is not above the one sent, the work is
+accepted, and its review is charged no more than the price counted at that moment — whenever the
+review starts and whatever it costs. Without the field the work is accepted at the price of that
+moment, with the same limit. The field has no effect when the course author pays for the review, or
+for a test. A submission with the school's key (`POST /api/v1/homework/submit`) takes no price.
+
+The refusals below have a `detail` field of the form `{"code": "…", "details": {…}}`, where `details`
+is an object with numbers. Nothing from a refused submission is saved. The units are checked first,
+then the price.
+
+#### `insufficient_units` {#insufficient_units}
+
+**402.** The available units do not cover the review. `details` has `price_units` (the price),
+`available_units` (available) and `missing_units` (how many are missing). Offer the student to buy a
+package.
+
+#### `price_changed` {#price_changed}
+
+**409.** The price has grown since it was shown to the student: for example, the author added to the
+guide of the section, or the model's peak hour came. `details` has `price_units` (the price now),
+`shown_price_units` (the one sent) and `available_units` (available). Show the new price; if the
+student agrees, send the same work again with the new number in `shown_price_units`.
+
 ## A student's replies {#replies}
 
 Replies are taken on reviews of assignments, except projects and tests. For a review of a project or

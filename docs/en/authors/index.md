@@ -8,7 +8,7 @@ keywords:
   - author's path
   - Methodist
   - Mentor
-last_updated: 2026-12-31
+last_updated: 2027-01-01
 ---
 
 # For authors
@@ -23,7 +23,7 @@ The Course Supporter platform takes your learning materials and prepares the cou
 
 **The Methodist** reads the materials of each section of the course and writes its description: what the section teaches, what the student has to show in their homework, which mistakes are the most common. Along the way, it leaves notes for you — including on gaps and inconsistencies it noticed in the materials. You start the Methodist yourself, and you can correct every description it writes.
 
-**The Mentor** automatically reviews students' homework; no person takes part in grading. It relies on the assignment text, the list of criteria for it, the description of the section with the assignment and the course description. The more accurate the descriptions, the more accurate the review.
+**The Mentor** automatically reviews students' homework; no person takes part in grading. It relies on the assignment text, on its criteria and on your guide for the section; the section description helps to put the criteria together. The more precise the assignment, the guide and the description, the more precise the review.
 
 Tests are checked by the system itself — against the correct answers you marked. The student gets a score straight away, without any person involved; under wrong answers they see an explanation, if one is already there.
 
@@ -45,7 +45,7 @@ Two rules of order will save you time and money.
 
 **First all materials and tests, then the Methodist, then editing the descriptions.** A material or test added after the Methodist marks the section description as outdated, and running the Methodist again overwrites your edits in that section. The Methodist does not read the tests themselves, but a new test also makes the description outdated.
 
-**Get the descriptions of sections with assignments right, and then compose the criteria.** Students can submit work once you have composed the assignment's list of criteria — with the "Compose the list now (Скласти перелік зараз)" button on the "Criteria (Критерії)" screen. A later edit of the section description does not reach a composed list by itself.
+**Get the guide and the description of a section with an assignment right, and then compose the criteria.** Students can submit work once you have composed the assignment's list of criteria — with the "Compose the list now (Скласти перелік зараз)" button on the "Criteria (Критерії)" screen. A later change to the description or the guide does not reach a composed list by itself.
 
 ## Pages in this section {#pages}
 

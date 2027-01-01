@@ -9,9 +9,11 @@ Requires ``docker compose up -d``; run with ``--run-db``.
 
 from __future__ import annotations
 
+import io
 import math
 import threading
 import uuid
+import zipfile
 from collections.abc import AsyncGenerator, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -20,10 +22,12 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from fastapi import UploadFile
 from fastapi.routing import APIRoute
-from httpx import ASGITransport, AsyncClient
+from httpx import ASGITransport, AsyncClient, Response
 from sqlalchemy import delete, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from starlette.datastructures import UploadFile as StarletteUploadFile
 from structlog.testing import capture_logs
 
 from course_supporter.api.app import app
@@ -59,6 +63,10 @@ from course_supporter.homework.path_config import (
     path_ceiling_estimate,
 )
 from course_supporter.homework.review_assembler import assemble_review
+from course_supporter.homework.submission_core import (
+    MAX_HOMEWORK_SIZE,
+    PROJECT_SUBMISSION_MAX_UPLOAD_BYTES,
+)
 from course_supporter.models.review_schema import REVIEW_SCHEMA_VERSION
 from course_supporter.models.review_structure import ReviewStructureV1, Verdict
 from course_supporter.models.source import AssignmentType
@@ -518,6 +526,155 @@ class TestReviewEstimate:
             assert body["charging_enabled"] is False
             assert body["enough"] is True
             assert body["price_units"] > 0, "the price is still shown"
+
+
+# ── The file sent for a price passes the doors' gate before it is read ─
+
+
+def _zip_of_size(size: int) -> bytes:
+    """``WORK`` in an archive of exactly ``size`` bytes, the rest a skipped file."""
+
+    def packed(padding: int) -> bytes:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as archive:
+            archive.writestr("work.py", WORK)
+            archive.writestr("node_modules/pad.js", b" " * padding)
+        return buf.getvalue()
+
+    made = packed(size - len(packed(0)))
+    assert len(made) == size
+    return made
+
+
+@pytest.mark.usefixtures("signed_in")
+class TestTheFileOfAnEstimate:
+    """The extension and the size, asked as a submission asks them, before the
+    file is in memory: nginx lets through far more than either limit."""
+
+    @pytest.fixture()
+    def reads(self, monkeypatch: pytest.MonkeyPatch) -> list[str | None]:
+        """The names of the uploads whose content was read, by any class."""
+        seen: list[str | None] = []
+        for owner in (UploadFile, StarletteUploadFile):
+            original = owner.read
+
+            async def read(
+                self: Any, size: int = -1, *, _read: Any = original
+            ) -> bytes:
+                seen.append(self.filename)
+                content: bytes = await _read(self, size)
+                return content
+
+            monkeypatch.setattr(owner, "read", read)
+        return seen
+
+    async def _post(self, world: World, route: str, name: str, data: bytes) -> Response:
+        async with _client() as client:
+            return await client.post(
+                f"/api/v1/portal/tasks/{world.task_id}/{route}",
+                files={"file": (name, data, "application/octet-stream")},
+            )
+
+    async def _as_a_project(
+        self, session_factory: async_sessionmaker[AsyncSession], world: World
+    ) -> None:
+        async with session_factory() as session:
+            await session.execute(
+                update(AuthoredDocument)
+                .where(AuthoredDocument.id == world.task_id)
+                .values(task_type=AssignmentType.PROJECT.value)
+            )
+            await session.commit()
+
+    @pytest.mark.parametrize(
+        ("project", "limit"),
+        [
+            pytest.param(False, MAX_HOMEWORK_SIZE, id="task"),
+            pytest.param(True, PROJECT_SUBMISSION_MAX_UPLOAD_BYTES, id="project"),
+        ],
+    )
+    async def test_a_byte_over_the_limit_is_refused_unread(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        world: World,
+        reads: list[str | None],
+        project: bool,
+        limit: int,
+    ) -> None:
+        if project:
+            await self._as_a_project(session_factory, world)
+        over = b"a" * (limit + 1)
+
+        refused = await self._post(world, "estimate", "work.zip", over)
+
+        assert refused.status_code == 422, refused.text
+        assert refused.json()["detail"]["code"] == "size_limit"
+        assert reads == [], "refused by its size, the content never read"
+        sent = await self._post(world, "submissions", "work.zip", over)
+        assert (sent.status_code, sent.json()) == (422, refused.json())
+
+    async def test_a_file_at_the_limit_is_priced(
+        self, world: World, reads: list[str | None]
+    ) -> None:
+        """An archive: a loose text has a lower limit of its own in the doors."""
+        archive = _zip_of_size(MAX_HOMEWORK_SIZE)
+
+        priced = await self._post(world, "estimate", "work.zip", archive)
+
+        assert priced.status_code == 200, priced.text
+        assert priced.json()["price_units"] > 0
+        assert reads, "read for the price"
+
+    async def test_a_project_has_the_limit_of_a_project(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        world: World,
+        reads: list[str | None],
+    ) -> None:
+        """Up to its own limit, ten times a task's."""
+        await self._as_a_project(session_factory, world)
+        archive = b"a" * PROJECT_SUBMISSION_MAX_UPLOAD_BYTES
+
+        priced = await self._post(world, "estimate", "project.zip", archive)
+
+        assert priced.status_code == 200, priced.text
+        assert priced.json()["price_units"] > 0
+        assert reads == ["project.zip"]
+
+    async def test_a_forbidden_extension_is_refused_as_by_the_submission(
+        self, world: World, reads: list[str | None]
+    ) -> None:
+        refused = await self._post(world, "estimate", "work.exe", WORK)
+        sent = await self._post(world, "submissions", "work.exe", WORK)
+
+        assert refused.status_code == 422, refused.text
+        assert refused.json()["detail"]["code"] == "forbidden_type"
+        assert (sent.status_code, sent.json()) == (422, refused.json())
+        assert reads == []
+
+    async def test_a_task_the_student_cannot_see_stays_missing(
+        self, world: World
+    ) -> None:
+        """Access first: the size says nothing about a task of another course."""
+        async with _client() as client:
+            missing = await client.post(
+                f"/api/v1/portal/tasks/{uuid.uuid4()}/estimate",
+                files={"file": ("work.py", b"a" * (MAX_HOMEWORK_SIZE + 1))},
+            )
+
+        assert missing.status_code == 404, missing.text
+
+    async def test_without_a_file_the_price_is_the_typical_one(
+        self, world: World
+    ) -> None:
+        async with _client() as client:
+            typical = await client.post(
+                f"/api/v1/portal/tasks/{world.task_id}/estimate"
+            )
+
+        assert typical.status_code == 200, typical.text
+        assert typical.json()["basis"] == "typical"
+        assert typical.json()["price_units"] > 0
 
 
 # ── BIL-E2, 4a: the price could not be estimated — the ceiling ────────

@@ -15,7 +15,7 @@ keywords:
   - refusal codes
   - course results
   - students and tasks
-last_updated: 2026-12-31
+last_updated: 2027-01-01
 ---
 
 # Tests and criteria via the API
@@ -326,7 +326,7 @@ publication is saved. Wait until it finishes and repeat the request.
 ## Refusals when uploading and changing a material {#material-refusals}
 
 These codes are given by the material routes — upload, change, repeated processing — when the matter
-concerns a test. The body is `{"code": "…", "details": "…"}`; nothing is saved.
+concerns a test or a data file. The body is `{"code": "…", "details": "…"}`; nothing is saved.
 
 ### `TEST_FILE_NOT_YAML` {#TEST_FILE_NOT_YAML}
 
@@ -368,21 +368,76 @@ processed like a lecture. To change the test, change the draft and publish it.
 test created in the system. The correct answers are the `correct` marks in the test itself: change the
 draft and publish it.
 
+### `DATA_IS_A_FILE` {#DATA_IS_A_FILE}
+
+**422.** An assignment's data file (`source_type=data`) is given by a link or without a file. Upload it
+as a file (see [An assignment's data file](#data-file)).
+
+### `DATA_IS_NOT_A_TASK` {#DATA_IS_NOT_A_TASK}
+
+**422.** A data file is given an assignment type (`task_type`), when uploading or changing it. A data
+file is not an assignment itself: do not specify a type, and put the file after its assignment.
+
+### `DATA_NOT_PROCESSED` {#DATA_NOT_PROCESSED}
+
+**422.** Repeated processing or file roles for a data file. It is not processed and is ready as soon as
+it is added.
+
+## An assignment's data file {#data-file}
+
+You can add to an assignment a file that the student's program reads: a table `cities.csv`, a map
+`map.geojson`, a log `server.log`. It is a material of the kind `data` — upload it with the same
+request as the other materials:
+
+```bash
+curl -X POST https://api.pythoncourse.me/api/v1/nodes/$NODE_ID/documents \
+     -H "X-API-Key: $PREP_KEY" \
+     -F source_type=data -F file=@cities.csv
+```
+
+Uploading by a temporary link (`upload-url`, then `confirm-upload`) with `"source_type": "data"` works
+the same way. Response **201**: the material is ready straight away (`state: ready`, `job_id: null`,
+`purpose: task_data`), costs nothing and is called by its file until you give it a title.
+
+**Which file.** `.csv`, `.json`, `.geojson`, `.log` or `.txt`, up to 10 MB, not empty, a text. An
+old encoding is fine too, such as that of a file from an old Excel; UTF-16 only with a byte order mark
+at the start of the file. Another file is refused with **400**
+`SECURITY_REJECTED`; the `category` field names the reason:
+
+| `category` | what is wrong |
+|---|---|
+| `forbidden_type` | another extension |
+| `size_limit` | over 10 MB |
+| `empty_document` | the file is empty |
+| `magic_mismatch` | it does not look like a text: a program, an archive, an image or UTF-16 without a byte order mark |
+
+**Where the student sees it.** Under the assignment the file stands after in the section — the nearest
+short assignment, assignment or project before it; a test is passed over. Move or delete the
+assignment, and the file goes to another one. While the assignment is not visible to students, neither
+is the file. If there is no assignment before it, the file stands in the course as a step of its own:
+move it after the assignment. The student downloads the file; it does not open in the browser.
+
+**What the system does not do with it.** It neither processes nor reads it: the file gets into neither
+the summary nor a review, and the section's summary does not become outdated because of it.
+
 ## Criteria of a text assignment {#criteria}
 
 The system reviews students' work on a text assignment — a short assignment, an assignment or a
 project — against a list of criteria. The system puts the list together itself from the assignment's
-text, title and description, the section description and the core concepts of the section and the
-course — when you ask for it (see [Put the list together](#criteria-compose)). From then on every
-piece of work on this assignment is reviewed against the same list, and you can correct it. Until
-there is a list, the assignment takes no work: the system answers a submission with
-[`criteria_not_ready`](../api/index.md#criteria_not_ready).
+text, title and description, the section's guide, its description and the core concepts of the
+section and the course — when you ask for it (see [Put the list together](#criteria-compose)). From
+then on every piece of work on this assignment is reviewed against the same list, and you can
+correct it. Until there is a list, the assignment takes no work: the system answers a submission
+with [`criteria_not_ready`](../api/index.md#criteria_not_ready).
 
-The section description in the author app — the "Node description (Опис вузла)" window — gives the
-list the description of the assignment's section, and the core concepts (the "Core concepts (Основні
-концепти)" field) — those of the assignment's section and the course. A list that has been put
-together does not change by itself: if you corrected the description later, put the list together
-again — with the same request and `?again=true`. The current list applies until the new one is ready.
+From the section description — in the author app it is the "Node description (Опис вузла)" window —
+the list takes the fields "Description", "Learning objectives", "Success criteria" and "Common
+mistakes" of the assignment's section, and the core concepts (the "Core concepts (Основні концепти)"
+field) — of the assignment's section and the course. The guide is the methodological materials of
+the same section: a text or a web page, up to 30,000 characters together
+([more](materials.md#methodical)). A list that has been put together does not change by itself: if
+you corrected the description or the guide later, put the list together again — with the same
+request and `?again=true`. The current list applies until the new one is ready.
 
 Each criterion carries:
 
@@ -393,6 +448,9 @@ Each criterion carries:
 | `evidence` | the sign by which you can see it is done |
 | `weight` | weight: `must` — major, `should` — moderate, `may` — minor |
 | `check_method` | how to check: `model_verdict` — the system assesses the work by the criterion's text and sign; `mandatory_points` — the criterion is met when the work contains every mandatory point; `code_test` — a check by running code, only in a project |
+| `scope` | where it shows that the criterion is met: `place` — in one place of the work, `work` — across the whole work. In a criterion with mandatory points, each point has this field, not the criterion itself |
+| `scope_by_author` | `true` — you set the `scope` mark; no field — the system suggested it |
+| `whole_work_sign` | a word in the text that usually concerns the whole work — "each", for example; `null` — there is no such word |
 | `soft_descent` | `true` — the check by running code is done by the system's assessment for now: the system cannot run code yet |
 | `concepts` | the core concepts the criterion concerns |
 | `mandatory_points` | mandatory points — for `mandatory_points`; each has its own tag: `c1.p1`, `c1.p2`, … |
@@ -510,7 +568,11 @@ curl -X PUT https://api.pythoncourse.me/api/v1/documents/$TASK_ID/criteria/overr
   `id`: the system gives it a tag after the largest one in the current list and in the system's list,
   and a new point — after the largest among the points of its criterion. A criterion that is not in
   the edit is removed from the list.
-- `soft_descent` is not sent — the system sets it.
+- `scope` is kept as you send it. If you do not send it, a criterion or point with its `id` keeps
+  its previous mark, and a new one has none. In a criterion with mandatory points, send `scope` in
+  each point: an edit where such a criterion has its own is refused (**422**).
+- `soft_descent`, `scope_by_author` and `whole_work_sign` are for reading only. You may send them
+  back with the criterion: the system ignores them.
 - Concepts — only from the `concepts` of reading.
 - Limits: up to 60 criteria; text and evidence — up to 600 characters; up to 10 mandatory points per
   criterion, a point — up to 300 characters; up to 10 concepts per criterion. Breaking a limit gives a

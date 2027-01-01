@@ -24,6 +24,10 @@ for word: the texts were approved as they stand in the code, and a page that
 retold them would drift unseen. The errors page lists the reason a text task's
 review fails with, ``review_parts_missing``, with a row.
 
+The two refusals of a submission by its price (Б-2, 30.12) are held as the
+replies' are, on the pages of both languages, with the form field the refused
+client answers with.
+
 That each link finds its anchor is the site build's to prove: ``mkdocs build
 --strict`` fails on a link to an anchor a page does not have
 (``validation.links.anchors`` in ``mkdocs.yml``).
@@ -35,12 +39,14 @@ import pathlib
 import re
 from typing import Any
 
+import pytest
 import yaml
 
 # ``homework.submission_core`` imports ``api.upload_validation``, and
 # ``api/__init__`` eagerly imports the FastAPI app -- so importing the door
 # module first hits a pre-existing circular import (``test_policies.py``).
 import course_supporter.api  # noqa: F401
+from course_supporter.billing.quotes import INSUFFICIENT_UNITS, PRICE_CHANGED
 from course_supporter.homework.criteria_edit_service import (
     AWAITING_FIRST_SUBMISSION_MESSAGE,
     COMPOSING_MESSAGE,
@@ -206,3 +212,19 @@ class TestTheSiteNamesEveryCodeOfAReply:
 
         missing = self._CODES - anchors
         assert not missing, f"no anchor on the API page: {sorted(missing)}"
+
+
+class TestTheSiteNamesTheRefusalsOfAPrice:
+    _CODES = frozenset({INSUFFICIENT_UNITS, PRICE_CHANGED})
+
+    @pytest.mark.parametrize("language", ["uk", "en"])
+    def test_both_pages_name_them_and_the_field(self, language: str) -> None:
+        pages = _PAGES.parent / language
+        errors = (pages / "errors" / "index.md").read_text(encoding="utf-8")
+        api = (pages / "api" / "index.md").read_text(encoding="utf-8")
+
+        assert set(_front_matter(errors)["error_codes"]) >= self._CODES
+        assert set(_ROW_LINKED_TO_API.findall(errors)) >= self._CODES
+        assert set(_LOWER_ANCHOR.findall(api)) >= self._CODES
+        assert "`shown_price_units`" in api
+        assert "`shown_price_units`" in errors

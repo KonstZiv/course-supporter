@@ -498,6 +498,7 @@ class AuthoredDocument(SoftDeleteMixin, Base):
             "audio",
             "code",
             "test_object",
+            "data",
             name="source_type_enum",
             create_type=False,
         )
@@ -1930,6 +1931,22 @@ class HomeworkSubmission(SoftDeleteMixin, Base):
         Text,
         comment="D7-local: student's comment/question attached to this "
         "submission (free text).",
+    )
+
+    # Billing: what the doors decided (billing/charging.py states the rule)
+    price_cap_units: Mapped[int | None] = mapped_column(
+        Integer,
+        comment="The price of the review, in units, at which the portal took "
+        "this work: the most the student is charged for it. 0 for the same "
+        "work sent again. NULL: no such bound — the author pays, a test, "
+        "charging off, a submission of the partner's API, a row from before "
+        "the column.",
+    )
+    copy_of_submission_id: Mapped[uuid.UUID | None] = mapped_column(
+        comment="The same work sent again: the student's earlier submission "
+        "whose review the portal's doors, taking this work at 0, decided to "
+        "give again; the run gives it and decides nothing. No foreign key. "
+        "NULL: any other work — the run itself looks for an earlier attempt.",
     )
 
     # Error & tracking
@@ -4759,8 +4776,8 @@ class ActionCostEstimate(Base):
     """The expected cost of one action, written beside it before it runs (BIL-D).
 
     The row sets nothing of the price or the reserve; the end of a review reads
-    its ``p_units`` as the cap of the charge of a payer without credit
-    (``billing.charging.shown_price_units``, Б-5). The calibration report
+    its ``p_units`` as one of the caps of the charge of a payer without credit
+    (all of them: ``billing/charging.py``, Б-5). The calibration report
     (``scripts/cost_estimate_report.py``) compares it with the action's actual
     cost in ``external_service_calls``.
 

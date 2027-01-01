@@ -804,7 +804,13 @@ class TestTheRefusalAtThePrice:
         self, world: World
     ) -> None:
         task = await world.add(task_type="task", segments=["Умова."])
-        detail = await self._refused(task, "work.exe", b"MZ\x90\x00" * 64)
+        # A whole answer in an old encoding of a language the task is not in.
+        greek = (
+            "Η συνάρτηση διαβάζει τη λίστα, αθροίζει τα στοιχεία της και "
+            "επιστρέφει το αποτέλεσμα. Για κενή λίστα επιστρέφει μηδέν.\n"
+        ) * 8
+        detail = await self._refused(task, "work.txt", greek.encode("cp1253"))
+        assert detail["code"] == "charset_violation"
         assert detail["not_opened"] == []
         assert set(detail) == {"code", "details", "not_opened"}
 

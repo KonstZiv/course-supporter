@@ -608,6 +608,20 @@ class TestTests:
         assert (await balance(session_factory, w.student)).available == 1
 
 
+class TestOnlyATestIsFree:
+    async def test_a_short_task_without_units_is_refused(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        w = await make_world(session_factory, task_type="short_task")
+
+        answer = await funds.LedgerFundsPort(session_factory).check_and_reserve(
+            review(w, AssignmentType.SHORT_TASK), 1.0
+        )
+
+        assert answer.decision is FundsDecision.REFUSED
+        assert await reservations(session_factory, ActionKind.REVIEW, key_of(w)) == []
+
+
 class TestTestsUnderTheAuthorsRule:
     async def test_the_author_at_zero_does_not_hold_it(
         self, session_factory: async_sessionmaker[AsyncSession]

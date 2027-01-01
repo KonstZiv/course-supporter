@@ -12,7 +12,9 @@ client — the policy itself is built for real.
 
 from __future__ import annotations
 
+import io
 import uuid
+import zipfile
 
 import pytest
 from fastapi import HTTPException
@@ -28,6 +30,9 @@ from course_supporter.homework.submission_core import (
     validate_homework_file,
 )
 from course_supporter.models.source import AssignmentType
+from course_supporter.normalizer import _PROJECT_NORMALIZE_LIMITS, normalize_archive
+from course_supporter.security import run_stage1
+from course_supporter.security.exceptions import ErrorCategory, SecurityRejectedError
 from course_supporter.security.stage1 import archive_kind_for_filename
 
 _URL = "/api/v1/portal/submission-policy"
@@ -60,6 +65,22 @@ def _door(filename: str, size: int, max_bytes: int) -> None:
         upload,  # type: ignore[arg-type]
         max_upload_bytes=max_bytes,
     )
+
+
+def _unpack(kind: AssignmentType, member_bytes: int) -> None:
+    """Send an archive with one file of this size through the kind's own door."""
+    buffer = io.BytesIO()
+    # Stored, not deflated: the ratio rule must not be the one that answers.
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as archive:
+        archive.writestr(
+            "data.csv", (b"1234,678\n" * (member_bytes // 9 + 1))[:member_bytes]
+        )
+    if kind is AssignmentType.PROJECT:
+        normalize_archive(
+            buffer.getvalue(), archive_kind="zip", limits=_PROJECT_NORMALIZE_LIMITS
+        )
+    else:
+        run_stage1(content=buffer.getvalue(), filename="work.zip", context="homework")
 
 
 @pytest.fixture()
@@ -166,6 +187,22 @@ class TestTheDoorAgreesWithWhatWasServed:
             _door("work.exe", 1, cap)
         assert excinfo.value.status_code == 422
         assert excinfo.value.detail["code"] == "forbidden_type"
+
+    @pytest.mark.parametrize("kind", [AssignmentType.TASK, AssignmentType.PROJECT])
+    async def test_the_served_member_cap_is_the_one_unpacking_enforces(
+        self, policies: dict[str, dict[str, object]], kind: AssignmentType
+    ) -> None:
+        cap = int(policies[kind.value]["max_member_bytes"])  # type: ignore[call-overload]
+        _unpack(kind, cap)
+        with pytest.raises(SecurityRejectedError, match="per-entry cap") as excinfo:
+            _unpack(kind, cap + 1)
+        assert excinfo.value.category is ErrorCategory.ARCHIVE_VIOLATION
+
+    async def test_only_a_project_has_a_member_cap_of_its_own(
+        self, policies: dict[str, dict[str, object]]
+    ) -> None:
+        caps = {kind: row["max_member_bytes"] for kind, row in policies.items()}
+        assert caps["test"] == caps["short_task"] == caps["task"] != caps["project"]
 
     async def test_archive_only_names_kinds_the_archive_test_would_refuse(
         self, policies: dict[str, dict[str, object]]

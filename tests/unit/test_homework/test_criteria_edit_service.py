@@ -563,8 +563,10 @@ class TestTheReadme:
     def test_the_documented_criteria_routes_are_the_served_ones(self) -> None:
         text = self._README.read_text(encoding="utf-8")
         documented = {
-            path.replace("$DOC_ID", "{document_id}")
-            for path in re.findall(r"/api/v1/documents/\$DOC_ID/criteria\S*", text)
+            path.replace("$DOC_ID", "{document_id}").replace("$NODE_ID", "{node_id}")
+            for path in re.findall(
+                r"/api/v1/(?:documents/\$DOC_ID|nodes/\$NODE_ID)/criteria[\w/]*", text
+            )
         }
         served = {
             # ``app.routes`` is typed ``BaseRoute``, which has no ``path``; the

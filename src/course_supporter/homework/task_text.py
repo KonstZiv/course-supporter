@@ -8,7 +8,8 @@ context windows and die with a provider error. The stitch site —
 :func:`course_supporter.homework.task_context.load_task_context`, which the
 criteria-list service reads the task through as well (task 08 retired the
 criteria cache and its private twin of this join) — calls
-:func:`stitch_task_text`; any new site must too.
+:class:`TaskTextStitcher`, segment by segment; any new site must call it or
+:func:`stitch_task_text`.
 
 Managed degradation (mirror of the ``mentor_context`` drop-with-marker
 pattern): segments are added whole, in reading order, until the budget
@@ -48,19 +49,44 @@ def stitch_task_text(
     misleads the mentor more than its absence) and a visible marker is
     appended so the degradation is never silent.
     """
-    contents = [r for r in rows if r]
-    included: list[str] = []
-    used = 0
-    skipped = 0
-    for content in contents:
+    text = TaskTextStitcher(max_bytes)
+    for row in rows:
+        text.add(row)
+    return text.stitched()
+
+
+class TaskTextStitcher:
+    """:func:`stitch_task_text`, a segment at a time.
+
+    Holds what fits the budget and nothing else, so the texts of a whole course
+    can be read from the database without all of them being in memory.
+    """
+
+    def __init__(self, max_bytes: int = MENTOR_TASK_TEXT_MAX_BYTES) -> None:
+        self._max_bytes = max_bytes
+        self._included: list[str] = []
+        self._used = 0
+        self._skipped = 0
+
+    def add(self, content: str | None) -> None:
+        """The next segment, in reading order."""
+        if not content:
+            return
         block_bytes = len(content.encode("utf-8")) + 2  # the "\n\n" joiner
-        if used + block_bytes <= max_bytes:
-            included.append(content)
-            used += block_bytes
+        if self._used + block_bytes <= self._max_bytes:
+            self._included.append(content)
+            self._used += block_bytes
         else:
-            skipped += 1
-    if skipped:
-        included.append(
-            _SKIP_MARKER.format(skipped=skipped, total=len(contents), budget=max_bytes)
-        )
-    return "\n\n".join(included)
+            self._skipped += 1
+
+    def stitched(self) -> str:
+        """The segments that fit, and the marker if any did not."""
+        parts = list(self._included)
+        if self._skipped:
+            total = len(parts) + self._skipped
+            parts.append(
+                _SKIP_MARKER.format(
+                    skipped=self._skipped, total=total, budget=self._max_bytes
+                )
+            )
+        return "\n\n".join(parts)

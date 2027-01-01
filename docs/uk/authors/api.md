@@ -553,6 +553,7 @@ curl -X POST https://api.pythoncourse.me/api/v1/documents/$TASK_ID/criteria/comp
 | `CHECK_METHOD_NOT_ADMITTED` {#CHECK_METHOD_NOT_ADMITTED} | 422 | спосіб перевірки не для цього типу завдання: `code_test` — лише в проєкті | виберіть `model_verdict` чи `mandatory_points` |
 | `UNKNOWN_CONCEPT` {#UNKNOWN_CONCEPT} | 422 | поняття, якого немає в `concepts` читання | виберіть поняття з `concepts` або приберіть його |
 | `MUST_BY_AUTHOR_WITHOUT_MUST` {#MUST_BY_AUTHOR_WITHOUT_MUST} | 422 | `must_by_author: true` у критерію, вага якого не `must` | поставте критерію вагу `must` або приберіть `must_by_author` |
+| `NOTHING_TO_KEEP` {#NOTHING_TO_KEEP} | 422 | лишати нічого: попередніх критеріїв немає, у нинішнього тексту вже є свої або змінився вид завдання | прочитайте перелік; якщо критеріїв немає — складіть їх (див. [Скласти перелік зараз](#criteria-compose)) |
 
 ## Результати курсу за завданнями й студентами {#homework-overview}
 

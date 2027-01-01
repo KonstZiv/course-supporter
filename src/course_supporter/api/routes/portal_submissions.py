@@ -76,10 +76,9 @@ from course_supporter.homework.feedback_core import touch_review
 from course_supporter.homework.remark_comments import RemarkCommentRepository
 from course_supporter.homework.reply_core import post_reply, read_threads
 from course_supporter.homework.submission_core import (
-    MAX_HOMEWORK_SIZE,
-    PROJECT_SUBMISSION_MAX_UPLOAD_BYTES,
     create_and_dispatch_submission,
     create_and_dispatch_test_submission,
+    max_upload_bytes_for,
     project_preflight,
     validate_homework_file,
 )
@@ -196,6 +195,17 @@ async def submit_portal_homework(
             "Required for a project-with-base submission; ignored otherwise.",
         ),
     ] = None,
+    shown_price_units: Annotated[
+        int | None,
+        Form(
+            ge=0,
+            description="The price of this review the student was shown, in units "
+            "(price_units of the estimate). A higher price now is refused with "
+            "409 price_changed before anything is stored. If omitted, the work is "
+            "taken at the price now. Either way the review is never charged more "
+            "than the price it was taken at.",
+        ),
+    ] = None,
 ) -> PortalSubmitResponse:
     """Submit a solution from the student's session (mode-2 in_app).
 
@@ -203,7 +213,9 @@ async def submit_portal_homework(
     file; the node-context (root course + specific node) is DERIVED from the task
     anchor (KD15). Gates, in order: file validation → the task is a real task not
     hidden from students (:func:`document_shown_once_ready`) in the student's tenant
-    → the student is enrolled in its course (Q1) → readiness (409). Every access
+    → the student is enrolled in its course (Q1) → readiness (409) → a project's
+    archive and base → the price: 402 ``insufficient_units``, then 409
+    ``price_changed`` (:func:`_require_units`). Every access
     failure collapses to a generic 404. The submission funnels through the shared
     core with ``delivery_mode='in_app'``, so no webhook fires and it terminates at
     ``completed`` for the read-path.
@@ -215,9 +227,7 @@ async def submit_portal_homework(
     is_project = (
         task_doc is not None and task_doc.task_type == AssignmentType.PROJECT.value
     )
-    max_upload = (
-        PROJECT_SUBMISSION_MAX_UPLOAD_BYTES if is_project else MAX_HOMEWORK_SIZE
-    )
+    max_upload = max_upload_bytes_for(task_doc.task_type if task_doc else None)
 
     # --- Validate file (shared pre-upload gate, run first) ---
     validate_homework_file(file, max_upload_bytes=max_upload)
@@ -293,9 +303,16 @@ async def submit_portal_homework(
 
     # --- Units (BIL-E, B3): a student who pays for their own review and
     # cannot cover its price is refused before anything is stored (402
-    # insufficient_units). Nothing is refused while charging is off. ---
-    await _require_units(
-        session, task_doc, student, file=file, response_language=response_language
+    # insufficient_units); then one whose price is above the one they were shown
+    # (409 price_changed). Nothing is refused while charging is off. ---
+    price_cap_units, copy_of = await _require_units(
+        session,
+        task_doc,
+        student,
+        file=file,
+        response_language=response_language,
+        shown_price_units=shown_price_units,
+        base_id=base_id,
     )
 
     result = await create_and_dispatch_submission(
@@ -315,6 +332,8 @@ async def submit_portal_homework(
         student_note=student_note,
         base_id=base_id,
         max_upload_bytes=max_upload,
+        price_cap_units=price_cap_units,
+        copy_of_submission_id=copy_of,
     )
 
     if result.duplicate:
@@ -408,31 +427,38 @@ async def _require_units(
     *,
     file: UploadFile | None,
     response_language: str | None,
-) -> None:
-    """Refuse a review its student cannot pay for: 402
-    ``{"detail": {"code": "insufficient_units", "details": {...}}}``.
+    shown_price_units: int | None = None,
+    base_id: uuid.UUID | None = None,
+) -> tuple[int | None, uuid.UUID | None]:
+    """The price this work is taken at (``billing.quotes.accepted_price``) and,
+    for the same work at 0, the attempt whose review it is given; or a refusal:
+    402 ``{"detail": {"code": "insufficient_units", "details": {...}}}``
+    of a review its student cannot pay for, then 409 ``price_changed`` of one
+    whose price is above ``shown_price_units``. One count serves the refusals
+    and what is kept with the submission.
 
     The price of the file as the doors read it — the same function as the
     estimate route (``billing.quotes.review_quote``), with the language the
     form names (``response_language``, ``None``: none): the same work asked for
     in another language than its earlier review's is a new, paid review and is
-    priced as one, so the price here is the one the copy rule will follow; a
-    file the doors refuse
-    is left to them (it is refused for free); a price that could not be
-    estimated is the ceiling N (BIL-E2, 4a). The test route does not ask: a
-    test is free for everyone. A review the author pays for is never refused
+    priced as one (a project is the same work on the same ``base_id``); a file
+    the doors refuse is left to them (it is refused for free); a price that
+    could not be estimated is the ceiling N (BIL-E2, 4a). The test route does
+    not ask: a test is free for everyone. A review the author pays for is never refused
     here: it is taken, and waits for the author's units if it must (5a, item 2).
     """
     from course_supporter.billing.charging import charging_possible
     from course_supporter.billing.quotes import (
+        PriceChangedError,
         UnitsRefusedError,
+        accepted_price,
         require_enough,
         review_quote,
     )
     from course_supporter.security.exceptions import SecurityRejectedError
 
-    if not charging_possible():
-        return
+    if not charging_possible() or task_doc.task_type == AssignmentType.TEST.value:
+        return None, None
     from course_supporter.api.routes.billing_estimates import (
         FileForQuote,
         file_for_quote,
@@ -449,15 +475,18 @@ async def _require_units(
                 student.student_id,
                 filename=file.filename or "work",
                 data=data,
+                base_id=base_id,
+                response_language=response_language,
             )
         except SecurityRejectedError:
-            return
+            return None, None
     quote = await review_quote(
         session,
         task=task_doc,
         tenant_id=student.tenant_id,
         student_id=student.student_id,
         reading=sent.reading,
+        archive=sent.archive,
         read_error=sent.error,
         response_language=response_language,
     )
@@ -465,6 +494,10 @@ async def _require_units(
         require_enough(quote, "the review cannot be paid for")
     except UnitsRefusedError as exc:
         raise HTTPException(status_code=402, detail=exc.detail_body()) from exc
+    try:
+        return accepted_price(quote, shown_price_units), quote.copy_of
+    except PriceChangedError as exc:
+        raise HTTPException(status_code=409, detail=exc.detail_body()) from exc
 
 
 async def _answerable_task(

@@ -17,11 +17,12 @@ Interface:
     evaluation stage of task 09b, through :meth:`CriteriaListService.get_or_compose`.
     :meth:`CriteriaListService.get_or_compose` — for a review: the list in
     force, composed on a miss, or :class:`CriteriaUnavailable` with a reason.
+    :meth:`CriteriaListService.compose_again` — for the author alone: a new
+    model's list in the place of the one there is (M-67).
     :func:`build_criteria_list_service` — the production wiring.
     :func:`claim_is_abandoned` — the one rule for a claim whose claimer is gone.
-    :func:`has_ready_summary` and :func:`recorded_stop` — two facts the
-    author's reading of a task without a list states (task 09b): whether the
-    task is processed, and how its last composition gave up.
+    :func:`recorded_stop` — how a task's last composition gave up, which the
+    author's reading of a task without a list states (task 09b).
 
 Replacing it:
     The service needs a session factory and a composer — anything with the
@@ -30,9 +31,9 @@ Replacing it:
     change with it.
 
 The claim protocol:
-    * A miss — no live row, a stale version, or the one recomposition once
-      concepts exist — claims the list: a ``pending`` row committed in a short
-      transaction of its own, so every other submission sees the claim.
+    * A miss — no live row, or a stale version — claims the list: a
+      ``pending`` row committed in a short transaction of its own, so every
+      other submission sees the claim.
     * The claimer calls the model holding no session — the call may take
       minutes and must pin neither a connection nor a lock — and records
       ``ready`` or ``failed`` in another short transaction.
@@ -54,10 +55,23 @@ The claim protocol:
     * Whoever loses a race — for a claim or a takeover — waits for the winner;
       a claimer whose claim was taken over writes nothing.
 
-The one recomposition (decision 13): a list composed while neither the node's
-nor the course root's summary existed is composed again, once, when one of
-them appears; the new list records that concepts were in its input, and a
-summary that later disappears does not trigger another.
+Composing again (M-67):
+    A list in force is composed again only when the author asks, whatever has
+    changed around the task since. Until the new list is stored the old one is
+    in force, and a submission is reviewed by it without waiting: there is no
+    ``pending`` row — the live row of a task is one, and it is the old list's —
+    and who composes is said by the ``criteria_composition`` job, one per task.
+    The model has answered: one transaction releases the old row and stores the
+    new one ``ready``, if the old row is still the live list of the task's
+    current version and the job was not cancelled; otherwise nothing is stored
+    (``criteria_list_write_refused``) and the calls made are still charged. A
+    failure, a cancelled job, a worker that is gone — the old list stays. A
+    job run again after it has stored its list finds it, by its time, and
+    composes nothing.
+
+    The columns' comments (``task_criteria_lists.concepts_in_input``) still
+    name the recomposition there was before M-67, by itself and once, when a
+    summary of the course appeared; correcting them takes a migration.
 """
 
 from __future__ import annotations
@@ -65,10 +79,10 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
 from enum import StrEnum
-from typing import TYPE_CHECKING, Final, Protocol
+from typing import TYPE_CHECKING, Any, Final, Protocol
 
 import structlog
 from sqlalchemy import func, select
@@ -85,6 +99,7 @@ from course_supporter.cost_estimate.hooks import shadow_task_preparation
 from course_supporter.criteria_kinds import CriteriaLayer
 from course_supporter.criteria_list_state import CriteriaListState
 from course_supporter.homework.composition_input import (
+    CompositionInput,
     input_fingerprint,
     load_composition_input,
     load_finals,
@@ -99,6 +114,7 @@ from course_supporter.homework.criteria_form import (
 )
 from course_supporter.llm.error_categories import LadderExhaustedError, LadderStop
 from course_supporter.service_logging import get_current_job_id
+from course_supporter.storage.job_repository import IN_FLIGHT_STATUSES, JobRepository
 from course_supporter.storage.orm import (
     AuthoredDocument,
     DocumentSummary,
@@ -209,12 +225,21 @@ class UnavailableReason(StrEnum):
     WAIT_EXHAUSTED = "wait_exhausted"
     """Another submission's composition did not finish within the wait."""
 
+    SUPERSEDED = "superseded"
+    """Never a review's: the list the author asked for again was not stored —
+    the task, its list or the request itself changed meanwhile."""
+
 
 @dataclass(frozen=True, slots=True)
 class CriteriaUnavailable:
-    """No list for this review; the next submission tries again."""
+    """No list for this review; the next submission tries again.
+
+    ``stop`` — how the model's ladder gave up, of a ``COMPOSITION_FAILED``
+    alone; None when the composition broke on a defect.
+    """
 
     reason: UnavailableReason
+    stop: LadderStop | None = None
 
 
 class CriteriaComposer(Protocol):
@@ -370,21 +395,48 @@ class _Snapshot:
 
     ``content_hash`` and ``task_type`` are the document's, taken once they are
     known to be set: they are the version key a claim is made for.
+    ``charged_as`` is the version part of the composition's charge
+    (``cost_estimate.shadow.preparation_key``): the content hash alone for the
+    first list of a version, so that it is paid for once, whoever composes it.
+    ``price_cap_units`` is the price the author agreed to; None when nobody was
+    shown one (``billing.funds.preparation_started``).
     """
 
     document: AuthoredDocument
     content_hash: str
+    charged_as: str
     task_type: str
     live: TaskCriteriaList | None
     override: TaskCriteriaOverride | None
     node_final: NodeSummaryFinal | None
     root_final: NodeSummaryFinal | None
     now: datetime
+    price_cap_units: int | None = None
 
     @property
     def concepts_available(self) -> bool:
         """Whether a node or root summary — the source of concepts — exists."""
         return self.node_final is not None or self.root_final is not None
+
+
+@dataclass(frozen=True, slots=True)
+class _Composed:
+    """What the model answered, and what it was asked."""
+
+    given: CompositionInput
+    composition: CriteriaComposition
+    prompt_hash: str
+    concepts_available: bool
+
+    def as_stored(self) -> dict[str, Any]:
+        """The columns of a ``ready`` row."""
+        return {
+            "criteria": criteria_to_document(self.composition.criteria),
+            "contradictions": list(self.composition.contradictions),
+            "concepts_in_input": self.concepts_available,
+            "dropped_concept_count": self.composition.dropped_concept_count,
+            "input_fingerprint": input_fingerprint(self.given),
+        }
 
 
 @dataclass(slots=True)
@@ -433,12 +485,17 @@ class CriteriaListService:
         self._shadow_estimate = shadow_estimate
 
     async def get_or_compose(
-        self, authored_document_id: uuid.UUID
+        self, authored_document_id: uuid.UUID, *, price_cap_units: int | None = None
     ) -> CriteriaInForce | CriteriaUnavailable:
         """The criteria a review of the task's current version uses.
 
         Returns the list in force; on a miss composes the model's list first —
         at most once per version, however many submissions ask together.
+
+        Args:
+            authored_document_id: The task.
+            price_cap_units: The price the author agreed to, when it is the
+                author who asked; a composition made here is charged no more.
 
         Returns:
             The list in force, or why there is none for this review.
@@ -454,14 +511,77 @@ class CriteriaListService:
             return self._unavailable(
                 authored_document_id, UnavailableReason.TASK_NOT_READY
             )
-        document, live = snapshot.document, snapshot.live
-
-        in_force = choose_in_force(document, machine=live, override=snapshot.override)
-        if in_force is not None and not (
-            in_force.layer is CriteriaLayer.MODEL and self._recompose_once(snapshot)
-        ):
+        in_force = choose_in_force(
+            snapshot.document, machine=snapshot.live, override=snapshot.override
+        )
+        if in_force is not None:
             return in_force
+        return await self._compose_missing(
+            replace(snapshot, price_cap_units=price_cap_units)
+        )
 
+    async def compose_again(
+        self,
+        authored_document_id: uuid.UUID,
+        *,
+        job_id: uuid.UUID,
+        price_cap_units: int | None = None,
+    ) -> CriteriaInForce | CriteriaUnavailable:
+        """A new model's list for the task's current version, as its author asked.
+
+        The model's list there is stays the live one until the new one takes
+        its place (see the module); the author's edit is not touched and stays
+        in force over both. A version without a model's list — the author's
+        edit alone, or nothing any more — has one composed by the ordinary
+        claim.
+
+        Args:
+            authored_document_id: The task.
+            job_id: The author's request. A composition asked for again is
+                charged as an action of its own: by the key of the version's
+                first list, already settled, it would be free.
+            price_cap_units: The price the author agreed to; the composition
+                is charged no more.
+
+        Returns:
+            The new list — in force unless the author has an edit; or why there
+            is none.
+
+        Raises:
+            Exception: A defect in composing or in storing; the old list stays.
+        """
+        async with self._session_factory() as session:
+            snapshot = await self._read(session, authored_document_id)
+            job = await JobRepository(session).get_by_id(job_id)
+        if snapshot is None:
+            return self._unavailable(
+                authored_document_id, UnavailableReason.TASK_NOT_READY
+            )
+        old = snapshot.live
+        if old is not None and job is not None and old.created_at > job.queued_at:
+            # The worker was stopped after the swap and runs the job again: the
+            # list asked for is this one.
+            stored = choose_in_force(snapshot.document, machine=old, override=None)
+            if stored is not None:
+                return stored
+        snapshot = replace(
+            snapshot,
+            charged_as=f"{snapshot.content_hash}:{job_id}",
+            price_cap_units=price_cap_units,
+        )
+        if (
+            old is not None
+            and old.state == CriteriaListState.READY
+            and _is_current(old, snapshot.document)
+        ):
+            return await self._compose_in_place_of(old, snapshot, job_id=job_id)
+        return await self._compose_missing(snapshot)
+
+    async def _compose_missing(
+        self, snapshot: _Snapshot
+    ) -> CriteriaInForce | CriteriaUnavailable:
+        """The model's list of a version that has none: one claim, one call."""
+        document, live = snapshot.document, snapshot.live
         if (
             live is not None
             and live.state == CriteriaListState.PENDING
@@ -471,9 +591,8 @@ class CriteriaListService:
             # has gone silent.
             return await self._wait(live.id, snapshot)
 
-        # A miss: no live row, a stale version (a claim of one included — its
-        # claimer's write is refused once the row is released), or the one
-        # recomposition now that concepts exist.
+        # A miss: no live row, or a stale version (a claim of one included — its
+        # claimer's write is refused once the row is released).
         claimed = await self._claim(snapshot)
         if claimed is None:
             return self._unavailable(document.id, UnavailableReason.TASK_NOT_READY)
@@ -498,6 +617,7 @@ class CriteriaListService:
         return _Snapshot(
             document=document,
             content_hash=content_hash,
+            charged_as=content_hash,
             task_type=task_type,
             live=await TaskCriteriaListRepository(session).get_live(
                 authored_document_id
@@ -510,15 +630,6 @@ class CriteriaListService:
             # The database's clock, the one claimed_at is written by — an age
             # read against the application's clock would carry its skew.
             now=await _database_now(session),
-        )
-
-    @staticmethod
-    def _recompose_once(snapshot: _Snapshot) -> bool:
-        live = snapshot.live
-        return (
-            live is not None
-            and live.concepts_in_input is False
-            and snapshot.concepts_available
         )
 
     # ── Claiming ────────────────────────────────────────────────────
@@ -586,37 +697,9 @@ class CriteriaListService:
         claim = _Claim(list_id, claimed_at)
         stop = asyncio.Event()
         heartbeat = asyncio.create_task(self._heartbeat(claim, stop))
-        charge: PreparationCharge | None = None
         try:
             try:
-                async with self._session_factory() as session:
-                    given = await load_composition_input(
-                        session,
-                        document,
-                        node_final=snapshot.node_final,
-                        root_final=snapshot.root_final,
-                    )
-                prompt_hash = self._composer.prompt_hash()
-                if self._shadow_estimate:
-                    task_chars = criteria_decomposition_task_chars(given)
-                    # Never raises; its own transaction (cost_estimate/shadow.py).
-                    await shadow_task_preparation(
-                        kind="criteria_decomposition",
-                        authored_document_id=document.id,
-                        version=snapshot.content_hash,
-                        task_chars=task_chars,
-                        session_factory=self._session_factory,
-                    )
-                    # The author's charge (BIL-E): a submission started it, so
-                    # it never waits for the author's units. Never raises.
-                    charge = await preparation_started(
-                        self._session_factory,
-                        document=document,
-                        kind="criteria_decomposition",
-                        version=snapshot.content_hash,
-                        task_chars=task_chars,
-                    )
-                composition = await self._composer.compose(**asdict(given))
+                composed = await self._ask_the_model(snapshot)
             finally:
                 # Every way out stops the heartbeat, a cancelled job included,
                 # and before the final write: the write must hold the claim time
@@ -625,52 +708,139 @@ class CriteriaListService:
                 await heartbeat
         except LadderExhaustedError as exc:
             await self._fail(claim, f"{exc.stop.value}: {exc}")
-            await preparation_ended(self._session_factory, charge, fact_usd=None)
-            return self._unavailable(document.id, UnavailableReason.COMPOSITION_FAILED)
+            return self._unavailable(
+                document.id, UnavailableReason.COMPOSITION_FAILED, stop=exc.stop
+            )
         except Exception as exc:
             # A defect rather than a model's failure. Recording it keeps the
             # version from waiting for the claim to fall silent; raising keeps
             # the defect visible. A cancelled job is neither: its claim is left
             # to fall silent and be taken over.
             await self._fail(claim, f"error: {type(exc).__name__}")
-            await preparation_ended(self._session_factory, charge, fact_usd=None)
             raise
-        await self._charge_composition(charge)
 
         async with self._session_factory() as session:
             stored = await TaskCriteriaListRepository(session).mark_ready(
-                list_id,
-                claimed_at=claim.claimed_at,
-                criteria=criteria_to_document(composition.criteria),
-                contradictions=list(composition.contradictions),
-                concepts_in_input=snapshot.concepts_available,
-                dropped_concept_count=composition.dropped_concept_count,
-                input_fingerprint=input_fingerprint(given),
+                list_id, claimed_at=claim.claimed_at, **composed.as_stored()
             )
             await session.commit()
         if not stored:
             # The claim was taken over while the model was answering; the list
             # belongs to the new claimer, and this answer is not written.
-            logger.warning(
-                "criteria_list_write_refused",
-                authored_document_id=str(document.id),
-                list_id=str(list_id),
-            )
+            self._write_refused(document.id, list_id)
             return await self._wait(list_id, snapshot)
+        return self._stored(document.id, list_id, composed)
+
+    async def _compose_in_place_of(
+        self, old: TaskCriteriaList, snapshot: _Snapshot, *, job_id: uuid.UUID
+    ) -> CriteriaInForce | CriteriaUnavailable:
+        """Compose a new list while ``old`` is in force, then swap the two."""
+        document_id = snapshot.document.id
+        try:
+            composed = await self._ask_the_model(snapshot)
+        except LadderExhaustedError as exc:
+            logger.warning(
+                "criteria_list_replacement_failed",
+                authored_document_id=str(document_id),
+                list_id=str(old.id),
+                reason=exc.stop.value,
+            )
+            return self._unavailable(
+                document_id, UnavailableReason.COMPOSITION_FAILED, stop=exc.stop
+            )
+        async with self._session_factory() as session:
+            job = await JobRepository(session).get_by_id(job_id)
+            withdrawn = job is not None and job.status not in IN_FLIGHT_STATUSES
+            new_id = (
+                None
+                if withdrawn
+                else await TaskCriteriaListRepository(session).replace_ready(
+                    old.id, form_version=CRITERIA_FORM_VERSION, **composed.as_stored()
+                )
+            )
+            await session.commit()
+        if new_id is None:
+            self._write_refused(document_id, old.id)
+            return self._unavailable(document_id, UnavailableReason.SUPERSEDED)
+        return self._stored(document_id, new_id, composed, replaced=old.id)
+
+    async def _ask_the_model(self, snapshot: _Snapshot) -> _Composed:
+        """Read the input, reserve, call the model and settle the call's fact.
+
+        A failure releases the reserve and is raised. A cancelled job keeps it:
+        the job that runs the composition again settles it.
+        """
+        document = snapshot.document
+        async with self._session_factory() as session:
+            given = await load_composition_input(
+                session,
+                document,
+                node_final=snapshot.node_final,
+                root_final=snapshot.root_final,
+            )
+        prompt_hash = self._composer.prompt_hash()
+        charge: PreparationCharge | None = None
+        if self._shadow_estimate:
+            task_chars = criteria_decomposition_task_chars(given)
+            # Never raises; its own transaction (cost_estimate/shadow.py).
+            await shadow_task_preparation(
+                kind="criteria_decomposition",
+                authored_document_id=document.id,
+                version=snapshot.charged_as,
+                task_chars=task_chars,
+                session_factory=self._session_factory,
+            )
+            # The author's charge (BIL-E). No threshold here, whoever started
+            # the composition: the author's button checks it in its route, and
+            # the price it showed is the most the end charges. Never raises.
+            charge = await preparation_started(
+                self._session_factory,
+                document=document,
+                kind="criteria_decomposition",
+                version=snapshot.charged_as,
+                task_chars=task_chars,
+                price_cap_units=snapshot.price_cap_units,
+            )
+        try:
+            composition = await self._composer.compose(**asdict(given))
+        except Exception:
+            await preparation_ended(self._session_factory, charge, fact_usd=None)
+            raise
+        await self._charge_composition(charge)
+        return _Composed(given, composition, prompt_hash, snapshot.concepts_available)
+
+    @staticmethod
+    def _stored(
+        authored_document_id: uuid.UUID,
+        list_id: uuid.UUID,
+        composed: _Composed,
+        *,
+        replaced: uuid.UUID | None = None,
+    ) -> CriteriaInForce:
+        composition = composed.composition
         logger.info(
             "criteria_list_composed",
-            authored_document_id=str(document.id),
+            authored_document_id=str(authored_document_id),
             list_id=str(list_id),
+            replaced=str(replaced) if replaced is not None else None,
             criteria_count=len(composition.criteria),
             dropped_concept_count=composition.dropped_concept_count,
-            concepts_in_input=snapshot.concepts_available,
-            author_guide_chars=len(given.author_guide),
-            prompt_hash=prompt_hash,
+            concepts_in_input=composed.concepts_available,
+            author_guide_chars=len(composed.given.author_guide),
+            prompt_hash=composed.prompt_hash,
         )
         return CriteriaInForce(
             criteria=composition.criteria,
             layer=CriteriaLayer.MODEL,
             source_id=list_id,
+        )
+
+    @staticmethod
+    def _write_refused(authored_document_id: uuid.UUID, list_id: uuid.UUID) -> None:
+        logger.warning(
+            "criteria_list_write_refused",
+            authored_document_id=str(authored_document_id),
+            list_id=str(list_id),
         )
 
     async def _charge_composition(self, charge: PreparationCharge | None) -> None:
@@ -755,7 +925,9 @@ class CriteriaListService:
                 )
             if row.state == CriteriaListState.FAILED:
                 return self._unavailable(
-                    document_id, UnavailableReason.COMPOSITION_FAILED
+                    document_id,
+                    UnavailableReason.COMPOSITION_FAILED,
+                    stop=recorded_stop(row.failure_reason),
                 )
             if row.deleted_at is not None:
                 # Released for a newer version: this list is not coming.
@@ -773,14 +945,17 @@ class CriteriaListService:
 
     @staticmethod
     def _unavailable(
-        authored_document_id: uuid.UUID, reason: UnavailableReason
+        authored_document_id: uuid.UUID,
+        reason: UnavailableReason,
+        *,
+        stop: LadderStop | None = None,
     ) -> CriteriaUnavailable:
         logger.info(
             "criteria_list_unavailable",
             authored_document_id=str(authored_document_id),
             reason=reason.value,
         )
-        return CriteriaUnavailable(reason)
+        return CriteriaUnavailable(reason, stop)
 
 
 async def _database_now(session: AsyncSession) -> datetime:

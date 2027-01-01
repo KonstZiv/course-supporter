@@ -1,7 +1,7 @@
 """№21 file-role proposal — deterministic mapping of a CODE extraction partition
 to author-facing file roles (KD20 proposal).
 
-Zero LLM: the proposal is a pure function of what ``CodeProcessor.process_raw``
+Zero LLM: the proposal is a pure function of what ``CodeProcessor.extract``
 already computed (the typicality partition), so the DOCUMENT_PREPARATION job and
 the expensive processing job see the SAME file set. ``compute_tree_digest`` (I2)
 is the one hash both sides compare to detect a stale author decision — one

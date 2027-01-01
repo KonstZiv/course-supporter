@@ -1912,15 +1912,11 @@ class TestReviewPriceCap:
         assert moved[MovementKind.DEBIT.value] == 60
         assert moved[MovementKind.PLATFORM_COVERED.value] == 20
         assert moved[MovementKind.RESERVE_RELEASE.value] == R_CAP - 60
-        (warning,) = [
-            e for e in logs if e.get("event") == "billing_review_cap_from_reserve"
-        ]
+        (warning,) = [e for e in logs if e.get("event") == "billing_cap_from_reserve"]
         assert warning["log_level"] == "warning"
-        assert (warning["action_key"], warning["reserved_units"]) == (
-            key_of(w),
-            R_CAP,
-        )
-        assert set(warning) == {"event", "log_level", "action_key", "reserved_units"}
+        assert (warning["action_kind"], warning["action_key"]) == ("review", key_of(w))
+        assert warning["reserved_units"] == R_CAP
+        assert len(warning) == 5, "nothing but the event, its level and these"
 
     async def test_the_price_from_the_reserve_rounds_down(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -1993,9 +1989,7 @@ class TestReviewPriceCap:
         assert moved[MovementKind.DEBIT.value] == P_CAP
         assert moved[MovementKind.PLATFORM_COVERED.value] == 80 - P_CAP
         assert moved[MovementKind.RESERVE_RELEASE.value] == 63 - P_CAP
-        assert not any(
-            e.get("event") == "billing_review_cap_from_reserve" for e in logs
-        )
+        assert not any(e.get("event") == "billing_cap_from_reserve" for e in logs)
 
     async def test_an_author_without_credit_is_charged_the_price_too(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -2035,35 +2029,10 @@ class TestReviewPriceCap:
         }
         assert MovementKind.PLATFORM_COVERED.value not in moved
 
-    async def test_a_processing_is_not_capped(
-        self, session_factory: async_sessionmaker[AsyncSession], monkeypatch: Any
-    ) -> None:
-        """(7) A material's processing: its row's P (40) does not bound F = 72."""
-        monkeypatch.setattr(funds, "processing_e_usd", lambda **_: E)
-        w = await make_world(session_factory)
-        await buy(session_factory, w.author, 500)
-        key = str(w.processing_job_id)
-        await start_processing(session_factory, w)
-        await shown_price(
-            session_factory, w, 40, action_kind=ActionKind.PROCESSING, action_key=key
-        )
-        await call(session_factory, w.processing_job_id, usd_of(72))
-
-        await funds.job_ended(
-            session_factory,
-            job_id=w.processing_job_id,
-            authored_document_id=w.task_id,
-            completed=True,
-        )
-
-        moved = await sums(session_factory, ActionKind.PROCESSING, key)
-        assert moved[MovementKind.DEBIT.value] == 72
-        assert MovementKind.PLATFORM_COVERED.value not in moved
-
-    async def test_a_task_preparation_is_not_capped(
+    async def test_the_row_of_a_keys_explanations_is_not_their_price(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        """(7) A task's key explanations: its row's P (40) does not bound F = 72."""
+        """(7) Their price is ``key_explanation_price`` of E (54), not the row's P."""
         w = await make_world(session_factory, task_type="test")
         await buy(session_factory, w.author, 500)
         port = funds.LedgerFundsPort(session_factory)
@@ -2081,8 +2050,8 @@ class TestReviewPriceCap:
         await port.account_version_work_cost(work, 0.08)
 
         moved = await sums(session_factory, ActionKind.TASK_PREPARATION, key)
-        assert moved[MovementKind.DEBIT.value] == 72
-        assert MovementKind.PLATFORM_COVERED.value not in moved
+        assert moved[MovementKind.DEBIT.value] == P
+        assert moved[MovementKind.PLATFORM_COVERED.value] == 72 - P
 
     async def test_the_end_repeated_with_the_same_fact_moves_nothing(
         self, session_factory: async_sessionmaker[AsyncSession]

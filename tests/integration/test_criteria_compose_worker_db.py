@@ -65,6 +65,7 @@ from course_supporter.storage.document_summary_repository import (
     DocumentSummaryRepository,
 )
 from course_supporter.storage.orm import (
+    ActionCostEstimate,
     AuthoredDocument,
     BillingMovement,
     CourseNode,
@@ -384,9 +385,10 @@ class TestTheWork:
         window: TariffWindow,
         units: int,
     ) -> None:
-        """A list composed at night costs what one composed in the peak does."""
+        """A list composed at night costs what one composed in the peak does; the
+        price agreed to, 90, is above both."""
         await _buy(session_factory, world)
-        job = await _ask(session_factory, world)
+        job = await _ask(session_factory, world, price_units=TWO_E)
 
         composer = _PaidComposer(session_factory)
         composer.window = window
@@ -637,6 +639,37 @@ class TestThePriceShownIsTheMostCharged:
         moved = await _moved(session_factory, world)
         assert moved["reserve"] == TWO_E
         assert moved[MovementKind.DEBIT.value] == FACT_UNITS
+
+    async def test_a_submissions_composition_costs_no_more_than_its_estimate(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        world: dict[str, Any],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Nobody pressed a button: the price is the one the start recorded."""
+        monkeypatch.setattr(funds, "preparation_e_usd", estimates.preparation_e_usd)
+        await _buy(session_factory, world)
+        service = CriteriaListService(
+            session_factory,
+            _PaidComposer(session_factory, cost="0.20"),  # 180 units
+            shadow_estimate=True,
+        )
+        job = await _ask(session_factory, world)
+        with job_scope(job.id):
+            await service.get_or_compose(world["task"])
+
+        async with session_factory() as session:
+            price = await session.scalar(
+                select(ActionCostEstimate.p_units).where(
+                    ActionCostEstimate.authored_document_id == world["task"]
+                )
+            )
+        assert price is not None and 0 < price < 180
+        moved = await _moved(session_factory, world)
+        assert moved["reserve"] > price
+        assert moved[MovementKind.DEBIT.value] == price
+        assert moved[MovementKind.PLATFORM_COVERED.value] == 180 - price
+        assert await _available(session_factory, world) == 500 - price
 
 
 class TestTheReserveOfALostWork:

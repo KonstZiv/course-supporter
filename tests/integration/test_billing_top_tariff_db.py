@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import AsyncGenerator, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -31,6 +32,7 @@ from structlog.testing import capture_logs
 from course_supporter.billing import charging, costs, earnings, estimates, funds, held
 from course_supporter.billing.kinds import ActionKind, MovementKind
 from course_supporter.billing.partner_report import partner_report
+from course_supporter.cost_estimate.shadow import load_catalog
 from course_supporter.cost_kinds import TariffWindow
 from course_supporter.funds_port import SubmissionOutcome
 from course_supporter.storage.orm import (
@@ -50,6 +52,7 @@ pytestmark = pytest.mark.requires_db
 
 Factory = async_sessionmaker[AsyncSession]
 OFF_PEAK, PEAK, FLAT = TariffWindow.OFF_PEAK, TariffWindow.PEAK, TariffWindow.FLAT
+DEEPSEEK_TOO = "deepseek-flash"
 NO_TARIFF = "gemini-2.5-flash"
 
 WINDOWS = pytest.mark.parametrize(
@@ -266,6 +269,43 @@ class TestAProcessing:
             session_factory, ActionKind.PROCESSING, str(w.processing_job_id)
         )
         assert moved[MovementKind.DEBIT.value] == charged
+
+    async def test_each_model_is_brought_up_by_its_own_multiplier(
+        self, session_factory: Factory, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """0.01 x 2 and 0.01 x 3 off-peak, 0.01 in the peak: 0.06, 54 units."""
+        catalog = load_catalog()
+        thrice = catalog.models[DEEPSEEK_TOO]
+        assert thrice.tariff is not None
+        tariff = thrice.tariff.model_copy(update={"peak_multiplier": Decimal(3)})
+        models = {
+            **catalog.models,
+            DEEPSEEK_TOO: thrice.model_copy(update={"tariff": tariff}),
+        }
+        monkeypatch.setattr(
+            charging, "load_catalog", lambda: replace(catalog, models=models)
+        )
+        monkeypatch.setattr(funds, "processing_e_usd", lambda **_: bil.E)
+        w = await bil.make_world(session_factory)
+        await bil.buy(session_factory, w.author, 500)
+        await bil.start_processing(session_factory, w)
+        rows = [
+            ("0.01", OFF_PEAK, DEEPSEEK),
+            ("0.01", OFF_PEAK, DEEPSEEK_TOO),
+            ("0.01", PEAK, DEEPSEEK_TOO),
+        ]
+        await _add(session_factory, w.processing_job_id, rows)
+
+        await funds.job_ended(
+            session_factory,
+            job_id=w.processing_job_id,
+            authored_document_id=w.task_id,
+            completed=True,
+        )
+
+        key = str(w.processing_job_id)
+        (settled,) = await bil.reservations(session_factory, ActionKind.PROCESSING, key)
+        assert settled.fact_units == 54
 
 
 async def test_the_same_processing_costs_the_same_at_any_hour(

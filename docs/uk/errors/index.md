@@ -39,6 +39,9 @@ error_codes:
   - TEST_OBJECT_ROLE_FIXED
   - TEST_IS_AN_OBJECT
   - TEST_OBJECT_NOT_PROCESSED
+  - DATA_IS_A_FILE
+  - DATA_IS_NOT_A_TASK
+  - DATA_NOT_PROCESSED
   - KEY_LIVES_IN_TEST
   - TEST_NO_QUESTIONS
   - TEST_TEXT_EMPTY
@@ -163,6 +166,9 @@ last_updated: 2026-12-30
 | [`TEST_OBJECT_ROLE_FIXED`](../authors/api.md#TEST_OBJECT_ROLE_FIXED) | 422 | спроба зробити тест методичним матеріалом: тест завжди навчальний | лишити роль навчальною; щоб прибрати тест від студентів — приховати його |
 | [`TEST_IS_AN_OBJECT`](../authors/api.md#TEST_IS_AN_OBJECT) | 422 | спроба зробити тестом наявний матеріал | створити тест із YAML |
 | [`TEST_OBJECT_NOT_PROCESSED`](../authors/api.md#TEST_OBJECT_NOT_PROCESSED) | 422 | повторна обробка чи ролі файлів для тесту | змінити чернетку й опублікувати |
+| [`DATA_IS_A_FILE`](../authors/api.md#DATA_IS_A_FILE) | 422 | файл даних до завдання дано посиланням або без файла | завантажити його файлом |
+| [`DATA_IS_NOT_A_TASK`](../authors/api.md#DATA_IS_NOT_A_TASK) | 422 | файлу даних дано тип завдання | не вказувати тип завдання; файл поставити після свого завдання |
+| [`DATA_NOT_PROCESSED`](../authors/api.md#DATA_NOT_PROCESSED) | 422 | повторна обробка чи ролі файлів для файла даних | нічого: він готовий, щойно доданий |
 | [`KEY_LIVES_IN_TEST`](../authors/api.md#KEY_LIVES_IN_TEST) | 422 | заміна чи скидання ключа відповідей для тесту | змінити позначки в чернетці й опублікувати |
 
 Незавершену чернетку система зберігає, а місця, які лишилось завершити, називає переліком

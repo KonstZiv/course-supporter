@@ -28,9 +28,10 @@ priced (BIL-E3) answers ``price_units`` and ``missing_units`` null, ``enough``
 true, and why: ``unpriced_reason`` ``missing_features`` — the body lacks a
 feature the kind of material needs (``missing_features`` names the fields) —
 or ``estimate_failed``. The action is not refused in advance: its start checks
-the threshold on its real features. One action has a price of 0 for a reason:
-a regeneration of node summaries that would call no model answers
-``price_units`` 0 and ``unpriced_reason`` ``nothing_to_do``. The refusal of a
+the threshold on its real features. Two actions have a price of 0 for a reason,
+``price_units`` 0 and ``unpriced_reason`` ``nothing_to_do``: a regeneration of
+node summaries that would call no model, and adding a data file, which is never
+processed. The refusal of a
 submission for want of units is 402 ``{"detail": {"code":
 "insufficient_units", "details": {price_units, available_units,
 missing_units}}}``
@@ -51,6 +52,7 @@ import asyncio
 import hashlib
 import uuid
 from dataclasses import dataclass, replace
+from decimal import Decimal
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, UploadFile
@@ -145,8 +147,8 @@ class AuthorEstimateResponse(BaseModel):
         "feature this kind of material needs (listed in missing_features); "
         "estimate_failed — the estimate itself failed. Or why the price is 0: "
         "nothing_to_do — the action would call no model (every node summary "
-        "of the scope is fresh), nothing is reserved or charged. Null when "
-        "priced.",
+        "of the scope is fresh, or the material is a data file), nothing is "
+        "reserved or charged. Null when priced.",
     )
     missing_features: list[str] | None = Field(
         default=None,
@@ -195,10 +197,11 @@ class ProcessingEstimateRequest(BaseModel):
     The features a kind needs to be priced: audio and video — ``duration_sec``;
     presentation — ``slides`` and ``text_chars``; text and web —
     ``text_chars``; code — ``files`` and ``text_chars``
-    (``cost_estimate.actions.REQUIRED_FACTORS``).
+    (``cost_estimate.actions.REQUIRED_FACTORS``). A data file (``data``) is not
+    processed and needs none: its price is 0.
     """
 
-    kind: Literal["text", "web", "code", "audio", "video", "presentation"]
+    kind: Literal["text", "web", "code", "audio", "video", "presentation", "data"]
     duration_sec: float | None = Field(default=None, ge=0)
     slides: int | None = Field(default=None, ge=0)
     text_chars: int | None = Field(default=None, ge=0)
@@ -461,9 +464,19 @@ async def estimate_processing(
     Priced by the estimate's own function (``estimate_processing``) on what the
     client sends; the real price is fixed in the worker, when the material is
     read. A body without a feature the kind needs is not priced:
-    ``unpriced_reason`` ``missing_features`` names the fields (BIL-E3).
+    ``unpriced_reason`` ``missing_features`` names the fields (BIL-E3). A data
+    file is not processed: price 0, ``unpriced_reason`` ``nothing_to_do``.
     """
     root_id = await _course_root_of_node(session, tenant.tenant_id, node_id)
+    if body.kind == "data":
+        free = await author_quote(
+            session,
+            action_kind=ActionKind.PROCESSING,
+            tenant_id=tenant.tenant_id,
+            course_node_id=root_id,
+            e_usd=Decimal(0),
+        )
+        return _author_response(free, nothing_to_do=True)
     missing = _missing_features(body)
     factors = MaterialFactors(
         duration_sec=body.duration_sec,

@@ -1,7 +1,7 @@
 """What the doors decided about a student's work, kept with the submission.
 
 Revision ID: submission_price_cap
-Revises: material_purpose_and_opened
+Revises: data_source_type
 Create Date: 2026-12-30
 
 Adds two columns to ``homework_submissions``, both NULL and without a default:
@@ -32,7 +32,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "submission_price_cap"
-down_revision: str | Sequence[str] | None = "material_purpose_and_opened"
+down_revision: str | Sequence[str] | None = "data_source_type"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

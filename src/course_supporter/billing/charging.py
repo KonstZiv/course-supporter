@@ -584,7 +584,7 @@ async def _charge_cap(
     credit: bool,
     agreed: int | None,
 ) -> int | None:
-    """The most a payer without credit is charged beyond what the reserve says.
+    """The cap on the charge of a payer without credit, besides the reserve.
 
     A review is bounded by P and, for a student, also by C. P is the estimate
     row's ``p_units`` (:func:`shown_price_units`) — the row the first start of

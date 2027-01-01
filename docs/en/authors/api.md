@@ -396,6 +396,8 @@ Each criterion carries:
 | `weight` | weight: `must` — major, `should` — moderate, `may` — minor |
 | `check_method` | how to check: `model_verdict` — the system assesses the work by the criterion's text and sign; `mandatory_points` — the criterion is met when the work contains every mandatory point; `code_test` — a check by running code, only in a project |
 | `scope` | where it shows that the criterion is met: `place` — in one place of the work, `work` — across the whole work. In a criterion with mandatory points, each point has this field, not the criterion itself |
+| `scope_by_author` | `true` — you set the `scope` mark; no field — the system suggested it |
+| `whole_work_sign` | a word in the text that usually concerns the whole work — "each", for example; `null` — there is no such word |
 | `soft_descent` | `true` — the check by running code is done by the system's assessment for now: the system cannot run code yet |
 | `concepts` | the core concepts the criterion concerns |
 | `mandatory_points` | mandatory points — for `mandatory_points`; each has its own tag: `c1.p1`, `c1.p2`, … |
@@ -506,7 +508,8 @@ curl -X PUT https://api.pythoncourse.me/api/v1/documents/$TASK_ID/criteria/overr
   and a new point — after the largest among the points of its criterion. A criterion that is not in
   the edit is removed from the list.
 - `scope` is kept as you send it. If you do not send it, a criterion or point with its `id` keeps
-  its previous mark, and a new one has none.
+  its previous mark, and a new one has none. In a criterion with mandatory points, send `scope` in
+  each point: an edit where such a criterion has its own is refused (**422**).
 - `soft_descent`, `scope_by_author` and `whole_work_sign` are for reading only. You may send them
   back with the criterion: the system ignores them.
 - Concepts — only from the `concepts` of reading.

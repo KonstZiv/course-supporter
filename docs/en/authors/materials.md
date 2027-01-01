@@ -67,7 +67,7 @@ The student sees the materials of a section in the order they stand in the secti
 Every material has a role, and it is the first thing you choose in the window. Until a role is chosen, the "Upload (Завантажити)" button is inactive.
 
 - **"Educational (Навчальний)"** — a material for the student. The student will see it in the course as soon as the material is processed.
-- **"Methodological (Методичний)"** — a material for the platform's assistants. The student will never see it. Put review guides, model solutions, answer keys to assignments, lesson scripts here. This is the only way to give the Mentor advice that the student does not see — more [below](#methodical).
+- **"Methodological (Методичний)"** — a material for the platform's assistants. The student will never see it. Put the guide for the assignments here: this is the only way to give the Mentor advice that the student does not see — more [below](#methodical). Add solutions and answer keys separately, as a code file or a PDF: all text methodological materials of the section are read by the Mentor too.
 
 The captions next to the roles in the window itself — "Conveys information to the student" («Доносить інформацію студенту») and "States the course’s intent" («Декларує наміри курсу») — do not say who will see the material. So remember: **the student sees educational materials, not methodological ones.** A material with the "Test (Тест)" type is always educational: the app says so itself.
 
@@ -82,9 +82,9 @@ For example — how one lesson of the course "Agentic development in Python" is 
 | lecture notes | educational text | educational |
 | presentation | lecture slides | educational |
 | basic-level assignment, advanced-level assignment | homework assignments | educational, "Assignment (Завдання)" type |
-| lesson guide, review steps for each assignment | instructions for review | methodological |
-| model solution | a sample for review | methodological |
-| lecture and demo script | context for the Methodist | methodological |
+| lesson guide — as a text | advice to the Mentor on each assignment | methodological |
+| model solution — as a code file or a PDF | a sample for the Methodist | methodological |
+| lecture and demo script — if needed, below the guide | context for the Methodist | methodological |
 
 What to write in methodological materials and what not to do — [below](#methodical); how they reach the reviews — in the section [Who reads what](how-it-works.md#who-reads).
 

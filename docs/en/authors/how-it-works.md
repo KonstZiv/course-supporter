@@ -19,7 +19,7 @@ The Course Supporter platform does not read your course the way a student does. 
 
 ## Who reads what {#who-reads}
 
-Every material in a course has a role: **educational** or **methodological**. Educational materials are what the student studies: lectures, notes, presentations, assignments. Methodological materials are your instructions on teaching and reviewing: what to require, what to pay attention to, model solutions, answer keys. You choose the role when you upload — see [Materials](materials.md#role).
+Every material in a course has a role: **educational** or **methodological**. Educational materials are what the student studies: lectures, notes, presentations, assignments. Methodological materials are your advice to the platform's assistants: what to pay attention to, what is acceptable, what has not been taught yet. You choose the role when you upload — see [Materials](materials.md#role).
 
 | | Educational material | Methodological material | Section description |
 |---|---|---|---|

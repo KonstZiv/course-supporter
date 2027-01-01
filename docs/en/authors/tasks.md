@@ -49,8 +49,9 @@ The student submits a "Short assignment" and an "Assignment" in the same way: on
 Write everything the student has to do in the assignment text: both the student and the Mentor read it. Put your advice to the Mentor — what matters most, what is acceptable, what has not been taught yet — in the section's guide. The guide explains the assignment's requirements but adds no new ones: what is not in the assignment, the Mentor will not require.
 
 1. Put the guide in the same section as the assignment, with the "Methodological" role. It has to be a text — md, txt, docx, html — or a web page: the Mentor does not read PDFs, presentations, video, audio or code.
-2. Wait until it is in the "Ready (Готово)" state, and only then open the assignment to students.
+2. Wait until it is in the "Ready (Готово)" state.
 3. Run the Methodist ([Section descriptions: the Methodist](methodist.md)) and review the section description. When the Mentor puts together the criteria, it reads the fields "Description (Опис)", "Learning objectives (Навчальні цілі)", "Success criteria (Критерії успіху)" and "Common mistakes (Типові помилки)" and the core concepts of the section and the course. As of January 2027, it does not read the "Assessment approach (Підхід до оцінювання)" field.
+4. Only then invite students or submit work yourself on behalf of a test student.
 
 The overall picture — who reads what — is shown on the page [How the platform understands your course](how-it-works.md#who-reads).
 

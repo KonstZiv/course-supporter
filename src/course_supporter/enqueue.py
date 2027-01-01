@@ -13,7 +13,7 @@ its caller's pool points. That is how the explanations of task 07 were lost
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import TypedDict
 
 import structlog
@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from course_supporter.config import get_settings
 from course_supporter.job_priority import JobPriority, get_work_window
 from course_supporter.jobs import JOB_SUBJECT_TYPE, JobType
+from course_supporter.models.source import AssignmentType
 from course_supporter.queue_names import MAIL_QUEUE
 from course_supporter.storage.authored_document_repository import (
     AuthoredDocumentRepository,
@@ -34,6 +35,16 @@ from course_supporter.storage.homework_repository import HomeworkRepository
 from course_supporter.storage.job_repository import JobRepository
 from course_supporter.storage.orm import AuthoredDocument, Job, ProjectBase
 from course_supporter.storage.project_base_repository import ProjectBaseRepository
+
+_TEST_AHEAD = timedelta(days=1)
+"""How far before the reviews a test stands in the homework queue."""
+
+
+class _AheadKwargs(TypedDict, total=False):
+    """The two ARQ keywords that put a test ahead; absent for a review."""
+
+    _defer_until: datetime
+    _expires: timedelta
 
 
 class _DeferKwargs(TypedDict, total=False):
@@ -266,18 +277,35 @@ async def dispatch_homework(
     failure here leaves the committed submission intact for re-dispatch — it
     does not roll back the durable rows or delete the uploaded file.
 
+    A test goes ahead of the reviews that wait in the same queue: no model
+    scores it, so its result must not wait for theirs. ARQ takes jobs by the
+    time they are due, and a test is due a day ago — before any review, and
+    after the tests sent before it. ``_expires`` is named because ARQ would
+    count it from that time and come to nothing or less, which Redis refuses.
+    Only the first wait is jumped: ``arq.Retry(defer=...)`` makes a job due
+    from now, so a test run again stands in the common order.
+
     Args:
         redis: ARQ Redis connection pool.
-        session: DB session (used only for the ``arq_job_id`` second commit).
+        session: DB session (the task's type, and the ``arq_job_id`` second
+            commit).
         job_id: The committed Job's id.
         submission_id: HomeworkSubmission being processed.
     """
     log = structlog.get_logger().bind(submission_id=str(submission_id))
+    found = await HomeworkRepository(session).turn_of(submission_id)
+    ahead: _AheadKwargs = {}
+    if found is not None and found[2] == AssignmentType.TEST.value:
+        ahead = {
+            "_defer_until": datetime.now(UTC) - _TEST_AHEAD,
+            "_expires": timedelta(milliseconds=get_settings().intake_job_expires_ms),
+        }
     arq_job = await redis.enqueue_job(
         "arq_process_homework",
         str(job_id),
         str(submission_id),
         _queue_name="homework",
+        **ahead,
     )
     if arq_job is not None:
         await JobRepository(session).set_arq_job_id(job_id, arq_job.job_id)

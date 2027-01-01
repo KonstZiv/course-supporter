@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
 from course_supporter.storage.orm import (
+    AuthoredDocument,
     HomeworkStatus,
     HomeworkSubmission,
     Job,
@@ -526,6 +527,31 @@ class HomeworkRepository:
     async def get_by_id(self, submission_id: uuid.UUID) -> HomeworkSubmission | None:
         """Get a submission by primary key."""
         return await self._session.get(HomeworkSubmission, submission_id)
+
+    async def turn_of(
+        self, submission_id: uuid.UUID
+    ) -> tuple[uuid.UUID, uuid.UUID, str | None] | None:
+        """The student, the task and the task's type, or ``None`` when gone.
+
+        What the order of a submission's job depends on: whose turn it takes
+        (``homework.student_turn``) and where in the queue it stands
+        (``enqueue.dispatch_homework``).
+        """
+        row = (
+            await self._session.execute(
+                select(
+                    HomeworkSubmission.student_id,
+                    HomeworkSubmission.authored_document_id,
+                    AuthoredDocument.task_type,
+                )
+                .join(
+                    AuthoredDocument,
+                    AuthoredDocument.id == HomeworkSubmission.authored_document_id,
+                )
+                .where(HomeworkSubmission.id == submission_id)
+            )
+        ).one_or_none()
+        return None if row is None else (row[0], row[1], row[2])
 
     async def get_by_id_for_tenant(
         self,

@@ -62,10 +62,21 @@ Failure:
     settlement of a submission a stage ended (``rejected``, ``mismatch``) is
     not asked again (Billing, 19.12): the same ERROR names the status it ended
     in (``ended_as``), and the stale-reserve release ends the reserve.
+
+    A run that outlives its term (``deadline``) is such an exception: the
+    submission fails and its reserve goes back, before ARQ would cancel the
+    job — a cancellation passes every ``except Exception`` and would leave the
+    job, the submission and the reserve as they stood. A cancellation from
+    outside (the worker is stopping) stays one: ARQ runs the job again, and it
+    continues from its checkpoint. A term that ends after the review is
+    complete takes nothing back: the job fails, the student keeps the review,
+    and a reserve not settled yet is ended by the stale-reserve release with
+    nothing charged.
 """
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from dataclasses import dataclass, replace
 from decimal import Decimal
@@ -209,6 +220,9 @@ pay for stages and then fail on a status edge that does not exist (M-47,
 finding 4). ``delivered`` has a re-entry of its own (:func:`_run_path`).
 """
 
+#: What the log and the job say of a run its term ended.
+_TERM_ENDED = "the run did not end within its term"
+
 #: How many times a review's failed finish or settlement re-queues its run
 #: (M-47, P5, Billing's answer of 18.12; M-49, a), counted apart from the
 #: stages' own retries. The names say "settle" for both: the log events
@@ -240,6 +254,7 @@ async def run_new_path_if_switched(
     submission_id: uuid.UUID,
     *,
     funds_port: FundsPort | None = None,
+    deadline: float | None = None,
 ) -> bool:
     """Run the new path for this submission, or answer ``False`` for today's body.
 
@@ -259,6 +274,10 @@ async def run_new_path_if_switched(
     / ``awaiting_funds`` → ``received``), whichever Mentor goes on with it —
     the new path, or today's if its type has been switched back (decided
     2026-10-02), which can start only from ``received``.
+
+    ``deadline`` is when the run's term ends, on the event loop's clock;
+    ``None`` — no term of its own. A run still going then fails as any other
+    exception does (the module's "Failure").
     """
     session_factory: async_sessionmaker[AsyncSession] = ctx["session_factory"]
     config = get_path_config()
@@ -311,16 +330,24 @@ async def run_new_path_if_switched(
 
     async with session_factory() as session:
         try:
-            await _run_path(
-                ctx,
-                session,
-                job_id=job_id,
-                submission_id=submission_id,
-                choice=choice,
-                config=config,
-                port=port,
-                resumed=resumed,
-            )
+            term = asyncio.timeout_at(deadline)
+            try:
+                async with term:
+                    await _run_path(
+                        ctx,
+                        session,
+                        job_id=job_id,
+                        submission_id=submission_id,
+                        choice=choice,
+                        config=config,
+                        port=port,
+                        resumed=resumed,
+                    )
+            except TimeoutError as ended:
+                if not term.expired():
+                    raise
+                # The bare TimeoutError says nothing in the log and the job.
+                raise TimeoutError(_TERM_ENDED) from ended
         except Retry:
             # A re-queue, asked for on purpose (``_stage_produced_nothing``):
             # the revision is not over, and failing it here would end it.
@@ -343,6 +370,39 @@ async def run_new_path_if_switched(
                 )
             raise
     return True
+
+
+async def fail_before_the_run(
+    session_factory: async_sessionmaker[AsyncSession],
+    submission_id: uuid.UUID,
+    exc: Exception,
+    *,
+    funds_port: FundsPort | None = None,
+) -> None:
+    """Fail a submission whose run could not start, as a failed run is failed.
+
+    For the caller that gave up before :func:`run_new_path_if_switched`. A
+    revision continued from a checkpoint may hold the reserve of its earlier
+    run, which goes back; one with no checkpoint was never let through to the
+    funds port.
+    """
+    async with session_factory() as session:
+        submission = await HomeworkRepository(session).get_by_id(submission_id)
+        resumed = await load_checkpoint(session, submission_id)
+    if not await _fail_the_submission(session_factory, submission_id, exc):
+        return
+    if submission is None or resumed is None:
+        return
+    port = funds_port if funds_port is not None else build_funds_port(session_factory)
+    await _release_after_failure(
+        port,
+        SubmissionContext(
+            tenant_id=submission.tenant_id,
+            student_id=submission.student_id,
+            submission_id=submission_id,
+            path_key=resumed.path_key,
+        ),
+    )
 
 
 async def _release_after_failure(port: FundsPort, context: SubmissionContext) -> None:

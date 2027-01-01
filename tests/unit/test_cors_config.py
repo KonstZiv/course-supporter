@@ -102,3 +102,12 @@ async def test_put_preflight_on_test_draft_passes_cors(
     assert response.status_code == 200, response.text
     assert response.headers["access-control-allow-origin"] == _PANEL_ORIGIN
     assert "PUT" in response.headers["access-control-allow-methods"].split(", ")
+
+
+async def test_the_portal_may_read_how_long_to_wait() -> None:
+    """A browser hides ``Retry-After`` from the page unless the API exposes it."""
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        answer = await client.get("/no-such-page", headers={"Origin": "x"})
+    assert answer.headers["Access-Control-Expose-Headers"] == "Retry-After"

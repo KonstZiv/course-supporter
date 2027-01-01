@@ -129,6 +129,35 @@ class TestWorkerSettings:
         )
 
 
+class TestTheHomeworkWorkersOwnNumbers:
+    def test_are_not_the_materials_workers(self) -> None:
+        settings = get_settings()
+        assert HomeworkWorkerSettings.max_jobs == settings.homework_worker_max_jobs == 8
+        assert (
+            HomeworkWorkerSettings.job_timeout
+            == settings.homework_worker_job_timeout
+            == 3600
+        )
+        assert (WorkerSettings.max_jobs, WorkerSettings.job_timeout) == (1, 21600)
+        assert HomeworkWorkerSettings.max_tries == WorkerSettings.max_tries
+
+    @pytest.mark.parametrize(
+        ("worker", "max_jobs"), [(WorkerSettings, 1), (HomeworkWorkerSettings, 8)]
+    )
+    async def test_each_start_logs_its_own(
+        self, worker: type[WorkerSettings] | type[HomeworkWorkerSettings], max_jobs: int
+    ) -> None:
+        with (
+            patch("course_supporter.worker.configure_logging"),
+            patch("sqlalchemy.ext.asyncio.create_async_engine"),
+            patch("sqlalchemy.ext.asyncio.async_sessionmaker"),
+            capture_logs() as logs,
+        ):
+            await worker.on_startup({})
+        [started] = [line for line in logs if line["event"] == "worker_started"]
+        assert started["max_jobs"] == max_jobs
+
+
 class TestWorkerLifecycle:
     """Startup and shutdown hooks."""
 

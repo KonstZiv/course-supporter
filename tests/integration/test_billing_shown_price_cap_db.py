@@ -112,7 +112,7 @@ DEAR_USD = 0.4
 """One stage's cost that makes the fact of a review (360 units and more) higher
 than any price of this module but the ceiling."""
 REVISION = "submission_price_cap"
-BELOW = "material_purpose_and_opened"
+BELOW = "data_source_type"
 TABLE = "homework_submissions"
 COLUMNS = {"price_cap_units", "copy_of_submission_id"}
 CAP_FROM_RESERVE = "billing_review_cap_from_reserve"

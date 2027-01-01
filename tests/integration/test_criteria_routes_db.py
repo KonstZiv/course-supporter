@@ -136,6 +136,21 @@ _MODEL: list[dict[str, Any]] = [
 _CONTRADICTIONS = ["The node teaches loops; the task asks for recursion."]
 
 
+# The fields M-67 added, as a task of this module reads: no guide, no estimate
+# before its processing, charging off.
+_AUTHORS_FIELDS: dict[str, Any] = {
+    "input_changed": None,
+    "previous_criteria": False,
+    "reviewed_submissions": 0,
+    "compose_price_units": None,
+    "charging_enabled": False,
+    "submissions_closed": False,
+    "composing_again": False,
+    "again_reason_code": None,
+    "author_guide_cut": False,
+}
+
+
 def _shown(
     criteria: list[dict[str, Any]], signs: dict[str, str] | None = None
 ) -> list[dict[str, Any]]:
@@ -468,6 +483,7 @@ class TestAwaitingTheFirstSubmission:
             "in_force": None,
             "contradictions": [],
             "concepts": _COURSE_CONCEPTS,
+            **_AUTHORS_FIELDS,
         }
 
     async def test_a_list_being_composed_is_said_to_be_composed(
@@ -534,6 +550,9 @@ class TestTheLayersAreReadApart:
             "in_force": {"layer": "model", "criteria": _MODEL_SHOWN},
             "contradictions": _CONTRADICTIONS,
             "concepts": _COURSE_CONCEPTS,
+            **_AUTHORS_FIELDS,
+            # Of the old format, and nothing is given that it was not shown.
+            "input_changed": False,
         }
 
     async def test_an_edit_is_shown_beside_the_models_list_not_over_it(
@@ -1741,7 +1760,8 @@ async def _run_the_work(
     composer: _Composer,
 ) -> Job:
     """The queued composition job, run by the real task body and the real seam."""
-    [job] = await _composition_jobs(session_factory, task_id)
+    jobs = await _composition_jobs(session_factory, task_id)
+    [job] = [job for job in jobs if job.status == "queued"]
     ctx = {
         "session_factory": session_factory,
         "stage_router": MagicMock(),

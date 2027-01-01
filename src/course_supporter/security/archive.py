@@ -384,6 +384,11 @@ class ClassifiedEntry:
     declared_size: int
 
 
+def member_size_cap(max_unzipped_size: int) -> int:
+    """The largest one file of an archive may be, of the budget for all of them."""
+    return max(max_unzipped_size // 2, 1)
+
+
 class _Budget:
     """Mutable byte counter shared across recursive extraction.
 
@@ -626,7 +631,7 @@ def _extract_zip(
 
     with zf:
         infos = zf.infolist()
-        per_entry_cap = max(max_unzipped_size // 2, 1)
+        per_entry_cap = member_size_cap(max_unzipped_size)
 
         # Pre-extract: total declared uncompressed size. Skip-zone
         # entries are exempt from accounting (№14), matched on the same
@@ -1097,7 +1102,7 @@ def _extract_tar_gz(
         # above and in this call (see _open_tar_gz_bounded); the four measures
         # below need the full listing, so they come after.
         members = tf.getmembers()
-        per_entry_cap = max(max_unzipped_size // 2, 1)
+        per_entry_cap = member_size_cap(max_unzipped_size)
 
         # Pre-extract: total declared size (skip-zone entries exempt,
         # №14 -- same normalization as the in-loop gate).

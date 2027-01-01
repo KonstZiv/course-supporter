@@ -35,6 +35,7 @@ import structlog
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from course_supporter.models.source import SourceType
 from course_supporter.storage.orm import (
     AuthoredDocument,
     CourseNode,
@@ -317,7 +318,9 @@ class ContentHashService:
           KD9 line 554. Falls back to ``b""`` while ``raw_hash`` is
           NULL (Phase 2 will populate it at ingestion time).
         - ``CourseNode`` — empty local content + sorted (active
-          documents' + active child nodes') ``content_hash``. Phase
+          documents' + active child nodes') ``content_hash``; a data
+          file teaches nothing and is left out, so adding or deleting one
+          does not make the node's summary outdated. Phase
           1.1 collapses ``node_fingerprint`` into ``content_hash``
           and switches to the full KD9 formula.
 
@@ -392,6 +395,7 @@ class ContentHashService:
             entry_stmt = select(AuthoredDocument.content_hash).where(
                 AuthoredDocument.course_node_id == entity.id,
                 AuthoredDocument.deleted_at.is_(None),
+                AuthoredDocument.source_type != SourceType.DATA.value,
             )
             if exclude_ids:
                 entry_stmt = entry_stmt.where(AuthoredDocument.id.notin_(exclude_ids))

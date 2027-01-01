@@ -326,7 +326,7 @@ publication is saved. Wait until it finishes and repeat the request.
 ## Refusals when uploading and changing a material {#material-refusals}
 
 These codes are given by the material routes — upload, change, repeated processing — when the matter
-concerns a test. The body is `{"code": "…", "details": "…"}`; nothing is saved.
+concerns a test or a data file. The body is `{"code": "…", "details": "…"}`; nothing is saved.
 
 ### `TEST_FILE_NOT_YAML` {#TEST_FILE_NOT_YAML}
 
@@ -367,6 +367,58 @@ processed like a lecture. To change the test, change the draft and publish it.
 **422.** A request to replace or remove the answer key (`PUT` or `DELETE …/reference/override`) for a
 test created in the system. The correct answers are the `correct` marks in the test itself: change the
 draft and publish it.
+
+### `DATA_IS_A_FILE` {#DATA_IS_A_FILE}
+
+**422.** An assignment's data file (`source_type=data`) is given by a link or without a file. Upload it
+as a file (see [An assignment's data file](#data-file)).
+
+### `DATA_IS_NOT_A_TASK` {#DATA_IS_NOT_A_TASK}
+
+**422.** A data file is given an assignment type (`task_type`), when uploading or changing it. A data
+file is not an assignment itself: do not specify a type, and put the file after its assignment.
+
+### `DATA_NOT_PROCESSED` {#DATA_NOT_PROCESSED}
+
+**422.** Repeated processing or file roles for a data file. It is not processed and is ready as soon as
+it is added.
+
+## An assignment's data file {#data-file}
+
+You can add to an assignment a file that the student's program reads: a table `cities.csv`, a map
+`map.geojson`, a log `server.log`. It is a material of the kind `data` — upload it with the same
+request as the other materials:
+
+```bash
+curl -X POST https://api.pythoncourse.me/api/v1/nodes/$NODE_ID/documents \
+     -H "X-API-Key: $PREP_KEY" \
+     -F source_type=data -F file=@cities.csv
+```
+
+Uploading by a temporary link (`upload-url`, then `confirm-upload`) with `"source_type": "data"` works
+the same way. Response **201**: the material is ready straight away (`state: ready`, `job_id: null`,
+`purpose: task_data`), costs nothing and is called by its file until you give it a title.
+
+**Which file.** `.csv`, `.json`, `.geojson`, `.log` or `.txt`, up to 10 MB, not empty, a text. An
+old encoding is fine too, such as that of a file from an old Excel; UTF-16 only with a byte order mark
+at the start of the file. Another file is refused with **400**
+`SECURITY_REJECTED`; the `category` field names the reason:
+
+| `category` | what is wrong |
+|---|---|
+| `forbidden_type` | another extension |
+| `size_limit` | over 10 MB |
+| `empty_document` | the file is empty |
+| `magic_mismatch` | it does not look like a text: a program, an archive, an image or UTF-16 without a byte order mark |
+
+**Where the student sees it.** Under the assignment the file stands after in the section — the nearest
+short assignment, assignment or project before it; a test is passed over. Move or delete the
+assignment, and the file goes to another one. While the assignment is not visible to students, neither
+is the file. If there is no assignment before it, the file stands in the course as a step of its own:
+move it after the assignment. The student downloads the file; it does not open in the browser.
+
+**What the system does not do with it.** It neither processes nor reads it: the file gets into neither
+the summary nor a review, and the section's summary does not become outdated because of it.
 
 ## Criteria of a text assignment {#criteria}
 
@@ -568,6 +620,7 @@ A refusal carries the reason code and an explanation in the `detail` field:
 | `CHECK_METHOD_NOT_ADMITTED` {#CHECK_METHOD_NOT_ADMITTED} | 422 | the check method is not for this assignment type: `code_test` — only in a project | choose `model_verdict` or `mandatory_points` |
 | `UNKNOWN_CONCEPT` {#UNKNOWN_CONCEPT} | 422 | a concept that is not in the `concepts` of reading | choose a concept from `concepts` or remove it |
 | `MUST_BY_AUTHOR_WITHOUT_MUST` {#MUST_BY_AUTHOR_WITHOUT_MUST} | 422 | `must_by_author: true` in a criterion whose weight is not `must` | set the criterion's weight to `must` or remove `must_by_author` |
+| `NOTHING_TO_KEEP` {#NOTHING_TO_KEEP} | 422 | nothing to keep: there are no earlier criteria, the present text already has its own, or the assignment type has changed | read the list; if there are no criteria, put them together (see [Put the list together now](#criteria-compose)) |
 
 ## Course results by task and by student {#homework-overview}
 

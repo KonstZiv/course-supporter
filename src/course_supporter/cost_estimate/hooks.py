@@ -203,9 +203,10 @@ async def shadow_parsed_document(
 ) -> None:
     """:func:`shadow_processing` for a material whose text is parsed for free.
 
-    Text, web and code: ``process_raw`` reads them without a model, and the
-    safety check after it is the first paid step, so the parsed document's
-    sizes are the cost drivers. ``files`` is the number of code files.
+    Text, web and code are read without a model (code by
+    ``CodeProcessor.extract``), and the safety check after ``process_raw`` is
+    the first paid step, so the parsed document's sizes are the cost drivers.
+    ``files`` is the number of code files.
     """
     await shadow_processing(
         kind=kind,

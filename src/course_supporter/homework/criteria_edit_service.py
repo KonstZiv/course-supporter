@@ -684,8 +684,9 @@ class CriteriaEditService:
         is unchanged — a composition a submission starts has no threshold.
 
         ``shown_price_units`` is the price the author saw on the button, if the
-        surface sends it. The price depends on the hour, and a dearer work is
-        not started without the author's word.
+        surface sends it. The price changes with what the composition reads and
+        with the models' prices, and a dearer work is not started without the
+        author's word.
 
         Raises:
             UnitsRefusedError: the author cannot cover P (the route answers
@@ -892,9 +893,10 @@ def _price_units(given: CompositionInput) -> int | None:
     they need to press it, and the most they are charged. The route puts the P
     of the moment of the press into the job, and the composition neither
     reserves nor charges more than that (``funds.preparation_started``,
-    ``charging.finish``), though P depends on the hour — in the peak hours of
-    the models it is higher — and the work may wait in the queue. An author
-    with credit has neither threshold nor cap: they are charged the fact.
+    ``charging.finish``), though the work may wait in the queue while the
+    models' prices in the catalog rise. The hour changes nothing: P is made of
+    their highest prices (``cost_estimate/platform_tariff.py``). An author with
+    credit has neither threshold nor cap: they are charged the fact.
     """
     e_usd = preparation_e_usd(
         kind="criteria_decomposition",

@@ -716,7 +716,7 @@ async def preparation_started(
     ``price_cap_units`` — the price the author agreed to when they asked for
     the work (M-67): the reserve is then ``min(2E, that price, available)``,
     and the end charges an author without credit no more than it, even if the
-    work starts hours later, in the models' peak hours. The end needs it apart
+    models' prices rose before the work started. The end needs it apart
     from the reserve: a start that finds the reserve of an earlier one, lost
     before its end, keeps that reserve, however high. None — nobody was shown
     a price: a preparation a submission started.

@@ -823,9 +823,9 @@ async def arq_prepare_document(
     this prep Job is still in-flight would collide on
     ``uq_jobs_subject_in_flight``.
 
-    Reuses ``CodeProcessor.process_raw`` (deterministic, ignores its optional
-    router) so prep and the expensive processing see the IDENTICAL extraction —
-    the invariant the shared ``tree_digest`` (I2) rests on.
+    Reuses ``CodeProcessor.extract`` (deterministic, no model call) so prep and
+    the expensive processing see the IDENTICAL extraction — the invariant the
+    shared ``tree_digest`` (I2) rests on.
     """
     from datetime import UTC, datetime
 
@@ -859,17 +859,18 @@ async def arq_prepare_document(
             raise ValueError(msg)
 
         # Both phases inherit the course language before reading bytes: the
-        # encoding recovery inside ``process_raw`` verifies against it, and a
+        # encoding recovery inside ``extract`` verifies against it, and a
         # phase that skipped the inheritance would judge the same file by a
         # different standard than the other.
         await _inherit_course_language(entry, CourseNodeRepository(session), log=log)
 
-        # CodeProcessor.process_raw needs a local path; _resolve_s3_url downloads
+        # CodeProcessor.extract needs a local path; _resolve_s3_url downloads
         # the archive to a temp file and yields a proxy over the entry. The
-        # security-structural sandbox runs INSIDE process_raw's extraction; the
-        # LLM safety check stays in the expensive processing phase (not here).
+        # security-structural sandbox runs INSIDE the extraction; the LLM safety
+        # check stays in the expensive processing phase (not here), and so do
+        # the estimate and the charge: preparation is free.
         async with _resolve_s3_url(entry, s3) as resolved:
-            doc = await CodeProcessor().process_raw(resolved)
+            doc = await CodeProcessor().extract(resolved)
 
         proposal = build_role_proposal(doc, computed_at=datetime.now(UTC))
         await entry_repo.store_file_roles_proposal(mid, proposal=proposal)

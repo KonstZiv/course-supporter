@@ -1015,9 +1015,7 @@ async def test_a_refusal_in_the_middle_stops_with_the_state_whole(
     assert await bench.titles() == UPLOADED
 
 
-async def test_a_data_file_the_server_refuses_is_named_and_passed_by(
-    bench: Bench,
-) -> None:
+async def test_a_data_file_is_uploaded_in_its_place(bench: Bench) -> None:
     (bench.folder / "01" / "marks.csv").write_text("a,b\n1,2\n", encoding="utf-8")
     materials = section_materials()
     materials.insert(
@@ -1028,8 +1026,14 @@ async def test_a_data_file_the_server_refuses_is_named_and_passed_by(
     done = await bench.upload("--create-course", "--execute")
 
     assert done.code == 0, done.text
-    assert "сервер ще не приймає файлів даних" in done.text
-    assert await bench.titles() == UPLOADED
+    assert "01.data завантажено" in done.text
+    assert await bench.titles() == [*UPLOADED[:4], "Дані", *UPLOADED[4:]]
+    [data] = [
+        document
+        for document in (await bench.section())["authored_documents"]
+        if document["source_type"] == "data"
+    ]
+    assert (data["purpose"], data["state"]) == ("task_data", "ready")
 
 
 # ── publish and status ─────────────────────────────────────────────

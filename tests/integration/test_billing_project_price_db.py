@@ -11,6 +11,7 @@ that may be) and breaks no request.
 from __future__ import annotations
 
 import asyncio
+import gc
 import io
 import sys
 import tarfile
@@ -422,6 +423,7 @@ async def test_archives_are_listed_one_at_a_time(
             time.sleep(0.05)  # another one would come in meanwhile
             together.append(len(running))
             assert sys.getswitchinterval() < usual
+            assert not gc.isenabled()
             return listed(*args, **kwargs)
         finally:
             running.pop()
@@ -435,6 +437,7 @@ async def test_archives_are_listed_one_at_a_time(
     assert len({body["price_units"] for body in bodies}) == 1
     assert not [log for log in logs if log["event"] == NOT_LISTED]
     assert sys.getswitchinterval() == usual
+    assert gc.isenabled()
 
 
 @pytest.mark.parametrize("sent", [False, True], ids=["form", "doors"])

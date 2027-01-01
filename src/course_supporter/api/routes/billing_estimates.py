@@ -49,6 +49,7 @@ true). A review whose price could not be estimated answers 200 with
 from __future__ import annotations
 
 import asyncio
+import gc
 import sys
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -324,12 +325,16 @@ route on it, waits for seconds.
 def _listed_chars(file: BinaryIO, base: ProjectBase | None) -> int:
     """``listed_project_chars`` in the thread of :data:`_listing_executor`.
 
-    The switch interval is the process's: one thread sets it and puts it back.
+    Garbage collection waits meanwhile: an object for every entry brings on a
+    full one, a third of a second in which nothing else runs, and a listing
+    leaves no garbage for it. Both settings are the process's: this one thread
+    sets them and puts them back.
     """
     from course_supporter.homework.project_submission import listed_project_chars
 
     usual = sys.getswitchinterval()
     sys.setswitchinterval(_LISTING_SWITCH_SECONDS)
+    gc.disable()
     try:
         return listed_project_chars(
             file,
@@ -337,6 +342,7 @@ def _listed_chars(file: BinaryIO, base: ProjectBase | None) -> int:
             base_version=None if base is None else base.version,
         )
     finally:
+        gc.enable()
         sys.setswitchinterval(usual)
 
 

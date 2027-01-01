@@ -264,6 +264,11 @@ async def test_a_stopped_worker_leaves_the_run_to_the_next_one(
             worker.handle_sig(signal.SIGTERM)
             with pytest.raises(asyncio.CancelledError):
                 await running
+            # The container's stop cancels a job once and lets it end. Closing
+            # this worker cancels a second time, which would cut off whatever
+            # the run wrote on the first — a wrong ``failed`` included.
+            async with asyncio.timeout(20):
+                await asyncio.wait(list(worker.tasks.values()))
         assert await _ended(session_factory, journal) == (
             "active",
             "received",

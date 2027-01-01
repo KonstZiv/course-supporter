@@ -519,6 +519,35 @@ class HomeworkRepository:
         await self._session.execute(stmt)
         await self._session.flush()
 
+    async def store_paid_elsewhere(
+        self, submission_id: uuid.UUID, *, source_id: uuid.UUID
+    ) -> None:
+        """Name in the receipt the submission under which this work was paid for.
+
+        The review stands and is charged nothing
+        (``homework.attempt_dedup.PAID_ELSEWHERE_RECEIPT_KEY``). A revision with
+        no receipt has no fingerprint to find such a submission by. No status
+        transition.
+        """
+        stmt = (
+            update(HomeworkSubmission)
+            .where(
+                HomeworkSubmission.id == submission_id,
+                HomeworkSubmission.attempt_receipt.is_not(None),
+            )
+            .values(
+                attempt_receipt=HomeworkSubmission.attempt_receipt.op("||")(
+                    bindparam(
+                        "paid_elsewhere_entry",
+                        {"paid_elsewhere": str(source_id)},
+                        type_=JSONB,
+                    )
+                )
+            )
+        )
+        await self._session.execute(stmt)
+        await self._session.flush()
+
     async def store_attempt_memory(
         self, submission_id: uuid.UUID, *, memory: dict[str, Any]
     ) -> None:

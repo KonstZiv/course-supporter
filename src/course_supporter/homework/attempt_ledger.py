@@ -27,7 +27,9 @@ What is recorded:
       — a boolean, :func:`~course_supporter.homework.path_config.in_test_mode`
       for the type. The daily activity report reads these two. The new path
       adds ``evaluator_version`` when it reviews the work
-      (:mod:`~course_supporter.homework.evaluator_version`); the dedup adds
+      (:mod:`~course_supporter.homework.evaluator_version`), and
+      ``paid_elsewhere`` when a continuation finds the work already paid for
+      (:mod:`~course_supporter.homework.attempt_dedup`); the dedup adds
       ``dedup_of`` and the source's ``evaluator_version`` when it repeats an
       earlier attempt's review; the evaluation stage adds ``memory`` on a
       repeated attempt of a text type when it decides whether to show the

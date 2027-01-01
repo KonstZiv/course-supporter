@@ -131,6 +131,27 @@ def _wired(session_factory: Factory, world: dict[str, Any]) -> Iterator[None]:
         yield
 
 
+async def _process(
+    session_factory: Factory,
+    sent: tuple[uuid.UUID, uuid.UUID],
+    raw: bytes,
+    router: _RouterDouble,
+    tmp_path: Path,
+) -> None:
+    """The ARQ task of one submission, on its first attempt."""
+    submission_id, job_id = sent
+    await arq_process_homework(
+        {
+            "session_factory": session_factory,
+            "stage_router": router,
+            "s3_client": _s3(raw, tmp_path / f"{submission_id}.py"),
+            "job_try": 1,
+        },
+        str(job_id),
+        str(submission_id),
+    )
+
+
 async def _at_once(
     session_factory: Factory,
     world: dict[str, Any],
@@ -146,17 +167,8 @@ async def _at_once(
     with _wired(session_factory, world):
         await asyncio.gather(
             *(
-                arq_process_homework(
-                    {
-                        "session_factory": session_factory,
-                        "stage_router": router,
-                        "s3_client": _s3(raw, tmp_path / f"{submission_id}.py"),
-                        "job_try": 1,
-                    },
-                    str(job_id),
-                    str(submission_id),
-                )
-                for (submission_id, job_id), raw in sent
+                _process(session_factory, one, raw, router, tmp_path)
+                for one, raw in sent
             )
         )
     return [submission_id for (submission_id, _), _ in sent]
@@ -314,6 +326,17 @@ async def _is_free(key: int) -> bool:
     return False
 
 
+async def _does_not_get_it(session_factory: Factory, submission_id: uuid.UUID) -> None:
+    """Another holds the turn: refused when the wait ends, and the wait ends.
+
+    The term is the test's own: a wait with no bound fails here, not hangs.
+    """
+    async with asyncio.timeout(10):
+        with pytest.raises(TurnNotTakenError):
+            async with student_turn(session_factory, submission_id, wait_s=0.1):
+                raise AssertionError("two hold one turn")
+
+
 def _key(world: dict[str, Any], task_type: str = "task") -> int:
     return turn_key(
         student_id=world["student_id"],
@@ -344,9 +367,7 @@ class TestTheTurnIsGivenBack:
         submission_id, _ = await _submit(session_factory, world)
         try:
             async with student_turn(session_factory, submission_id, wait_s=5):
-                with pytest.raises(TurnNotTakenError):
-                    async with student_turn(session_factory, submission_id, wait_s=0.1):
-                        raise AssertionError("two hold one turn")
+                await _does_not_get_it(session_factory, submission_id)
                 if raised is not None:
                     raise raised
         except BaseException as exc:
@@ -393,9 +414,7 @@ class TestTheTurnIsGivenBack:
             async with asyncio.timeout(40):
                 while (line := await holder.stdout.readline()).strip() != b"held":
                     assert line, "the holder ended without the turn"
-            with pytest.raises(TurnNotTakenError):
-                async with student_turn(session_factory, submission_id, wait_s=0.2):
-                    pass
+            await _does_not_get_it(session_factory, submission_id)
         finally:
             os.kill(holder.pid, signal.SIGKILL)
             await holder.wait()
@@ -416,11 +435,36 @@ async def test_a_test_does_not_wait_for_the_students_own_review(
             student_turn(session_factory, review_id, wait_s=1),
             student_turn(session_factory, test_id, wait_s=1),
         ):
-            with pytest.raises(TurnNotTakenError):
-                async with student_turn(session_factory, test_id, wait_s=0.1):
-                    pass
+            await _does_not_get_it(session_factory, test_id)
     finally:
         await _drop_world(session_factory, quiz)
+
+
+async def test_a_review_waits_for_the_students_review_at_another_task(
+    session_factory: Factory, world: dict[str, Any], tmp_path: Path
+) -> None:
+    """The turn of a review is the student's, whatever the task."""
+    await reentry._buy(session_factory, world["account"], 10_000)
+    other = await _make_world(session_factory, task_type="task")
+    router = _SlowModel(session_factory)
+    student = world["student_id"]
+    try:
+        # One tenant, as a student has: the other task's work is this world's.
+        here = {**other, "tenant_id": world["tenant_id"]}
+        with _wired(session_factory, world):
+            await asyncio.gather(
+                *(
+                    _process(session_factory, sent, _UTF8_LF, router, tmp_path)
+                    for sent in (
+                        await _submit(session_factory, world),
+                        await _submit(session_factory, here, student_id=student),
+                    )
+                )
+            )
+        assert router.calls.count("criteria_evaluation") == 2, "two reviews"
+        assert router.most_at_once == 1, "one after the other"
+    finally:
+        await _drop_world(session_factory, other)
 
 
 async def test_a_submission_that_is_gone_takes_no_turn(

@@ -25,6 +25,14 @@ The lock:
     process — so nothing has to be cleaned up. Waiters are served in the order
     they came.
 
+Known limitation — the lock's connection breaks alone:
+    Postgres then gives the turn to the next waiter while this run goes on: it
+    does not look at the connection until it gives the turn back. Two runs of
+    one student may overlap from there to this one's end, as they did before the
+    lock: each may take a reserve, and the same work sent twice may be reviewed
+    for pay twice. A break of the database itself takes the run's own
+    connections with it, and the run fails.
+
 Not taken:
     :class:`TurnNotTakenError` when the turn did not come within the wait, or
     Postgres could not be asked for it. The run has touched nothing by then;

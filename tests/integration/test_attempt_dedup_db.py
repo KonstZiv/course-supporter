@@ -653,18 +653,18 @@ class TestLockBFundsPort:
         assert receipt[DEDUP_RECEIPT_KEY] == 1
         assert (port.reserved, port.accounted, port.released) == asked
 
-    async def test_a_continuation_is_past_the_repeat(
+    async def test_a_continuation_with_no_stage_done_is_given_the_copy(
         self,
         session_factory: async_sessionmaker[AsyncSession],
         task_world: dict[str, Any],
         tmp_path: Path,
     ) -> None:
-        """A revision the port already answered is continued, never repeated.
+        """Held for funds, then the same work was reviewed: one charge, not two.
 
-        It was held for funds before the same work was reviewed; by the time
-        it is continued an attempt with its fingerprint exists. Its run has a
-        checkpoint, so it walks its stages and the port hears its end — a
-        repeat here would leave whatever the port reserved unreleased.
+        By the time it is continued an attempt with its fingerprint exists. It
+        has a checkpoint and no stage behind it, so it is asked about like a
+        first run — and the port hears its end, without a charge: whatever an
+        earlier run reserved goes back.
         """
         held_id = await _walk(
             session_factory,
@@ -693,7 +693,7 @@ class TestLockBFundsPort:
             )
             session.add(job)
             await session.commit()
-        router, port = _RouterDouble(session_factory), _PortDouble()
+        router, port = _NoModelRouter(), _PortDouble()
         ctx = {
             "session_factory": session_factory,
             "stage_router": router,
@@ -718,10 +718,11 @@ class TestLockBFundsPort:
         ):
             await arq_process_homework(ctx, str(job.id), str(held_id))
 
-        assert router.calls[0] == SAFETY
-        assert len(port.reserved) == 1
-        assert port.released == [SubmissionOutcome.COMPLETED]
-        _assert_reviewed_anew(await _row(session_factory, held_id))
+        assert router.calls == [] and port.reserved == []
+        assert port.released == [SubmissionOutcome.FAILED], "back, not charged"
+        given = await _row(session_factory, held_id)
+        assert given.status == "delivered"
+        assert DEDUP_RECEIPT_KEY in (given.attempt_receipt or {})
 
 
 # ── в. A new version of the task or of its list ─────────────────────────────

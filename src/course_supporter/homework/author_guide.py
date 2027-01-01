@@ -14,6 +14,8 @@ Interface:
     every place that prices a review (``billing/quotes.py``,
     ``path_runner.py``) call it, so what is priced is what is sent; the size is
     :attr:`AuthorGuide.chars` of the same value, never a count of its own.
+    :func:`load_section_guides` — the same selection for several sections at
+    once: the author's reading of their tasks' criteria (M-67).
 
 What is taken:
     The materials of the task's own section — not of its parent, not of its
@@ -32,13 +34,13 @@ When it cannot be read:
 from __future__ import annotations
 
 import uuid
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Final
 
 import structlog
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased
 
 from course_supporter.models.source import MaterialRole, SourceType
 from course_supporter.storage.document_text import READY_DOCUMENT, load_full_texts
@@ -68,10 +70,12 @@ class AuthorGuide:
         text: The materials one after another, each under its name.
         cut: The section has more than :data:`MAX_GUIDE_CHARS`; ``text`` ends
             where the last paragraph that fits does.
+        unread: It could not be read, so whether there is one is not known.
     """
 
     text: str = ""
     cut: bool = False
+    unread: bool = False
 
     @property
     def chars(self) -> int:
@@ -95,23 +99,66 @@ async def load_author_guide(
         with one when it could not be read (see the module). Never raises for
         a failed read.
     """
+    section = (
+        select(AuthoredDocument.course_node_id)
+        .where(AuthoredDocument.id == authored_document_id)
+        .scalar_subquery()
+    )
     try:
         async with session.begin_nested():
-            materials = await _materials(session, authored_document_id, tenant_id)
+            found = await _materials(session, CourseNode.id == section, tenant_id)
     except Exception as exc:
         logger.warning(
             "author_guide_unreadable",
             authored_document_id=str(authored_document_id),
             error=type(exc).__name__,
         )
-        return AuthorGuide()
+        return AuthorGuide(unread=True)
+    materials = next(iter(found.values()), [])
+    return _guide_of(materials, authored_document_id=str(authored_document_id))
+
+
+async def load_section_guides(
+    session: AsyncSession,
+    course_node_ids: Collection[uuid.UUID],
+    *,
+    tenant_id: uuid.UUID,
+) -> dict[uuid.UUID, AuthorGuide]:
+    """The guide of each of these sections — two queries, however many there are.
+
+    What :func:`load_author_guide` gives the tasks of the section, each guide
+    read once. A section without one is absent; when they cannot be read, each
+    is ``unread``, with one WARNING.
+    """
+    if not course_node_ids:
+        return {}
+    try:
+        async with session.begin_nested():
+            found = await _materials(
+                session, CourseNode.id.in_(course_node_ids), tenant_id
+            )
+    except Exception as exc:
+        logger.warning(
+            "author_guide_unreadable",
+            course_node_ids=[str(node_id) for node_id in course_node_ids],
+            error=type(exc).__name__,
+        )
+        return dict.fromkeys(course_node_ids, AuthorGuide(unread=True))
+    return {
+        node_id: _guide_of(materials, course_node_id=str(node_id))
+        for node_id, materials in found.items()
+    }
+
+
+def _guide_of(materials: Sequence[str], **whose: str) -> AuthorGuide:
+    """The materials as one text, cut at the limit; ``whose`` names it in the log."""
     text = "\n\n".join(materials)
     if len(text) <= MAX_GUIDE_CHARS:
         return AuthorGuide(text)
     kept = _cut(text)
     logger.warning(
         "author_guide_cut",
-        authored_document_id=str(authored_document_id),
+        **whose,
         materials=len(materials),
         chars=len(text),
         kept_chars=len(kept),
@@ -120,14 +167,17 @@ async def load_author_guide(
 
 
 async def _materials(
-    session: AsyncSession, authored_document_id: uuid.UUID, tenant_id: uuid.UUID
-) -> list[str]:
-    """Each material of the section under its name; one without a text is left out."""
-    task = aliased(AuthoredDocument)
+    session: AsyncSession, sections: ColumnElement[bool], tenant_id: uuid.UUID
+) -> dict[uuid.UUID, list[str]]:
+    """The materials of these sections, by section, each under its name.
+
+    A material without a text is left out; so is a section without materials.
+    """
     rows = (
         await session.execute(
             select(
                 DocumentSummary.id,
+                AuthoredDocument.course_node_id,
                 AuthoredDocument.source_type,
                 AuthoredDocument.title,
                 DocumentSummary.title.label("summary_title"),
@@ -138,9 +188,8 @@ async def _materials(
                 AuthoredDocument.id == DocumentSummary.authored_document_id,
             )
             .join(CourseNode, CourseNode.id == AuthoredDocument.course_node_id)
-            .join(task, task.course_node_id == CourseNode.id)
             .where(
-                task.id == authored_document_id,
+                sections,
                 CourseNode.tenant_id == tenant_id,
                 AuthoredDocument.material_role == MaterialRole.METHODOLOGICAL.value,
                 AuthoredDocument.source_type.in_(_GUIDE_SOURCES),
@@ -151,16 +200,14 @@ async def _materials(
         )
     ).all()
     texts = await load_full_texts(session, {row.id: row.source_type for row in rows})
-    named = [
-        # The name the author gave it, else the one its processing found.
-        (row.title or row.summary_title or row.filename or "", texts.get(row.id, ""))
-        for row in rows
-    ]
-    return [
-        f"{name.strip()}\n\n{text.strip()}".strip()
-        for name, text in named
-        if text.strip()
-    ]
+    found: dict[uuid.UUID, list[str]] = {}
+    for row in rows:
+        text = texts.get(row.id, "").strip()
+        if text:
+            # The name the author gave it, else the one its processing found.
+            name = (row.title or row.summary_title or row.filename or "").strip()
+            found.setdefault(row.course_node_id, []).append(f"{name}\n\n{text}".strip())
+    return found
 
 
 def _cut(text: str) -> str:

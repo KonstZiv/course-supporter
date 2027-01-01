@@ -564,7 +564,7 @@ class TestTheReadme:
         text = self._README.read_text(encoding="utf-8")
         documented = {
             path.replace("$DOC_ID", "{document_id}")
-            for path in re.findall(r"/api/v1/documents/\$DOC_ID/criteria\S*", text)
+            for path in re.findall(r"/api/v1/documents/\$DOC_ID/criteria[\w/]*", text)
         }
         served = {
             # ``app.routes`` is typed ``BaseRoute``, which has no ``path``; the

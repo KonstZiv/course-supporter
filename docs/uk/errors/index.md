@@ -52,6 +52,7 @@ error_codes:
   - CHECK_METHOD_NOT_ADMITTED
   - UNKNOWN_CONCEPT
   - MUST_BY_AUTHOR_WITHOUT_MUST
+  - NOTHING_TO_KEEP
 keywords:
   - помилки
   - коди помилок
@@ -195,3 +196,4 @@ last_updated: 2026-12-03
 | [`CHECK_METHOD_NOT_ADMITTED`](../authors/api.md#CHECK_METHOD_NOT_ADMITTED) | 422 | `code_test` не в проєкті | вибрати `model_verdict` чи `mandatory_points` |
 | [`UNKNOWN_CONCEPT`](../authors/api.md#UNKNOWN_CONCEPT) | 422 | поняття не з `concepts` читання | вибрати поняття з `concepts` або прибрати його |
 | [`MUST_BY_AUTHOR_WITHOUT_MUST`](../authors/api.md#MUST_BY_AUTHOR_WITHOUT_MUST) | 422 | `must_by_author: true` у критерію, вага якого не `must` | поставити вагу `must` або прибрати `must_by_author` |
+| [`NOTHING_TO_KEEP`](../authors/api.md#NOTHING_TO_KEEP) | 422 | лишати нічого: попередніх критеріїв немає, у нинішнього тексту вже є свої або змінився вид завдання | прочитати перелік; якщо критеріїв немає — скласти їх |

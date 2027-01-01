@@ -336,7 +336,7 @@ class TestAReadThatFails:
         with capture_logs() as logs:
             guide = await _guide(db_session, task)
 
-        assert guide == AuthorGuide()
+        assert guide == AuthorGuide(unread=True)
         assert [(e["event"], e["error"]) for e in logs] == [
             ("author_guide_unreadable", "ProgrammingError")
         ]

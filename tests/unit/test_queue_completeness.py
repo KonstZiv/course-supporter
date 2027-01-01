@@ -139,14 +139,16 @@ def test_the_lock_finds_every_known_enqueue() -> None:
     assert set(_served()) == {default_queue_name, "homework", "mail"}
 
 
-def test_letters_are_put_on_the_mail_queue_only() -> None:
-    """The default worker still runs a letter an older version left on its
-    queue, but nothing puts a new one there: it would wait for an hour of video."""
+def test_letters_are_on_the_mail_queue_only() -> None:
+    """On another they would wait for an hour of video."""
     calls, _ = _enqueues()
 
     assert {_queue(c.queue) for c in calls if c.function == "arq_send_email"} == {
         "mail"
     }
+    assert [q for q, names in _served().items() if "arq_send_email" in names] == [
+        "mail"
+    ]
 
 
 def test_every_enqueue_names_its_queue() -> None:

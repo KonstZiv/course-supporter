@@ -280,6 +280,7 @@ class TestTheTemplatesOfBothRoads:
             "review_explanation/v3.md",
             "review_explanation/v4.md",
             "review_explanation_project/v1.md",
+            "review_explanation_project/v2.md",
         ],
     )
     def test_the_review_explanation_keeps_the_submission_in_its_slot(
@@ -343,6 +344,7 @@ class TestTheTemplatesOfBothRoads:
             "review_explanation/v3.md",
             "review_explanation/v4.md",
             "review_explanation_project/v1.md",
+            "review_explanation_project/v2.md",
         ],
     )
     def test_the_review_explanation_keeps_a_hostile_place_in_its_slot(

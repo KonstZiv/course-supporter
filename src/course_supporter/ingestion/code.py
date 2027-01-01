@@ -179,7 +179,7 @@ class CodeProcessor(MaterialProcessor):
     """Process code materials: one source file or a .zip project (R1).
 
     Per-run extraction byproducts (``_excluded``) live on the instance
-    between ``process_raw`` and ``process_macro`` — the same pattern as
+    between ``extract`` and ``process_macro`` — the same pattern as
     ``PresentationProcessor.rendered_slides`` consumed by the
     orchestrator; the ARQ worker runs one job at a time (max_jobs=1).
     """
@@ -191,6 +191,19 @@ class CodeProcessor(MaterialProcessor):
         self,
         source: AuthoredDocument,
     ) -> SourceDocument:
+        """:meth:`extract` for a processing job, which pays for what follows.
+
+        The estimate and the charge (BIL-D, BIL-E) start here: every model
+        call of a processing comes after this.
+        """
+        doc = await self.extract(source)
+        await shadow_parsed_document(
+            doc, kind="code", source=source, files=len(doc.chunks)
+        )
+        return doc
+
+    async def extract(self, source: AuthoredDocument) -> SourceDocument:
+        """Read the upload: no model call, no estimate, no charge."""
         if source.source_type != SourceType.CODE:
             raise UnsupportedFormatError(
                 f"CodeProcessor expects 'code', got '{source.source_type}'"
@@ -330,7 +343,7 @@ class CodeProcessor(MaterialProcessor):
             excluded_count=len(self._excluded),
         )
 
-        doc = SourceDocument(
+        return SourceDocument(
             source_type=SourceType.CODE,
             source_url=source.source_url,
             title=source.filename or path.stem,
@@ -344,10 +357,6 @@ class CodeProcessor(MaterialProcessor):
                 "file_roles": role_map,
             },
         )
-        # Shadow price estimate (BIL-D): the files are read, every model call
-        # comes after process_raw. Never raises.
-        await shadow_parsed_document(doc, kind="code", source=source, files=len(chunks))
-        return doc
 
     def _load_members(
         self, source: AuthoredDocument, path: Path
@@ -504,7 +513,7 @@ class CodeProcessor(MaterialProcessor):
 
         offsets = self._chunk_offsets(chunks, reference)
 
-        # №21: the file-role map process_raw threaded in; only full / auxiliary
+        # №21: the file-role map extract threaded in; only full / auxiliary
         # roles reached the chunk stage (structure_only did not).
         role_map: dict[str, str] = doc.metadata.get("file_roles", {})
 

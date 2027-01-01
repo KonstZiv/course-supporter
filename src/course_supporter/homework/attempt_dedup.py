@@ -71,7 +71,7 @@ The version of a criteria list:
     Nothing new: the ADDRESS every verdict row carries — ``criteria_layer`` +
     ``criteria_source_id`` (task 08, decision 21; ``judged_list.py`` reads a
     list back by it). A list's row is written once: an author's edit is a new
-    override row, a recomposition releases the model's row and claims a new
+    override row, a list composed again is a new row in the place of the old
     one. So one address is one version of the list, and the list in force now
     (:func:`~course_supporter.homework.criteria_list_service.load_in_force`,
     no model call) is compared by its address. An attempt with no verdict rows

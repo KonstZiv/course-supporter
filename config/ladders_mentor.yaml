@@ -132,6 +132,13 @@ stages:
   # 3): v3 plus one marked block of examples of `scope` in Ukrainian and
   # English — the same block as prompts/criteria_scope_marking/v2.md; the form
   # is the same (CRITERIA_FORM_VERSION unchanged), and v3 stays in the tree.
+  # Prompt v5 (M-66): v4 plus marked blocks with what the author gives the
+  # Mentor — the section's guide, up to 30 000 characters, and the three fields
+  # of its description — each only when there is something in it; without any
+  # the request is v4's byte for byte. v4 stays in the tree. The guide adds
+  # ~8 572 tokens at most (3.5 characters a token): input_budget_ratio 0.5 of
+  # the smallest context below, 1 000 000 tokens, leaves 500 000 for the input,
+  # so the ratio stays and no rung is skipped for the guide.
   #
   # Model pick: a structured reasoning task over one task document
   # (decompose requirements → atomic criteria), NOT a cheap binary
@@ -148,7 +155,7 @@ stages:
   # descend a rung on a large task and pays for the attempt, so it now carries
   # the ratio like the rest of the student chain.
   criteria_decomposition:
-    prompt_ref: "prompts/criteria_decomposition/v4.md"
+    prompt_ref: "prompts/criteria_decomposition/v5.md"
     requires: [json_mode]
     input_budget_ratio: 0.5
     ladder:

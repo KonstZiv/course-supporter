@@ -17,6 +17,7 @@ import pytest
 
 from course_supporter.cost_estimate.actions import (
     REQUIRED_FACTORS,
+    STAGES_SHOWN_THE_GUIDE,
     Catalog,
     MaterialFactors,
     estimate_processing,
@@ -92,6 +93,7 @@ def _review(
     state: SubmissionState,
     chars: int,
     at: datetime = MONDAY_NOON,
+    guide: int = 0,
 ):
     # As the body hands it over (homework/path_runner.py): the model stages
     # of the path alone — a code stage calls no model and costs nothing.
@@ -103,9 +105,118 @@ def _review(
         settings=settings,
         catalog=catalog,
         submission_chars=chars,
+        author_guide_chars=guide,
         at=at,
         inputs={"path_key": str(PathKey(task_type, state))},
     )
+
+
+# ── The author's guide (M-66) ──
+
+
+class TestTheAuthorsGuide:
+    """Priced on the stages that are shown it, and nowhere without one."""
+
+    @pytest.mark.parametrize("state", list(SubmissionState))
+    @pytest.mark.parametrize(
+        "task_type",
+        [AssignmentType.TASK, AssignmentType.SHORT_TASK, AssignmentType.PROJECT],
+    )
+    def test_the_explanation_alone_grows(
+        self,
+        paths: PathConfig,
+        settings: EstimateSettings,
+        catalog: Catalog,
+        task_type: AssignmentType,
+        state: SubmissionState,
+    ) -> None:
+        bare = _review(paths, settings, catalog, task_type, state, 7_912)
+        full = _review(paths, settings, catalog, task_type, state, 7_912, guide=21_600)
+
+        grown = [
+            after.step
+            for before, after in zip(bare.steps, full.steps, strict=True)
+            if before != after
+        ]
+        [stage] = [s for s in paths.task_types[task_type].paths[state] if s in grown]
+        assert grown == [stage]
+        assert stage in STAGES_SHOWN_THE_GUIDE
+        assert full.inputs == {**bare.inputs, "author_guide_chars": 21_600}
+
+    def test_they_are_the_stages_whose_prompt_has_the_slot(
+        self, paths: PathConfig
+    ) -> None:
+        shown = {
+            name
+            for name, stage in model_stages(paths).items()
+            if "<author_guide>" in Path(stage.prompt_ref).read_text("utf-8")
+        }
+
+        assert shown == STAGES_SHOWN_THE_GUIDE
+
+    # E of main (7d8c38cc) at MONDAY_NOON, before the guide was priced.
+    @pytest.mark.parametrize(
+        ("task_type", "state", "chars", "e_usd"),
+        [
+            (AssignmentType.TASK, SubmissionState.FIRST, 7_912, "0.08744429"),
+            (AssignmentType.TASK, SubmissionState.FIRST, 131_072, "0.21518036"),
+            (
+                AssignmentType.TASK,
+                SubmissionState.REPEAT_WITH_REPLIES,
+                131_072,
+                "0.226929149",
+            ),
+            (AssignmentType.PROJECT, SubmissionState.FIRST, 7_912, "0.139870032"),
+            (AssignmentType.PROJECT, SubmissionState.FIRST, 131_072, "0.267606102"),
+        ],
+    )
+    def test_without_a_guide_nothing_moves(
+        self,
+        paths: PathConfig,
+        settings: EstimateSettings,
+        catalog: Catalog,
+        task_type: AssignmentType,
+        state: SubmissionState,
+        chars: int,
+        e_usd: str,
+    ) -> None:
+        """E, so P, and the reserve ``min(2E, ceiling)`` to the unit: 2E of the
+        largest work is below the ceilings, the old ones (0.84 $) as the new."""
+        estimate = _review(paths, settings, catalog, task_type, state, chars)
+
+        assert estimate.e_usd == Decimal(e_usd)
+        assert "author_guide_chars" not in estimate.inputs
+        assert 2 * estimate.e_usd < Decimal("0.84")
+
+    @pytest.mark.parametrize(
+        ("guide", "p_units"), [(0, 95), (12_600, 101), (21_600, 106), (30_000, 110)]
+    )
+    def test_what_a_guide_costs_a_typical_task(
+        self,
+        paths: PathConfig,
+        settings: EstimateSettings,
+        catalog: Catalog,
+        guide: int,
+        p_units: int,
+    ) -> None:
+        estimate = _review(
+            paths,
+            settings,
+            catalog,
+            AssignmentType.TASK,
+            SubmissionState.FIRST,
+            7_912,
+            guide=guide,
+        )
+
+        assert (
+            price_units(
+                estimate.e_usd,
+                margin=settings.margin,
+                units_per_usd=settings.units_per_usd,
+            )
+            == p_units
+        )
 
 
 # ── Peak hours and the guard interval ──

@@ -4,16 +4,18 @@ Purpose:
     The author reads what the criteria of a task version are — the model's
     list, their own edit, the list in force and the contradictions the model
     found — and replaces the edit whole or resets it (``TASK.md`` 3.6). This
-    service decides what the three routes of ``api/routes/criteria.py``
-    answer; the routes are HTTP around it.
+    service decides what the routes of ``api/routes/criteria.py`` answer; the
+    routes are HTTP around it.
 
 Interface:
     :class:`CriteriaEditService` — :meth:`~CriteriaEditService.read`,
-    :meth:`~CriteriaEditService.replace` and
-    :meth:`~CriteriaEditService.reset`, each answering the
+    :meth:`~CriteriaEditService.replace`, :meth:`~CriteriaEditService.reset`
+    and :meth:`~CriteriaEditService.keep` (M-67), each answering the
     :class:`CriteriaView` the author reads, or raising
     :class:`CriteriaRefusedError` with one :class:`CriteriaRefusalCode` per
-    reason.
+    reason. :meth:`~CriteriaEditService.read_section` — the same reading of
+    every task of a section at once (:class:`CriteriaSection`), and what its
+    two buttons compose.
     :func:`apply_edit` — the author's criteria against the list they edit:
     identifiers kept or assigned, check methods and concepts checked. Pure:
     the service reads what it needs and stores what it returns.
@@ -31,6 +33,19 @@ The rules:
       queued and not yet claimed), or not composed and for what reason — how
       many students' works wait for it, and what the author can do
       (:class:`CriteriaReasonCode`; task 09b, ``PRE-FLIGHT.md`` 9.2).
+    * What the database says of a task is read once, for all the rules
+      together (:class:`_Facts`), and for many tasks at once: the status, what
+      a request to compose does and its price are the same rules whoever asks —
+      the button of a task or of its section.
+    * A list in force stays until the author asks for another
+      (``compose_asked(again=True)``, M-67). The reading says when they may
+      want to — what they give the Mentor has changed since
+      (``input_changed``) — and what it will cost: one price, the one the
+      button is held to.
+    * A correction of the task's text leaves the new version without criteria.
+      The author may keep the earlier version's, as an edit of theirs and
+      without a model (:meth:`CriteriaEditService.keep`;
+      ``earlier_criteria``).
     * Which list is in force is
       :func:`~course_supporter.homework.criteria_list_service.choose_in_force`
       — the rule a review applies. Each layer is shown as that rule sees it on
@@ -56,22 +71,34 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import datetime
 from enum import StrEnum
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from sqlalchemy import func, select
 
-from course_supporter.billing.charging import charging_possible
+from course_supporter.billing.charging import price_of
 from course_supporter.billing.estimates import (
     criteria_decomposition_task_chars,
     preparation_e_usd,
 )
 from course_supporter.billing.kinds import ActionKind
-from course_supporter.billing.quotes import author_quote, require_enough
+from course_supporter.billing.quotes import (
+    Quote,
+    author_price_quote,
+    require_enough,
+)
 from course_supporter.concept_dedup import normalization_key
-from course_supporter.criteria_kinds import WeightCategory
+from course_supporter.criteria_kinds import CriteriaLayer, WeightCategory
 from course_supporter.criteria_list_state import CriteriaListState
+from course_supporter.homework.author_guide import AuthorGuide, load_section_guides
+from course_supporter.homework.composition_input import (
+    CompositionInput,
+    composition_input_of,
+    input_changed,
+    load_finals_among,
+)
 from course_supporter.homework.criteria_form import (
     CheckMethod,
     Criterion,
@@ -87,26 +114,30 @@ from course_supporter.homework.criteria_form import (
 )
 from course_supporter.homework.criteria_list_service import (
     CriteriaInForce,
+    UnavailableReason,
     choose_in_force,
     claim_is_abandoned,
-    has_ready_summary,
-    node_description_of,
     recorded_stop,
 )
-from course_supporter.homework.task_context import load_task_context
+from course_supporter.homework.earlier_criteria import (
+    EarlierCriteria,
+    load_earlier_criteria,
+    read_earlier_criteria,
+)
+from course_supporter.homework.task_context import load_task_contexts
 from course_supporter.jobs.job_type import JOB_SUBJECT_TYPE, JobType
 from course_supporter.llm.error_categories import LadderStop
 from course_supporter.models.source import AssignmentType
+from course_supporter.storage.course_node_repository import CourseNodeRepository
 from course_supporter.storage.homework_repository import HomeworkRepository
-from course_supporter.storage.job_repository import JobRepository
-from course_supporter.storage.node_summary_final_repository import (
-    NodeSummaryFinalRepository,
-)
+from course_supporter.storage.job_repository import IN_FLIGHT_STATUSES, JobRepository
 from course_supporter.storage.orm import (
     AuthoredDocument,
     CourseNode,
     Job,
     NodeSummaryFinal,
+    TaskCriteriaList,
+    TaskCriteriaOverride,
 )
 from course_supporter.storage.task_criteria_list_repository import (
     TaskCriteriaListRepository,
@@ -162,6 +193,11 @@ class CriteriaRefusalCode(StrEnum):
     """``must_by_author: true`` on a criterion whose weight is not ``must``:
     only a "must" is made mandatory for the pass (:func:`mark_must_by_author`)."""
 
+    NOTHING_TO_KEEP = "NOTHING_TO_KEEP"
+    """No earlier criteria to keep for this version of the task (M-67): it has
+    its own, no earlier version had any, or the last one that had was of another
+    assignment type."""
+
 
 class CriteriaRefusedError(Exception):
     """A refusal the author can act on, carrying its code and its details.
@@ -173,6 +209,36 @@ class CriteriaRefusedError(Exception):
         super().__init__(f"{code.value}: {details}")
         self.code = code
         self.details = details
+
+
+PRICE_CHANGED: Final = "price_changed"
+"""The code of a refusal to start a work whose price is no longer the one shown."""
+
+
+class PriceChangedError(Exception):
+    """The present price is not the one the author saw on the button (409).
+
+    It is higher, or it cannot be told now (``price_units`` is null): the work
+    would then have no price to stop the charge at.
+    """
+
+    def __init__(self, quote: Quote, shown_price_units: int) -> None:
+        super().__init__(
+            f"the price is {quote.price_units} units now, {shown_price_units} was shown"
+        )
+        self.quote = quote
+        self.shown_price_units = shown_price_units
+
+    def detail_body(self) -> dict[str, Any]:
+        """The ``detail`` of the 409, in the form of ``UnitsRefusedError``'s."""
+        return {
+            "code": PRICE_CHANGED,
+            "details": {
+                "price_units": self.quote.price_units,
+                "shown_price_units": self.shown_price_units,
+                "available_units": self.quote.available_units,
+            },
+        }
 
 
 class CriteriaStatus(StrEnum):
@@ -322,6 +388,27 @@ class CriteriaView:
         concepts: The concepts a criterion of the task may name: the main
             concepts of its node and course root, then those the list in force
             or the model's list names beyond them.
+        input_changed: Has what the author gives the Mentor — the guide, the
+            section's description and its three fields — changed since the
+            model's list was composed; None without a model's list, False when
+            the guide could not be read.
+        previous_criteria: No list is in force, and an earlier version's can be
+            kept (:meth:`CriteriaEditService.keep`).
+        reviewed_submissions: How many live revisions the list in force has
+            reviewed.
+        compose_price_units: P of a composition, in units (:func:`_price_units`):
+            the price shown, the threshold of the button and the most that is
+            charged for a composition asked for now — an author with credit is
+            charged the fact. None when it cannot be priced — a task not
+            processed yet or a guide that could not be read included.
+        charging_enabled: Will that be charged to the author's account.
+        submissions_closed: Is the task closed to students for want of criteria.
+            Never yet: the door is M-71's.
+        composing_again: A new list is being composed while this one is in force.
+        again_reason_code: Why the last request for a new list brought none
+            (:func:`_why_not_again`); None when there is nothing to explain.
+        author_guide_cut: The guide is longer than the Mentor reads
+            (``author_guide.MAX_GUIDE_CHARS``).
     """
 
     status: CriteriaStatus
@@ -333,6 +420,15 @@ class CriteriaView:
     in_force: CriteriaInForce | None
     contradictions: tuple[str, ...]
     concepts: tuple[str, ...]
+    input_changed: bool | None = None
+    previous_criteria: bool = False
+    reviewed_submissions: int = 0
+    compose_price_units: int | None = None
+    charging_enabled: bool = False
+    submissions_closed: bool = False
+    composing_again: bool = False
+    again_reason_code: CriteriaReasonCode | None = None
+    author_guide_cut: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -340,15 +436,78 @@ class _Task:
     """A live text task that has a version; its version key, known to be set."""
 
     document: AuthoredDocument
+    tenant_id: uuid.UUID
     content_hash: str
     task_type: str
+
+
+@dataclass(frozen=True, slots=True)
+class _Facts:
+    """What the database says of one task — all that the rules here go by.
+
+    ``context`` is None while the task has no ready summary: there is nothing
+    to compose from. ``earlier`` is read only when nothing is in force.
+    ``job`` is the one in flight; ``again`` — the last request for a new list,
+    in flight or long over.
+    """
+
+    live: TaskCriteriaList | None
+    edit: TaskCriteriaOverride | None
+    attempt: TaskCriteriaList | None
+    job: Job | None
+    again: Job | None
+    waiting: int
+    context: tuple[str, str, str] | None
+    guide: AuthorGuide
+    node_final: NodeSummaryFinal | None
+    root_final: NodeSummaryFinal | None
+    earlier: EarlierCriteria | None
+    charging_enabled: bool
+    now: datetime
+
+    @property
+    def asked(self) -> Job | None:
+        """The author's request for a list, queued or running, if there is one."""
+        job = self.job
+        if job is None or job.job_type != JobType.CRITERIA_COMPOSITION.value:
+            return None
+        return job
+
+    @property
+    def claimed(self) -> bool:
+        """Is a composition's claim of the task's version live?"""
+        attempt = self.attempt
+        return (
+            attempt is not None
+            and attempt.deleted_at is None
+            and attempt.state == CriteriaListState.PENDING
+        )
+
+    def under_way(self, *, beside_a_list: bool) -> bool:
+        """Is a list for the task's version really being composed now?
+
+        A claim whose claimer has been silent so long that a submission would
+        take it over (:func:`claim_is_abandoned`) is not under way. Neither,
+        beside a list in force, is a request made before there was one: its
+        work finds that list and composes nothing.
+        """
+        if self.asked is not None and (
+            not beside_a_list or (self.asked.input_params or {}).get("again")
+        ):
+            return True
+        return (
+            self.claimed
+            and self.attempt is not None
+            and not claim_is_abandoned(self.attempt.claimed_at, self.now)
+        )
 
 
 class ComposeAction(StrEnum):
     """What a request to compose the list does, given the task's state now."""
 
     ALREADY_IN_FORCE = "already_in_force"
-    """A list is in force: answer with it, queue nothing."""
+    """A list is in force and no other was asked for: answer with it, queue
+    nothing."""
 
     UNDER_WAY = "under_way"
     """One is being composed — a claim's or the request's own job: queue nothing."""
@@ -356,6 +515,9 @@ class ComposeAction(StrEnum):
     TASK_BUSY = "task_busy"
     """Another job of the task is in flight (its processing, a key's
     explanations): the database allows one, so this request is early."""
+
+    NOT_READY = "not_ready"
+    """The task has no ready summary: there is nothing to compose from."""
 
     QUEUE = "queue"
     """Queue one composition for the task's current version."""
@@ -367,6 +529,104 @@ class ComposeAsk:
 
     action: ComposeAction
     view: CriteriaView
+
+
+class ComposeScope(StrEnum):
+    """Which lists of a section the author asks to compose (M-67)."""
+
+    MISSING = "missing"
+    """The tasks without criteria."""
+
+    CHANGED = "changed"
+    """The tasks whose model's list was composed from what has changed since."""
+
+
+class SkipReason(StrEnum):
+    """Why a task of the scope is not composed with the others."""
+
+    AUTHOR_EDIT = "author_edit"
+    """The author's edit is in force: only the task's own button composes a new
+    list behind it."""
+
+    COMPOSING = "composing"
+    TASK_BUSY = "task_busy"
+    TASK_NOT_READY = "task_not_ready"
+
+
+_SKIPPED_FOR: Final[dict[ComposeAction, SkipReason]] = {
+    ComposeAction.UNDER_WAY: SkipReason.COMPOSING,
+    ComposeAction.TASK_BUSY: SkipReason.TASK_BUSY,
+    ComposeAction.NOT_READY: SkipReason.TASK_NOT_READY,
+}
+
+
+@dataclass(frozen=True, slots=True)
+class SectionTask:
+    """One text task of a section: its reading, and what its own button would do.
+
+    Attributes:
+        document: The task.
+        view: Its reading, without the count of its reviews.
+        action: What ``compose_asked(again=True)`` answers for it now.
+    """
+
+    document: AuthoredDocument
+    view: CriteriaView
+    action: ComposeAction
+
+    def in_scope(self, scope: ComposeScope) -> bool:
+        """Is the task one ``scope`` is about — whether or not it can be composed?"""
+        if scope is ComposeScope.MISSING:
+            return self.view.in_force is None
+        return self.view.input_changed is True
+
+    @property
+    def skipped(self) -> SkipReason | None:
+        """Why the section's button passes the task over; None — it does not."""
+        if self.view.author is not None:
+            return SkipReason.AUTHOR_EDIT
+        return _SKIPPED_FOR.get(self.action)
+
+
+@dataclass(frozen=True, slots=True)
+class CriteriaSection:
+    """The criteria of every text task of a section and of all nested in it.
+
+    Attributes:
+        tasks: In the order the course's tree shows them.
+        charging_enabled: Will the compositions be charged to the author.
+        available_units: What the author has; None while nothing is charged.
+    """
+
+    tasks: tuple[SectionTask, ...]
+    charging_enabled: bool
+    available_units: int | None
+
+    def to_compose(self, scope: ComposeScope) -> tuple[SectionTask, ...]:
+        """The tasks the button of ``scope`` composes now."""
+        return tuple(
+            task for task in self.tasks if task.in_scope(scope) and task.skipped is None
+        )
+
+    def passed_over(self, scope: ComposeScope) -> dict[uuid.UUID, SkipReason]:
+        """The tasks of ``scope`` its button leaves out, each with the reason."""
+        return {
+            task.document.id: task.skipped
+            for task in self.tasks
+            if task.in_scope(scope) and task.skipped is not None
+        }
+
+    @property
+    def composing(self) -> int:
+        """How many lists are being composed now, first ones and new ones."""
+        return sum(task.action is ComposeAction.UNDER_WAY for task in self.tasks)
+
+
+def price_of_all(tasks: Iterable[SectionTask]) -> int | None:
+    """What composing ``tasks`` costs: the sum of their prices, None if one has none."""
+    prices = [task.view.compose_price_units for task in tasks]
+    known = [price for price in prices if price is not None]
+    return sum(known) if len(known) == len(prices) else None
 
 
 class CriteriaEditService:
@@ -442,18 +702,55 @@ class CriteriaEditService:
         await TaskCriteriaOverrideRepository(self._session).reset(task.document.id)
         return await self._view(task)
 
-    async def compose_asked(self, authored_document_id: uuid.UUID) -> ComposeAsk:
+    async def keep(self, authored_document_id: uuid.UUID) -> CriteriaView:
+        """Keep the earlier version's criteria for the present text (M-67).
+
+        The criteria the last earlier version was reviewed by
+        (``earlier_criteria``) become the author's edit of this one: no model,
+        no charge. Identifiers, scopes and the author's own marks are kept as
+        they are; a "must" the model put stays one the author did not make
+        mandatory, as in an edit that changes nothing.
+
+        Raises:
+            CriteriaRefusedError: ``NOT_A_TEXT_TASK`` or ``TASK_NOT_READY``;
+                ``NOTHING_TO_KEEP``. Nothing is stored.
+        """
+        task = await self._require_text_task(authored_document_id)
+        earlier = (await self._facts([task]))[task.document.id].earlier
+        if earlier is None:
+            raise CriteriaRefusedError(
+                CriteriaRefusalCode.NOTHING_TO_KEEP,
+                "this version of the task has criteria of its own, or no earlier "
+                "version of the same assignment type had any",
+            )
+        criteria = await read_earlier_criteria(self._session, earlier)
+        if earlier.layer is CriteriaLayer.MODEL:
+            criteria = mark_must_by_author(
+                [(criterion, None) for criterion in criteria],
+                model=criteria,
+                previous=(),
+            )
+        await TaskCriteriaOverrideRepository(self._session).replace(
+            authored_document_id=task.document.id,
+            source_content_hash=task.content_hash,
+            source_task_type=task.task_type,
+            criteria=criteria_to_document(criteria),
+        )
+        return await self._view(task)
+
+    async def compose_asked(
+        self, authored_document_id: uuid.UUID, *, again: bool = False
+    ) -> ComposeAsk:
         """What a request to compose the task's list must do now (DD-SP-DR).
 
         Reads, in this order, and writes nothing: a list in force — nothing to
-        do; a composition under way — a live claim's or the request's own job —
-        nothing to add (a claim whose claimer has been silent so long that a
-        submission would take it over, :func:`claim_is_abandoned`, is not under
-        way: the work this request queues takes it over by the same road, and
-        that is how the author's request gets past a dead claim); another job
-        of the task in flight — it cannot be
-        queued, the database allows one job per task; the task not processed —
-        there is nothing to compose from; otherwise queue it.
+        do, unless the author asks for a new one in its place (``again``,
+        M-67); a composition under way (:meth:`_Facts.under_way`) — nothing to
+        add; another job of the task in flight — it cannot be queued, the
+        database allows one job per task; the task not processed — there is
+        nothing to compose from; otherwise queue it. An abandoned claim is
+        taken over by the work this request queues, by the same road a
+        submission takes, and that is how the author's request gets past it.
 
         Raises:
             CriteriaRefusedError: ``NOT_A_TEXT_TASK``; ``TASK_NOT_READY`` — the
@@ -461,89 +758,164 @@ class CriteriaEditService:
                 that would make one.
         """
         task = await self._require_text_task(authored_document_id)
-        view = await self._view(task)
-        if view.in_force is not None:
-            return ComposeAsk(ComposeAction.ALREADY_IN_FORCE, view)
-        if view.status is CriteriaStatus.COMPOSING and not await self._abandoned(task):
-            return ComposeAsk(ComposeAction.UNDER_WAY, view)
-        if await self._in_flight_job(task.document.id) is not None:
-            return ComposeAsk(ComposeAction.TASK_BUSY, view)
-        if not await has_ready_summary(self._session, task.document.id):
+        facts = (await self._facts([task]))[task.document.id]
+        view = await self._with_reviewed(task, _view_of(task, facts))
+        action = _compose_action(view, facts, again=again)
+        if action is ComposeAction.NOT_READY:
             raise CriteriaRefusedError(
                 CriteriaRefusalCode.TASK_NOT_READY,
                 "the task has no ready summary yet — its text is not processed, "
                 "so there is nothing to compose a list from",
             )
-        return ComposeAsk(ComposeAction.QUEUE, view)
+        return ComposeAsk(action, view)
 
-    async def _abandoned(self, task: _Task) -> bool:
-        """Is the task version's pending claim one a submission would take over?
-
-        False while the request's own job is in flight — it is the one that
-        will take the claim over — and when the version has no pending claim.
-        """
-        document = task.document
-        if await self._composition_in_flight(document.id):
-            return False
-        attempt = await TaskCriteriaListRepository(
-            self._session
-        ).get_latest_for_version(
-            document.id,
-            source_content_hash=task.content_hash,
-            source_task_type=task.task_type,
-        )
-        if (
-            attempt is None
-            or attempt.deleted_at is not None
-            or attempt.state != CriteriaListState.PENDING
-        ):
-            return False
-        # The database's clock, the one ``claimed_at`` is written by.
-        now = (await self._session.execute(select(func.now()))).scalar_one()
-        return claim_is_abandoned(attempt.claimed_at, now)
-
-    async def require_units_to_compose(self, authored_document_id: uuid.UUID) -> None:
+    async def require_units_to_compose(
+        self,
+        authored_document_id: uuid.UUID,
+        view: CriteriaView,
+        *,
+        shown_price_units: int | None = None,
+    ) -> None:
         """The threshold of the author's own action, before the work is queued.
 
         Composing from the author's button is the author's own action
         (``charging.threshold_applies``, ``own_action=True``): an author
-        without credit starts it only when ``available >= P``, P the price of
-        the composition as the work will reserve it (same E, same characters:
-        :func:`criteria_decomposition_task_chars`). An author with credit is
+        without credit starts it only when ``available >= P``, P the price the
+        reading shows (``view.compose_price_units``). An author with credit is
         never stopped; with charging off, nothing is checked. The work itself
         is unchanged — a composition a submission starts has no threshold.
+
+        ``shown_price_units`` is the price the author saw on the button, if the
+        surface sends it. The price depends on the hour, and a dearer work is
+        not started without the author's word.
 
         Raises:
             UnitsRefusedError: the author cannot cover P (the route answers
                 **402** ``insufficient_units``, as a submission's refusal).
+            PriceChangedError: P is above the price shown, or unknown (**409**).
         """
-        if not charging_possible():
+        if not view.charging_enabled:
             return
-        document = await self._session.get(AuthoredDocument, authored_document_id)
-        if document is None:  # pragma: no cover — read just before
-            return
-        node = await self._session.get(CourseNode, document.course_node_id)
-        if node is None:  # pragma: no cover — a document always has its node
-            return
-        title, description, text = await load_task_context(
-            self._session, authored_document_id
-        )
-        final = await NodeSummaryFinalRepository(self._session).get_by_course_node_id(
-            document.course_node_id
-        )
-        quote = await author_quote(
-            self._session,
-            action_kind=ActionKind.TASK_PREPARATION,
-            tenant_id=node.tenant_id,
-            course_node_id=document.course_root_id,
-            e_usd=preparation_e_usd(
-                kind="criteria_decomposition",
-                task_chars=criteria_decomposition_task_chars(
-                    title, description, text, node_description_of(final)
-                ),
-            ),
+        task = await self._require_text_task(authored_document_id)
+        quote = await self._author_quote(
+            task.tenant_id, task.document.course_root_id, view.compose_price_units
         )
         require_enough(quote, "the criteria list cannot be composed")
+        _require_price_shown(quote, shown_price_units)
+
+    async def read_section(self, node: CourseNode) -> CriteriaSection:
+        """The criteria of ``node``'s text tasks and of all nested in it (M-67).
+
+        One set of queries however many tasks there are (:meth:`_facts`); each
+        section's guide is read once. A test has no criteria and is not here. A
+        task without a version — its processing never ended — is, as
+        ``not_composed`` with ``task_not_processed``.
+        """
+        documents = await self._section_documents(node)
+        tasks = {
+            document.id: _Task(
+                document,
+                node.tenant_id,
+                document.content_hash,
+                document.task_type,
+            )
+            for document in documents
+            if document.content_hash and document.task_type
+        }
+        facts = await self._facts(list(tasks.values()))
+        quote = await self._section_quote(node, None)
+        rows: list[SectionTask] = []
+        for document in documents:
+            if document.id not in tasks:
+                rows.append(
+                    SectionTask(document, _NOT_PROCESSED, ComposeAction.NOT_READY)
+                )
+                continue
+            view = _view_of(tasks[document.id], facts[document.id])
+            action = _compose_action(view, facts[document.id], again=True)
+            rows.append(SectionTask(document, view, action))
+        return CriteriaSection(
+            tasks=tuple(rows),
+            charging_enabled=quote.charging_enabled,
+            available_units=quote.available_units if quote.charging_enabled else None,
+        )
+
+    async def require_units_for_section(
+        self,
+        node: CourseNode,
+        tasks: Sequence[SectionTask],
+        *,
+        shown_price_units: int | None = None,
+    ) -> None:
+        """The threshold of :meth:`require_units_to_compose`, on the whole sum.
+
+        A task without a price is not refused for it, as by its own button, and
+        does not lift the threshold from the others: theirs is still checked.
+        ``shown_price_units`` is the sum the author saw; while one of the prices
+        is unknown there is no present sum, and that refuses it.
+
+        Raises:
+            UnitsRefusedError: the author cannot cover the known prices.
+            PriceChangedError: the sum is above the one shown, or unknown.
+        """
+        known = sum(task.view.compose_price_units or 0 for task in tasks)
+        quote = await self._section_quote(node, known)
+        require_enough(quote, "the criteria lists of the section cannot be composed")
+        _require_price_shown(
+            replace(quote, price_units=price_of_all(tasks)), shown_price_units
+        )
+
+    async def _section_quote(self, node: CourseNode, price_units: int | None) -> Quote:
+        root = await CourseNodeRepository(self._session).get_root_for(
+            node.id, tenant_id=node.tenant_id
+        )
+        course = root if root is not None else node
+        return await self._author_quote(node.tenant_id, course.id, price_units)
+
+    async def _section_documents(self, node: CourseNode) -> list[AuthoredDocument]:
+        """The live text tasks of ``node``'s live subtree, as the course's tree
+        shows them: a node's own by order, then those of its children."""
+        section: list[uuid.UUID] = []
+
+        def walk(here: CourseNode) -> None:
+            section.append(here.id)
+            for child in here.children:
+                if child.deleted_at is None:
+                    walk(child)
+
+        for top in await CourseNodeRepository(self._session).get_subtree(
+            node.id, tenant_id=node.tenant_id
+        ):
+            walk(top)
+        place = {node_id: number for number, node_id in enumerate(section)}
+        documents = await self._session.scalars(
+            select(AuthoredDocument).where(
+                AuthoredDocument.course_node_id.in_(section),
+                AuthoredDocument.task_type.in_(CRITERIA_TASK_TYPES),
+                AuthoredDocument.deleted_at.is_(None),
+            )
+        )
+        return sorted(
+            documents,
+            key=lambda task: (
+                place[task.course_node_id],
+                task.order,
+                task.created_at,
+                task.id,
+            ),
+        )
+
+    async def _author_quote(
+        self, tenant_id: uuid.UUID, course_root_id: uuid.UUID, price_units: int | None
+    ) -> Quote:
+        """``price_units`` against what the author of the course has."""
+        return await author_price_quote(
+            self._session,
+            action_kind=ActionKind.TASK_PREPARATION,
+            tenant_id=tenant_id,
+            course_node_id=course_root_id,
+            price_units=price_units,
+        )
 
     async def _require_text_task(self, authored_document_id: uuid.UUID) -> _Task:
         """The task, if it is a live text task that has a version."""
@@ -564,121 +936,274 @@ class CriteriaEditService:
                 CriteriaRefusalCode.TASK_NOT_READY,
                 "the task has not finished processing — it has no version yet",
             )
-        return _Task(document, document.content_hash, task_type)
+        node = await self._session.get_one(CourseNode, document.course_node_id)
+        return _Task(document, node.tenant_id, document.content_hash, task_type)
 
     async def _view(self, task: _Task) -> CriteriaView:
-        document = task.document
-        live = await TaskCriteriaListRepository(self._session).get_live(document.id)
-        edit = await TaskCriteriaOverrideRepository(self._session).get_live(document.id)
-        # Each layer as the review's rule sees it on its own: a list or an edit
-        # of an earlier version is out of force, and so out of view.
-        model = choose_in_force(document, machine=live, override=None)
-        author = choose_in_force(document, machine=None, override=edit)
-        in_force = choose_in_force(document, machine=live, override=edit)
-        contradictions = (
-            tuple(live.contradictions or ())
-            if model is not None and live is not None
-            else ()
-        )
-        waiting = await self._waiting(document)
-        status, reason = (
-            (CriteriaStatus.READY, None)
-            if in_force is not None
-            else await self._why_none(task, waiting=waiting)
-        )
-        return CriteriaView(
-            status=status,
-            reason_code=reason,
-            waiting_submissions=waiting,
-            message=_message(status, reason),
-            model=model.criteria if model is not None else None,
-            author=author.criteria if author is not None else None,
-            in_force=in_force,
-            contradictions=contradictions,
-            concepts=_concepts_to_name(
-                await self._course_concepts(document),
-                (layer.criteria for layer in (in_force, model) if layer is not None),
+        """The reading of one task, the count of its reviews included."""
+        facts = (await self._facts([task]))[task.document.id]
+        return await self._with_reviewed(task, _view_of(task, facts))
+
+    async def _with_reviewed(self, task: _Task, view: CriteriaView) -> CriteriaView:
+        in_force = view.in_force
+        if in_force is None:
+            return view
+        return replace(
+            view,
+            reviewed_submissions=await HomeworkRepository(
+                self._session
+            ).count_reviewed_by(
+                tenant_id=task.tenant_id,
+                authored_document_id=task.document.id,
+                criteria_layer=in_force.layer.value,
+                criteria_source_id=in_force.source_id,
             ),
         )
 
-    async def _why_none(
-        self, task: _Task, *, waiting: int
-    ) -> tuple[CriteriaStatus, CriteriaReasonCode | None]:
-        """Why no list is in force for the task's version, read from its rows.
+    async def _facts(self, tasks: Sequence[_Task]) -> dict[uuid.UUID, _Facts]:
+        """The facts of ``tasks``, by task: one set of queries for all of them.
 
-        In this order: the author's request queued or running (a ``Job`` of its
-        own, so the state is truthful before the work has claimed the list); an
-        attempt under way; the last attempt failed — by how it ended; works
-        wait with no attempt — by whether the task is processed; otherwise
-        nothing has asked for a list yet.
+        The tasks are of one course, so of one author.
         """
-        if await self._composition_in_flight(task.document.id):
-            return CriteriaStatus.COMPOSING, None
-        attempt = await TaskCriteriaListRepository(
-            self._session
-        ).get_latest_for_version(
-            task.document.id,
-            source_content_hash=task.content_hash,
-            source_task_type=task.task_type,
+        if not tasks:
+            return {}
+        session, tenant_id = self._session, tasks[0].tenant_id
+        documents = [task.document for task in tasks]
+        ids = [document.id for document in documents]
+        lists = TaskCriteriaListRepository(session)
+        live = await lists.live_among(ids)
+        edits = await TaskCriteriaOverrideRepository(session).live_among(ids)
+        attempts = await lists.latest_attempts(ids)
+        jobs = await JobRepository(session).inflight_among(
+            JOB_SUBJECT_TYPE[JobType.CRITERIA_COMPOSITION], ids
         )
-        if (
-            attempt is not None
-            and attempt.deleted_at is None
-            and attempt.state == CriteriaListState.PENDING
-        ):
-            return CriteriaStatus.COMPOSING, None
-        if attempt is not None and attempt.state == CriteriaListState.FAILED:
-            stop = recorded_stop(attempt.failure_reason)
-            return CriteriaStatus.NOT_COMPOSED, (
-                _REASON_FOR_STOP[stop]
-                if stop is not None
-                else CriteriaReasonCode.COMPOSITION_ERROR
+        again = await JobRepository(session).latest_compositions_again(
+            tenant_id=tenant_id, authored_document_ids=ids
+        )
+        waiting = await HomeworkRepository(session).count_held_for_criteria(
+            tenant_id=tenant_id, authored_document_ids=ids
+        )
+        contexts = await load_task_contexts(session, ids)
+        guides = await load_section_guides(
+            session,
+            {document.course_node_id for document in documents},
+            tenant_id=tenant_id,
+        )
+        finals = await load_finals_among(session, documents)
+        earlier = await load_earlier_criteria(
+            session,
+            [
+                document
+                for document in documents
+                if choose_in_force(
+                    document,
+                    machine=live.get(document.id),
+                    override=edits.get(document.id),
+                )
+                is None
+            ],
+        )
+        quote = await self._author_quote(tenant_id, documents[0].course_root_id, None)
+        # The database's clock, the one ``claimed_at`` is written by.
+        now = (await session.execute(select(func.now()))).scalar_one()
+        return {
+            document.id: _Facts(
+                live=live.get(document.id),
+                edit=edits.get(document.id),
+                attempt=attempts.get(document.id),
+                job=jobs.get(document.id),
+                again=again.get(document.id),
+                waiting=waiting.get(document.id, 0),
+                context=contexts.get(document.id),
+                guide=guides.get(document.course_node_id, AuthorGuide()),
+                node_final=finals[document.id][0],
+                root_final=finals[document.id][1],
+                earlier=earlier.get(document.id),
+                charging_enabled=quote.charging_enabled,
+                now=now,
             )
-        if waiting:
-            processed = await has_ready_summary(self._session, task.document.id)
-            return CriteriaStatus.NOT_COMPOSED, (
-                CriteriaReasonCode.NOT_ATTEMPTED
-                if processed
-                else CriteriaReasonCode.TASK_NOT_PROCESSED
-            )
-        return CriteriaStatus.AWAITING_FIRST_SUBMISSION, None
+            for document in documents
+        }
 
-    async def _composition_in_flight(self, authored_document_id: uuid.UUID) -> bool:
-        """Is the author's request for a list queued or running for this task?"""
-        job = await self._in_flight_job(authored_document_id)
-        return job is not None and job.job_type == JobType.CRITERIA_COMPOSITION.value
 
-    async def _in_flight_job(self, authored_document_id: uuid.UUID) -> Job | None:
-        """The task's in-flight job, whichever it is — the one
-        ``uq_jobs_subject_in_flight`` allows."""
-        return await JobRepository(self._session).get_inflight_job_for_subject(
-            JOB_SUBJECT_TYPE[JobType.CRITERIA_COMPOSITION], authored_document_id
+def _view_of(task: _Task, facts: _Facts) -> CriteriaView:
+    """The reading of a task from its facts; without the count of its reviews."""
+    document, live = task.document, facts.live
+    # Each layer as the review's rule sees it on its own: a list or an edit
+    # of an earlier version is out of force, and so out of view.
+    model = choose_in_force(document, machine=live, override=None)
+    author = choose_in_force(document, machine=None, override=facts.edit)
+    in_force = choose_in_force(document, machine=live, override=facts.edit)
+    status, reason = (
+        (CriteriaStatus.READY, None) if in_force is not None else _why_none(facts)
+    )
+    given = composition_input_of(
+        document,
+        context=facts.context or ("", "", ""),
+        guide=facts.guide,
+        node_final=facts.node_final,
+        root_final=facts.root_final,
+    )
+    of_model = live if model is not None else None
+    # Of a guide that could not be read neither a change nor a price is told:
+    # both lead to a composition the author pays for.
+    guide_known = not facts.guide.unread
+    return CriteriaView(
+        status=status,
+        reason_code=reason,
+        waiting_submissions=facts.waiting,
+        message=_message(status, reason),
+        model=model.criteria if model is not None else None,
+        author=author.criteria if author is not None else None,
+        in_force=in_force,
+        contradictions=(
+            tuple(of_model.contradictions or ()) if of_model is not None else ()
+        ),
+        concepts=_concepts_to_name(
+            [*_main_concepts(facts.node_final), *_main_concepts(facts.root_final)],
+            (layer.criteria for layer in (in_force, model) if layer is not None),
+        ),
+        input_changed=(
+            guide_known and input_changed(of_model.input_fingerprint, given)
+            if of_model is not None
+            else None
+        ),
+        previous_criteria=in_force is None and facts.earlier is not None,
+        compose_price_units=(
+            _price_units(given) if facts.context is not None and guide_known else None
+        ),
+        charging_enabled=facts.charging_enabled,
+        composing_again=in_force is not None and facts.under_way(beside_a_list=True),
+        again_reason_code=_why_not_again(task, facts),
+        author_guide_cut=facts.guide.cut,
+    )
+
+
+_NOT_PROCESSED: Final = CriteriaView(
+    status=CriteriaStatus.NOT_COMPOSED,
+    reason_code=CriteriaReasonCode.TASK_NOT_PROCESSED,
+    waiting_submissions=0,
+    message=NOT_COMPOSED_MESSAGES[CriteriaReasonCode.TASK_NOT_PROCESSED],
+    model=None,
+    author=None,
+    in_force=None,
+    contradictions=(),
+    concepts=(),
+)
+"""The reading, in a section, of a task that has no version yet: its own
+reading is refused (``TASK_NOT_READY``)."""
+
+
+def _compose_action(view: CriteriaView, facts: _Facts, *, again: bool) -> ComposeAction:
+    """What a request to compose does — :meth:`CriteriaEditService.compose_asked`."""
+    in_force = view.in_force is not None
+    if in_force and not again:
+        return ComposeAction.ALREADY_IN_FORCE
+    if facts.under_way(beside_a_list=in_force):
+        return ComposeAction.UNDER_WAY
+    if facts.job is not None:
+        return ComposeAction.TASK_BUSY
+    if facts.context is None:
+        return ComposeAction.NOT_READY
+    return ComposeAction.QUEUE
+
+
+def _price_units(given: CompositionInput) -> int | None:
+    """P of composing from ``given``: the price shown, the threshold, the cap.
+
+    One number for the three: what the author reads beside the button, what
+    they need to press it, and the most they are charged. The route puts the P
+    of the moment of the press into the job, and the composition neither
+    reserves nor charges more than that (``funds.preparation_started``,
+    ``charging.finish``), though P depends on the hour — in the peak hours of
+    the models it is higher — and the work may wait in the queue. An author
+    with credit has neither threshold nor cap: they are charged the fact.
+    """
+    e_usd = preparation_e_usd(
+        kind="criteria_decomposition",
+        task_chars=criteria_decomposition_task_chars(given),
+    )
+    return price_of(e_usd) if e_usd is not None else None
+
+
+def _require_price_shown(quote: Quote, shown_price_units: int | None) -> None:
+    """Raise :class:`PriceChangedError` when the price is not the one shown.
+
+    A present price that is unknown is refused too: the author agreed to a
+    number, and without one the charge would have no bound. Nothing is refused
+    when no price was sent or the account is not charged.
+    """
+    if shown_price_units is None or not quote.charging_enabled:
+        return
+    if quote.price_units is None or quote.price_units > shown_price_units:
+        raise PriceChangedError(quote, shown_price_units)
+
+
+def _reason_of(stop: LadderStop | None) -> CriteriaReasonCode:
+    """The author's reason for a composition's ending; None is a defect's."""
+    if stop is None:
+        return CriteriaReasonCode.COMPOSITION_ERROR
+    return _REASON_FOR_STOP[stop]
+
+
+def _why_not_again(task: _Task, facts: _Facts) -> CriteriaReasonCode | None:
+    """Why the author's last request for a new list left the old one in force.
+
+    From the last job with ``again`` (``workers/criteria_compose.py``): a
+    failed job broke on a defect, a finished one says in its result how the
+    model gave up. None — nothing to explain: no such request, one in flight,
+    cancelled or made for another version of the task; or a model's list stored
+    since the request, by it or after it. The author's edit is not that list:
+    it does not say that the request succeeded.
+    """
+    job, live = facts.again, facts.live
+    if job is None or job.status in IN_FLIGHT_STATUSES:
+        return None
+    asked = job.input_params or {}
+    if (asked.get("content_hash"), asked.get("task_type")) != (
+        task.content_hash,
+        task.task_type,
+    ):
+        return None
+    if (
+        live is not None
+        and live.state == CriteriaListState.READY
+        and live.created_at > job.queued_at
+    ):
+        return None
+    if job.status == "failed":
+        return CriteriaReasonCode.COMPOSITION_ERROR
+    result = job.result_data or {}
+    if result.get("reason") == UnavailableReason.WAIT_EXHAUSTED:
+        return CriteriaReasonCode.MODELS_UNAVAILABLE
+    if result.get("reason") == UnavailableReason.COMPOSITION_FAILED:
+        return _reason_of(recorded_stop(result.get("stop")))
+    return None
+
+
+def _why_none(facts: _Facts) -> tuple[CriteriaStatus, CriteriaReasonCode | None]:
+    """Why no list is in force for the task's version.
+
+    In this order: the author's request queued or running (a ``Job`` of its
+    own, so the state is truthful before the work has claimed the list); an
+    attempt under way; the last attempt failed — by how it ended; works wait
+    with no attempt — by whether the task is processed; otherwise nothing has
+    asked for a list yet.
+    """
+    if facts.asked is not None or facts.claimed:
+        return CriteriaStatus.COMPOSING, None
+    attempt = facts.attempt
+    if attempt is not None and attempt.state == CriteriaListState.FAILED:
+        return CriteriaStatus.NOT_COMPOSED, _reason_of(
+            recorded_stop(attempt.failure_reason)
         )
-
-    async def _waiting(self, document: AuthoredDocument) -> int:
-        """How many live revisions of the task wait for its criteria list."""
-        node = await self._session.get(CourseNode, document.course_node_id)
-        if node is None:  # pragma: no cover — a document always has its node
-            return 0
-        waiting = await HomeworkRepository(self._session).held_for_criteria(
-            tenant_id=node.tenant_id, authored_document_id=document.id
+    if facts.waiting:
+        return CriteriaStatus.NOT_COMPOSED, (
+            CriteriaReasonCode.NOT_ATTEMPTED
+            if facts.context is not None
+            else CriteriaReasonCode.TASK_NOT_PROCESSED
         )
-        return len(waiting)
-
-    async def _course_concepts(self, document: AuthoredDocument) -> list[str]:
-        """The main concepts of the task's node and its course root.
-
-        The two summaries a composition takes its concepts from
-        (``criteria_list_service``); a task attached to the root has one.
-        """
-        finals = NodeSummaryFinalRepository(self._session)
-        node = await finals.get_by_course_node_id(document.course_node_id)
-        root = (
-            None
-            if document.course_root_id == document.course_node_id
-            else await finals.get_by_course_node_id(document.course_root_id)
-        )
-        return [*_main_concepts(node), *_main_concepts(root)]
+    return CriteriaStatus.AWAITING_FIRST_SUBMISSION, None
 
 
 def _message(status: CriteriaStatus, reason: CriteriaReasonCode | None) -> str | None:

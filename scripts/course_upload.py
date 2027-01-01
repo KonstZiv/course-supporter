@@ -1,7 +1,8 @@
 """Upload a course from one list file, over the author API (Б-1, 29.12).
 
 The list (``course.yaml``) names the sections of a course and, in the order a
-student sees them, their materials. The script creates the sections, uploads
+student sees them, their materials. A section may hold sections of its own, one
+level deep. The script creates the sections, describes them, uploads
 the materials, puts them in order, names them and publishes the tests through
 the routes the author's panel uses. It never touches the database, the storage
 or Redis, and it deletes nothing. A second run changes only what differs from
@@ -13,6 +14,8 @@ Usage (from the repository root)::
     uv run python -m scripts.course_upload upload  course.yaml --section 01 [--execute]
     uv run python -m scripts.course_upload publish course.yaml --section 01 [--execute]
     uv run python -m scripts.course_upload status  course.yaml [--section 01]
+    uv run python -m scripts.course_upload criteria course.yaml --section 01
+                                                    [--scope changed] [--execute]
 
     --api URL         default $COURSE_SUPPORTER_API; https (http: localhost only)
     --course ID       the course, when it exists already
@@ -25,20 +28,42 @@ is never an argument, never printed and never written to the state.
 
 Nothing is written to the server without ``--execute``: ``upload`` then shows
 the plan and the price of every new material, ``publish`` the price of every
-test.
+test, ``criteria`` what the tasks are checked by and what composing it costs.
+
+``criteria`` is about the section and the sections inside it. ``--scope`` is the
+lists to compose: ``missing`` (the default) — the tasks without criteria;
+``changed`` — those whose guide or section's description has changed since.
+They are composed one after another, 2 or 3 minutes each: run the command again
+without ``--execute`` to see where they stand.
 
 The list (paths are relative to it; a section or material ``key`` is unique in
 the whole file)::
 
     title: "Python Starter"
     language: uk
+    description: "Перший курс програмування."
     sections:
       - key: "01"
         title: "Тема 1. Перша програма"
+        description: |
+          Що таке програма, як запустити.
         materials:
           - {key: "01.guide", purpose: guide, file: "01/methodology.md"}
           - {key: "01.1a", purpose: lecture_video, url: "https://youtu.be/…",
              title: "Що таке програма"}
+      - key: "18"
+        title: "Фінальні проєкти"
+        sections:
+          - key: "18.1"
+            title: "Проєкт 1"
+            materials:
+              - {key: "18.1.guide", purpose: guide, file: "18/1/methodology.md"}
+
+``description`` (course or section) is optional, 1 to 5000 characters. Without the
+field the script leaves the server's description as it is. A section needs
+``materials``, ``sections`` or both. ``upload --section`` takes a key of either
+level and handles that section's own materials only; the outer section is
+uploaded before the ones inside it.
 
 ``purpose``: ``lecture_video`` (``url``; ``null`` — not recorded yet),
 ``short_test`` and ``lesson_test`` (``.yaml``), ``slides``, ``notes``,
@@ -63,10 +88,10 @@ import mimetypes
 import os
 import sys
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Final, NamedTuple, Self, cast
+from typing import Annotated, Any, Final, NamedTuple, Self, cast
 from urllib.parse import urlsplit
 
 import fitz
@@ -76,6 +101,7 @@ import yaml
 from docx import Document
 from pptx import Presentation
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -105,6 +131,7 @@ PROCESSING_PER_VIDEO_MINUTE: Final = 1.6
 _BUSY_RETRIES: Final = 5
 _INTAKE_RETRIES: Final = 3
 _RATE_RETRIES: Final = 10
+_LONGEST_WAIT: Final = 60.0
 _INTAKE_CODES: Final = ("INTAKE_OVERLOADED", "INTAKE_PROBE_UNAVAILABLE")
 _DATA_REFUSED: Final = "сервер ще не приймає файлів даних"
 
@@ -126,7 +153,7 @@ class RefusedError(StopError):
 
     def __init__(self, status: int, code: str | None, details: str) -> None:
         super().__init__(f"сервер відмовив: {status} {code or ''} {details}")
-        self.status, self.details = status, details
+        self.status, self.code, self.details = status, code, details
 
 
 # ── The list ───────────────────────────────────────────────────────
@@ -235,9 +262,35 @@ class Material(_Entry):
         return self
 
 
+def _described(text: str | None) -> str:
+    """A description that is there says something; ``null`` is not "none"."""
+    if text is None or not 1 <= len(text) <= 5000:
+        raise ValueError("опис має бути 1–5000 знаків (без опису приберіть поле)")
+    return text
+
+
+#: Absent means "leave the server's own": the validator never sees the default.
+Description = Annotated[str | None, AfterValidator(_described)]
+
+
 class Section(_Entry):
     title: str = Field(min_length=1)
-    materials: list[Material] = Field(min_length=1)
+    description: Description = None
+    materials: list[Material] = []
+    sections: list[Section] = []  # after ``materials``: each sets its own scope
+
+    @field_validator("sections")
+    @classmethod
+    def _one_level(cls, inner: list[Section]) -> list[Section]:
+        if deeper := [s.key for s in inner if s.sections]:
+            raise ValueError(f"«{deeper[0]}»: глибше одного вкладеного рівня не можна")
+        return inner
+
+    @model_validator(mode="after")
+    def _holds_something(self) -> Self:
+        if not self.materials and not self.sections:
+            raise ValueError("потрібні materials чи sections")
+        return self
 
     @field_validator("key")
     @classmethod
@@ -251,7 +304,12 @@ class Course(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     title: str = Field(min_length=1)
     language: str
+    description: Description = None
     sections: list[Section] = Field(min_length=1)
+
+    def every_section(self) -> list[Section]:
+        """Both levels, each section before the ones inside it."""
+        return [s for top in self.sections for s in (top, *top.sections)]
 
     @field_validator("language")
     @classmethod
@@ -428,8 +486,8 @@ def _refusal(response: httpx.Response) -> tuple[str | None, str]:
 class Api:
     """The author's routes; waits out the refusals that are safe to repeat."""
 
-    def __init__(self, http: httpx.AsyncClient, sleep: Sleep) -> None:
-        self.http, self.sleep = http, sleep
+    def __init__(self, http: httpx.AsyncClient, sleep: Sleep, say: Say) -> None:
+        self.http, self.sleep, self.say = http, sleep, say
 
     async def call(self, method: str, path: str, **kwargs: Any) -> Any:
         busy = overloaded = limited = 0
@@ -449,7 +507,8 @@ class Api:
             except ValueError:
                 wait = 5.0
             if status == 429 and limited < _RATE_RETRIES:
-                limited += 1
+                limited, wait = limited + 1, min(_LONGEST_WAIT, wait)
+                self.say(f"  сервер просить зачекати: чекаю {wait:.0f} с")
             elif code == "MATERIALS_BUSY" and busy < _BUSY_RETRIES:
                 busy, wait = busy + 1, 2.0
             elif code == "MATERIALS_BUSY":
@@ -458,7 +517,7 @@ class Api:
                     "запустіть ще раз, це безпечно"
                 )
             elif code in _INTAKE_CODES and overloaded < _INTAKE_RETRIES:
-                overloaded, wait = overloaded + 1, min(wait, 60.0)
+                overloaded, wait = overloaded + 1, min(_LONGEST_WAIT, wait)
             else:
                 if status >= 500 and code not in _INTAKE_CODES:
                     details += lost
@@ -471,6 +530,13 @@ class Api:
 
 def _sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _nodes(node: Node) -> Iterator[Node]:
+    """The node and every node under it."""
+    yield node
+    for child in node["children"]:
+        yield from _nodes(child)
 
 
 def _source(material: Material) -> dict[str, str]:
@@ -495,6 +561,9 @@ class Work:
         self.again: set[str] = set(getattr(args, "again", []))
         self.adopt: dict[str, str] = dict(getattr(args, "adopt", []))
         self.server_has_purpose: bool | None = None
+        self.parents = {
+            inner.key: top.key for top in course.sections for inner in top.sections
+        }
 
     def _save(self) -> None:
         if self.execute:
@@ -531,19 +600,27 @@ class Work:
         if not self.execute:
             return None
         body = {"title": title, "default_language": self.course.language}
+        if self.course.description:
+            body["description"] = self.course.description
         self.state.course = (await self.api.call("POST", "/nodes", json=body))["id"]
         self._save()
         return self.state.course
 
-    async def sections(self, course_id: str) -> dict[str, Node]:
-        """The course's sections with their materials, by id."""
-        tree = await self.api.call("GET", f"/nodes/{course_id}/detail")
-        return {child["id"]: child for child in tree["children"]}
+    async def tree(self, course_id: str) -> Node:
+        """The course with every section and material under it."""
+        found: Node = await self.api.call("GET", f"/nodes/{course_id}/detail")
+        return found
 
-    def find_section(self, children: dict[str, Node], section: Section) -> Node | None:
-        """The section on the server; stops rather than make a second one."""
+    def find_section(
+        self, children: dict[str, Node], nodes: dict[str, Node], section: Section
+    ) -> Node | None:
+        """The section among its parent's ``children``, or ``None``.
+
+        Stops rather than make a second one. ``nodes`` is the whole course: a
+        section renamed in the list may also have changed its level there.
+        """
         key, sections = section.key, self.state.sections
-        listed = {s.key for s in self.course.sections}
+        listed = {s.key for s in self.course.every_section()}
         taken = {v for k, v in sections.items() if k != key and k in listed}
         if adopted := self.adopt.get(key):
             if adopted not in children or adopted in taken:
@@ -559,13 +636,20 @@ class Work:
                 )
             return children[known]
         for old, ident in sections.items():
-            if old not in listed and ident in children:
-                title = children[ident]["title"]
+            if old not in listed and ident in nodes:
+                title = nodes[ident]["title"]
+                renamed = f"--adopt {key}={ident}"
+                if ident in children:
+                    hint = f"якщо ключ перейменовано: {renamed}"
+                else:
+                    hint = (
+                        "він лежить в іншому місці курсу: якщо це той самий розділ, "
+                        f"перенесіть його в панелі й запустіть із {renamed}"
+                    )
                 raise StopError(
                     f"розділ «{title}» є на сервері під ключем «{old}», якого в "
-                    f"переліку вже немає; якщо ключ перейменовано: --adopt "
-                    f"{key}={ident}; якщо розділ прибрано з переліку навмисно, "
-                    f"вилучіть ключ «{old}» зі стану"
+                    f"переліку вже немає; {hint}; якщо розділ прибрано з переліку "
+                    f"навмисно, вилучіть ключ «{old}» зі стану"
                 )
         for child in children.values():
             if child["title"].strip() == section.title and child["id"] not in taken:
@@ -579,26 +663,30 @@ class Work:
         """Apply ``--adopt``, then stop at any material the state does not know."""
         present = {d["id"] for d in documents}
         entries = self.state.materials
-        keys = {m.key for m in section.materials}
+        listed = {m.key for s in self.course.every_section() for m in s.materials}
         for material in section.materials:
             if doc_id := self.adopt.get(material.key):
-                others = {
-                    entries[k]["id"] for k in keys - {material.key} & set(entries)
+                holders = {
+                    entries[k]["id"]: k for k in listed - {material.key} & set(entries)
                 }
-                if doc_id not in present or doc_id in others:
+                if holder := holders.get(doc_id):
                     raise StopError(
-                        f"--adopt {material.key}: такого вільного матеріалу "
-                        "в розділі немає"
+                        f"--adopt {material.key}: цей матеріал записано під ключем "
+                        f"«{holder}», який є в переліку"
+                    )
+                if doc_id not in present:
+                    raise StopError(
+                        f"--adopt {material.key}: такого матеріалу в розділі немає"
                     )
                 for old in [k for k, e in entries.items() if e["id"] == doc_id]:
                     del entries[old]
                 entries[material.key] = {"id": doc_id, **_source(material)}
-        # With something left to upload, a material under a key that the section
-        # no longer lists may be that very one, renamed: it counts as unknown.
+        # With something left to upload, a material under a key that the list no
+        # longer has may be that very one, renamed: it counts as unknown.
         missing = any(
             m.key not in entries and (m.file or m.url) for m in section.materials
         )
-        known = {e["id"] for k, e in entries.items() if k in keys or not missing}
+        known = {e["id"] for k, e in entries.items() if k in listed or not missing}
         if unknown := [d for d in documents if d["id"] not in known]:
             lines = [
                 f"  «{d['title'] or d['filename'] or d['source_url']}»: "
@@ -612,14 +700,12 @@ class Work:
             )
 
     def to_create(
-        self, section: Section, documents: list[Node], children: dict[str, Node]
+        self, section: Section, documents: list[Node], nodes: list[Node]
     ) -> list[Material]:
         """The materials to upload; the other differences are only named."""
         present = {d["id"] for d in documents}
         held = {
-            d["id"]: child["title"]
-            for child in children.values()
-            for d in child["authored_documents"]
+            d["id"]: node["title"] for node in nodes for d in node["authored_documents"]
         }
         new: list[Material] = []
         for material in section.materials:
@@ -651,26 +737,49 @@ class Work:
         keys = {section.key} | {m.key for m in section.materials}
         if stray := (self.again | set(self.adopt)) - keys:
             raise ListError(f"--adopt/--again: не з цього розділу: {sorted(stray)}")
+        outer = self.parents.get(section.key)
+        absent = f"розділу «{outer}» на сервері немає: спершу --section {outer}"
+        if outer and outer not in self.state.sections:  # before any write
+            raise StopError(absent)
         course_id = await self.course_id()
-        children = await self.sections(course_id) if course_id else {}
-        node = self.find_section(children, section)
+        root = await self.tree(course_id) if course_id else None
+        nodes = {n["id"]: n for n in _nodes(root)} if root else {}
+        children = {c["id"]: c for c in root["children"]} if root else {}
+        parent_id = course_id
+        if outer:
+            parent_id = self.state.sections[outer]
+            if parent_id not in children:
+                raise StopError(absent)
+            children = {c["id"]: c for c in children[parent_id]["children"]}
+        node = self.find_section(children, nodes, section)
         documents = node["authored_documents"] if node else []
         self.bind_adopted(section, documents)
         self._save()
+        text = self.course.description
+        if redescribed := bool(root and text and root["description"] != text):
+            self.say("~ опис курсу")
         self.say(f"Розділ {section.key} «{section.title}»")
-        new = self.to_create(section, documents, children)
-        renamed = node is not None and node["title"] != section.title
-        if renamed:
+        new = self.to_create(section, documents, list(nodes.values()))
+        changed: dict[str, str] = {}
+        if node is not None and node["title"] != section.title:
+            changed["title"] = section.title
             self.say(f"~ назва розділу: «{section.title}»")
+        text = section.description
+        if node is not None and text and node["description"] != text:
+            changed["description"] = text
+            self.say("~ опис розділу")
         if self.execute:
-            assert course_id is not None
-            node_id = node["id"] if node else await self.new_section(course_id, section)
-            if renamed:
-                body = {"title": section.title}
-                await self.api.call("PATCH", f"/nodes/{node_id}", json=body)
+            assert course_id is not None and parent_id is not None
+            if redescribed:
+                body = {"description": self.course.description}
+                await self.api.call("PATCH", f"/nodes/{course_id}", json=body)
+            node_id = node["id"] if node else await self.new_section(parent_id, section)
+            if changed:
+                await self.api.call("PATCH", f"/nodes/{node_id}", json=changed)
             for material in new:
                 await self.create(node_id, material)
-            documents = (await self.sections(course_id))[node_id]["authored_documents"]
+            made = {n["id"]: n for n in _nodes(await self.tree(course_id))}
+            documents = made[node_id]["authored_documents"]
         else:
             if node is None:
                 self.say("+ розділ")
@@ -678,8 +787,10 @@ class Work:
             documents = documents + [{"id": m.key, "title": m.title} for m in new]
         await self.converge(section, documents, new)
 
-    async def new_section(self, course_id: str, section: Section) -> str:
-        path, body = f"/nodes/{course_id}/children", {"title": section.title}
+    async def new_section(self, parent_id: str, section: Section) -> str:
+        path, body = f"/nodes/{parent_id}/children", {"title": section.title}
+        if section.description:
+            body["description"] = section.description
         node_id: str = (await self.api.call("POST", path, json=body))["id"]
         self.state.sections[section.key] = node_id
         self._save()
@@ -820,18 +931,18 @@ class Work:
         if course_id:
             url = f"/nodes/{course_id}/documents/estimate"
             body = {"kind": "text", "text_chars": 0}
-            quote = await self.api.call("POST", url, json=body)
-            self.say(f"Залишок: {quote['available_units']} юнітів")
+            left = (await self.api.call("POST", url, json=body))["available_units"]
+            self.say(f"Залишок: {'невідомий' if left is None else f'{left} юнітів'}")
 
     # ── publish and status ──
 
-    async def uploaded(self, section: Section) -> dict[str, Node]:
-        """The server's materials of a section, by id; empty when not uploaded."""
+    async def uploaded(self, section: Section) -> dict[str, Node] | None:
+        """The server's materials of a section, by id; ``None`` — no section."""
         course_id = await self.course_id()
         assert course_id is not None
-        node_id = self.state.sections.get(section.key, "")
-        node = (await self.sections(course_id)).get(node_id)
-        return {d["id"]: d for d in node["authored_documents"]} if node else {}
+        nodes = {n["id"]: n for n in _nodes(await self.tree(course_id))}
+        node = nodes.get(self.state.sections.get(section.key, ""))
+        return {d["id"]: d for d in node["authored_documents"]} if node else None
 
     def document_of(
         self, material: Material, documents: dict[str, Node]
@@ -840,7 +951,7 @@ class Work:
         return documents.get(entry["id"]) if entry else None
 
     async def publish(self, section: Section) -> None:
-        documents = await self.uploaded(section)
+        documents = await self.uploaded(section) or {}
         for material in section.materials:
             if not material.is_test:
                 continue
@@ -862,10 +973,51 @@ class Work:
                 cost = unknown if units is None else f"{units} юнітів"
                 self.say(f"+ {key}: буде опубліковано, {cost}")
 
+    async def criteria(self, section: Section) -> None:
+        """What the tasks are checked by; with ``--execute`` compose ``--scope``."""
+        await self.course_id()
+        if (node_id := self.state.sections.get(section.key)) is None:
+            raise StopError(f"розділ «{section.key}» ще не завантажено")
+        url = f"/nodes/{node_id}/criteria"
+        found = await self.api.call("GET", url)
+        self.say(
+            f"Розділ {section.key} «{section.title}»: завдань {len(found['tasks'])}"
+        )
+        for task in found["tasks"]:
+            self.say(f"  «{task['title']}»: {_criteria_state(task)}")
+        for scope, words in _SCOPES.items():
+            there = found[scope]
+            self.say(f"{words}: {there['count']}, {_units(there['price_units'])}")
+        self.say(f"Складається зараз: {found['composing']}")
+        if found["charging_enabled"]:
+            self.say(f"Залишок: {_units(found['available_units'])}")
+        else:
+            self.say("З рахунка не списується")
+        if not self.execute:
+            return
+        params = {"scope": self.args.scope}
+        # What was printed above is what the author agrees to pay at most.
+        if (units := found[self.args.scope]["price_units"]) is not None:
+            params["shown_price_units"] = units
+        try:
+            done = await self.api.call("POST", f"{url}/compose", params=params)
+        except RefusedError as exc:
+            if why := _COMPOSE_REFUSED.get(exc.code or ""):
+                raise StopError(why) from exc
+            raise
+        self.say(f"+ у черзі: {len(done['queued'])}, {_units(done['price_units'])}")
+        titles = {task["document_id"]: task["title"] for task in found["tasks"]}
+        for skipped in done["skipped"]:
+            name = titles.get(skipped["document_id"], skipped["document_id"])
+            self.say(f"! «{name}» пропущено: {_SKIPPED[skipped['reason']]}")
+
     async def status(self, section: Section) -> None:
-        documents = await self.uploaded(section)
+        found = await self.uploaded(section)
+        documents = found or {}
         self.say(f"Розділ {section.key} «{section.title}»")
-        waiting: list[str] = []
+        # With materials, each missing one says so itself.
+        absent = found is None and not section.materials
+        waiting = ["розділ не створено"] if absent else []
         guide_ready = False
         listed: set[str] = set()
         for material in section.materials:
@@ -902,7 +1054,13 @@ class Work:
             self.say("  методички в переліку немає")
         elif not guide_ready:
             waiting.append("методичку не оброблено")
-        verdict = f"не готовий: {', '.join(waiting)}" if waiting else "готовий до здач"
+        if waiting:
+            verdict = f"не готовий: {', '.join(waiting)}"
+        elif section.materials:
+            verdict = "готовий до здач"
+        else:
+            inner = ", ".join(s.key for s in section.sections)
+            verdict = f"без власних матеріалів; вкладені: {inner}"
         self.say(f"Розділ {section.key} {verdict}")
 
 
@@ -916,6 +1074,43 @@ def _progress(document: Node) -> tuple[bool, str]:
     if document["state"] == "error":
         return False, f"помилка обробки: {document['error_message']}"
     return False, f"обробляється ({document['processing_phase']})"
+
+
+_SCOPES: Final = {"missing": "Без критеріїв", "changed": "Застаріли"}
+_SKIPPED: Final = {
+    "composing": "уже складається",
+    "task_busy": "із завданням іде інша робота",
+    "task_not_ready": "завдання ще не оброблено",
+    "author_edit": "діє правка автора, новий перелік — кнопкою завдання в панелі",
+}
+_COMPOSE_REFUSED: Final = {
+    "price_changed": (
+        "ціна змінилася, тож нічого не запущено: запустіть команду ще раз — "
+        "спершу без --execute, щоб побачити нову ціну"
+    ),
+    "insufficient_units": "бракує юнітів, нічого не запущено: ціна й залишок вище",
+}
+
+
+def _units(units: int | None) -> str:
+    return "ціна невідома" if units is None else f"{units} юнітів"
+
+
+def _criteria_state(task: Node) -> str:
+    """Where the criteria of one task stand, and what composing them costs."""
+    if task["status"] == "composing" or task["composing_again"]:
+        return "складаються"
+    if task["status"] != "ready":
+        reason = f" ({task['reason_code']})" if task["reason_code"] else ""
+        return f"немає{reason}, {_units(task['compose_price_units'])}"
+    if task["author_edit"]:
+        state = "діє правка автора"
+    elif task["input_changed"]:
+        state = f"застаріли, {_units(task['compose_price_units'])}"
+    else:
+        state = "є"
+    failed = task["again_reason_code"]
+    return f"{state}; скласти заново не вдалося ({failed})" if failed else state
 
 
 # ── Running ────────────────────────────────────────────────────────
@@ -947,7 +1142,7 @@ def build_parser() -> argparse.ArgumentParser:
     """The command line (module docstring)."""
     parser = argparse.ArgumentParser(description="Upload a course from a list")
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("check", "upload", "publish", "status"):
+    for name in ("check", "upload", "publish", "status", "criteria"):
         # No abbreviations: ``--e`` must not be read as ``--execute``.
         p = sub.add_parser(name, allow_abbrev=False)
         p.add_argument("manifest", type=Path)
@@ -960,6 +1155,8 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "status":
             continue
         p.add_argument("--execute", action="store_true")
+        if name == "criteria":
+            p.add_argument("--scope", choices=_SCOPES, default="missing")
         if name == "upload":
             course.add_argument("--create-course", action="store_true")
             p.add_argument("--adopt", action="append", default=[], type=_binding)
@@ -983,8 +1180,9 @@ async def run(
 
     try:
         wanted = getattr(args, "section", None)
-        course = load_list(args.manifest, wanted, check_files=args.command != "status")
-        sections = [s for s in course.sections if wanted in (None, s.key)]
+        reads_files = args.command not in ("status", "criteria")
+        course = load_list(args.manifest, wanted, check_files=reads_files)
+        sections = [s for s in course.every_section() if wanted in (None, s.key)]
         if not sections:
             raise ListError(f"у переліку немає розділу «{wanted}»")
         if args.command == "check":
@@ -1001,7 +1199,7 @@ async def run(
             timeout=httpx.Timeout(600, connect=15),
             transport=transport,
         ) as http:
-            work = Work(args, course, Api(http, sleep), report)
+            work = Work(args, course, Api(http, sleep, report), report)
             command = getattr(work, args.command)
             for section in sections:
                 await command(section)

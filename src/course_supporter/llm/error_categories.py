@@ -44,11 +44,20 @@ class StructuralRetryError(Exception):
     original system + user prompts are preserved and ``feedback`` is
     appended as a user-role correction message. ``feedback`` must be
     short and actionable for the LLM (parser error summary).
+
+    Attributes:
+        feedback: What the model is told.
+        answered_by: The provider and the model whose answer was refused, set
+            by the router as the refusal passes through it.
+
+    ``recorded`` is what the register and the logs say instead of ``feedback``
+    (``str()`` of the error), for feedback that quotes a text they may not hold.
     """
 
-    def __init__(self, feedback: str) -> None:
+    def __init__(self, feedback: str, *, recorded: str | None = None) -> None:
         self.feedback = feedback
-        super().__init__(feedback)
+        self.answered_by: tuple[str, str] = ("", "")
+        super().__init__(feedback if recorded is None else recorded)
 
 
 class LadderStop(StrEnum):

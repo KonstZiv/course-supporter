@@ -53,7 +53,7 @@ Find in the tables what you see on the screen: the next column says what to do, 
 | "The starter project is not ready yet." | The author is still preparing the starter project; you can hand in work once it is ready | [Assignments, projects and tests](course.md#tasks) |
 | "The starter project has been updated since you opened the assignment…" | Refresh the page, download the new starter project and send your work again | [Assignments, projects and tests](course.md#tasks) |
 | "The comment was not accepted: it contains hidden or substituted characters…" | Such characters come with copied text and with some emoji. Type the comment again, without emoji | — |
-| "Not enough units" instead of the "Submit" button | Buy a package under "Units". The file you chose stays on the page | [Units and paying for a review](index.md#units) |
+| "Not enough units" instead of the "Send for review" button | Buy a package under "Units". The files you chose stay on the page | [Units and paying for a review](index.md#units) |
 | The attempt is "Paused" | Buy units: the review will continue by itself, there is no need to send the work again | [Units and paying for a review](index.md#units) |
 | The attempt is "Waiting for review" | The author of the course pays for the review, and it will start when the author buys units. There is no need to send the work again | [Units and paying for a review](index.md#units) |
 | The attempt is "Does not look like an attempt" | Check that you are sending the solution of this very assignment | [My attempts](submission.md#attempts) |
@@ -74,7 +74,7 @@ Find in the tables what you see on the screen: the next column says what to do, 
 | What you see | What to do | More |
 |---|---|---|
 | The review is in the wrong language | The language is chosen in the "Review language" field before sending. To get a review in another language, send the work again with the language you need — that is a new review, and units are charged | [How to hand in work](submission.md#send) |
-| You disagree with a remark or with the score | Press "Reply" under the remark and write an "Objection" or a "Question". The answer comes with the review of your next submission. Only the work changes the score | [Replies to a review](index.md#replies) |
+| You disagree with a remark or with the score | Press "Write to the Mentor" under the remark and explain what you disagree with. The answer comes with the review of your next submission. Only the work changes the score | [Replies to a review](index.md#replies) |
 | A review of a project has no "Replies to remarks" section | Reviews of projects do not take replies yet | [Replies to a review](index.md#replies) |
 | "This review is no longer the latest…" or "Replies are no longer accepted for this review…" | You can reply only to the remarks of the latest review. Refresh the page and open the latest one | [Replies to a review](index.md#replies) |
 | "You already have … to this remark." | Between two submissions you can write up to 5 replies to one remark. Further ones — to the review of your next submission | [Replies to a review](index.md#replies) |

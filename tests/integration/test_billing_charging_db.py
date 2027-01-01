@@ -61,9 +61,11 @@ from course_supporter.funds_port import (
 )
 from course_supporter.homework import path_config
 from course_supporter.homework.path_config import PathKey, SubmissionState
+from course_supporter.homework.path_stages import REVIEW_EXPLANATION
 from course_supporter.jobs.job_type import JOB_SUBJECT_TYPE, JobType
 from course_supporter.models.source import AssignmentType
 from course_supporter.security.exceptions import ErrorCategory
+from course_supporter.service_logging import job_scope
 from course_supporter.storage.orm import (
     ActionCostEstimate,
     AuthoredDocument,
@@ -78,6 +80,12 @@ from course_supporter.storage.orm import (
 from tests._helpers.billing_cleanup import drop_billing_of_tenant
 from tests._helpers.course_node_factory import make_root_course_node
 from tests._helpers.work_cleanup import drop_work_of_tenant
+from tests.unit.test_agents.test_review_explainer_texts import (
+    _answer,
+    _explain,
+    _provider,
+)
+from tests.unit.test_homework.test_explanation_text import THE_THREE
 
 pytestmark = pytest.mark.requires_db
 
@@ -600,6 +608,20 @@ class TestTests:
         assert (await balance(session_factory, w.student)).available == 1
 
 
+class TestOnlyATestIsFree:
+    async def test_a_short_task_without_units_is_refused(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        w = await make_world(session_factory, task_type="short_task")
+
+        answer = await funds.LedgerFundsPort(session_factory).check_and_reserve(
+            review(w, AssignmentType.SHORT_TASK), 1.0
+        )
+
+        assert answer.decision is FundsDecision.REFUSED
+        assert await reservations(session_factory, ActionKind.REVIEW, key_of(w)) == []
+
+
 class TestTestsUnderTheAuthorsRule:
     async def test_the_author_at_zero_does_not_hold_it(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -684,10 +706,10 @@ class TestHeldTests:
         assert (held.count, held.missing_units) == (1, 0)
 
 
-CEILING_USD = 0.89
+CEILING_USD = 0.91
 """The money ceiling of the ``task`` path a first submission takes
-(config/submission_paths.yaml): N = ceil(0.89 x 900) = 801."""
-N = 801
+(config/submission_paths.yaml): N = ceil(0.91 x 900) = 819."""
+N = 819
 
 
 async def typical_price(
@@ -1107,6 +1129,41 @@ class TestCriteriaDecomposition:
             session_factory, ActionKind.TASK_PREPARATION, charge.action_key
         )
         assert moved == {MovementKind.PLATFORM_COVERED.value: 36}
+
+    @pytest.mark.parametrize(
+        ("cap", "held_units"),
+        [({}, TWO_E), ({"price_cap_units": P}, P), ({"price_cap_units": 500}, TWO_E)],
+        ids=["no_price_shown", "the_price", "a_price_above_2E"],
+    )
+    async def test_the_price_shown_caps_the_reserve_and_nothing_else_does(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+        cap: dict[str, int],
+        held_units: int,
+    ) -> None:
+        monkeypatch.setattr(funds, "preparation_e_usd", lambda **_: E)
+        w = await make_world(session_factory)
+        await buy(session_factory, w.author, 500)
+        async with session_factory() as session:
+            task = await session.get(AuthoredDocument, w.task_id)
+        assert task is not None
+
+        charge = await funds.preparation_started(
+            session_factory,
+            document=task,
+            kind="criteria_decomposition",
+            version="content-hash",
+            task_chars=1000,
+            **cap,
+        )
+
+        assert charge is not None
+        [held] = await reservations(
+            session_factory, ActionKind.TASK_PREPARATION, charge.action_key
+        )
+        assert held.units == held_units
+        await funds.preparation_ended(session_factory, charge, fact_usd=None)
 
 
 # ── Processing of a material ──────────────────────────────────────────
@@ -1736,6 +1793,50 @@ class TestReviewPriceCap:
             MovementKind.RESERVE_RELEASE.value: R_CAP - 36,
         }
         assert await fact_recorded(session_factory, ActionKind.REVIEW, key_of(w)) == 36
+
+    async def test_a_review_asked_again_for_its_texts_costs_the_student_no_more(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """M-66: the retry is in the cost of the review and not in the fact.
+
+        The real router and register: two answers of 10 000 tokens in and 5 000
+        out, the first refused for a line of the author's guide. Together they
+        cost more than P; a structural retry is the platform's
+        (``PAID_BY_PAYER``), so the student pays for the first alone.
+        """
+        w = await make_world(session_factory)
+        await buy(session_factory, w.student, 500)
+        await shown_price(session_factory, w, P_CAP)
+        port = funds.LedgerFundsPort(session_factory)
+        await port.check_and_reserve(review_cap(w), 1.0)
+        qwen = _provider(_answer(f"Пиши `{THE_THREE[0]}`."), _answer())
+        qwen.complete.side_effect = [
+            answer.model_copy(update={"tokens_in": 10_000, "tokens_out": 5_000})
+            for answer in qwen.complete.side_effect
+        ]
+
+        with job_scope(w.homework_job_id):
+            await _explain(qwen, _provider(), session_factory=session_factory)
+        await port.release_remainder(review_cap(w), SubmissionOutcome.COMPLETED)
+
+        async with session_factory() as session:
+            costs = await session.scalars(
+                select(ExternalServiceCall.cost_usd).where(
+                    ExternalServiceCall.job_id == w.homework_job_id,
+                    ExternalServiceCall.action == REVIEW_EXPLANATION,
+                )
+            )
+            first, retry = costs.all()
+        assert first is not None
+        assert first == retry
+        fact = charging.fact_of(first)
+        assert fact < P_CAP < charging.fact_of(2 * first)
+        moved = await sums(session_factory, ActionKind.REVIEW, key_of(w))
+        assert moved == {
+            MovementKind.RESERVE.value: R_CAP,
+            MovementKind.DEBIT.value: fact,
+            MovementKind.RESERVE_RELEASE.value: R_CAP - fact,
+        }
 
     async def test_a_reserve_under_the_price_stays_the_bound_by_the_ceiling(
         self, session_factory: async_sessionmaker[AsyncSession]

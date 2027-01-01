@@ -64,6 +64,7 @@ async def shadow_review(
     stage_names: Sequence[str],
     path_stages: Mapping[str, LadderStage],
     submission_chars: int,
+    author_guide_chars: int = 0,
 ) -> None:
     """Estimate one submission on the new path (key: the submission)."""
 
@@ -74,6 +75,7 @@ async def shadow_review(
             settings=settings,
             catalog=load_catalog(),
             submission_chars=submission_chars,
+            author_guide_chars=author_guide_chars,
             at=at,
             inputs={"path_key": path_key},
         )
@@ -201,9 +203,10 @@ async def shadow_parsed_document(
 ) -> None:
     """:func:`shadow_processing` for a material whose text is parsed for free.
 
-    Text, web and code: ``process_raw`` reads them without a model, and the
-    safety check after it is the first paid step, so the parsed document's
-    sizes are the cost drivers. ``files`` is the number of code files.
+    Text, web and code are read without a model (code by
+    ``CodeProcessor.extract``), and the safety check after ``process_raw`` is
+    the first paid step, so the parsed document's sizes are the cost drivers.
+    ``files`` is the number of code files.
     """
     await shadow_processing(
         kind=kind,

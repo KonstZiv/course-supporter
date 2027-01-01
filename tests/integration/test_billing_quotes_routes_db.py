@@ -10,6 +10,7 @@ Requires ``docker compose up -d``; run with ``--run-db``.
 from __future__ import annotations
 
 import math
+import threading
 import uuid
 from collections.abc import AsyncGenerator, Iterator
 from dataclasses import dataclass
@@ -43,6 +44,7 @@ from course_supporter.billing.journal import add_months
 from course_supporter.billing.kinds import ActionKind, PayerSource, RuleScope
 from course_supporter.cost_estimate.settings import get_estimate_settings
 from course_supporter.criteria_kinds import CriteriaLayer
+from course_supporter.homework import path_runner
 from course_supporter.homework.attempts import AttemptWork, attempt_snapshotter_for
 from course_supporter.homework.criteria_form import criteria_to_document
 from course_supporter.homework.evaluator_version import (
@@ -74,6 +76,7 @@ from course_supporter.storage.orm import (
 from course_supporter.storage.task_criteria_list_repository import (
     TaskCriteriaListRepository,
 )
+from tests._helpers.author_guide import add_material
 from tests._helpers.billing_cleanup import drop_billing_of_tenant
 from tests._helpers.course_node_factory import make_root_course_node
 from tests._helpers.path_config import shipped_without_replies
@@ -287,6 +290,31 @@ class TestReviewEstimate:
 
         assert chars == get_estimate_settings().typical_submission.chars == 7_912
         assert configured > empty, "a typical work is priced, not an empty one"
+
+    async def test_the_file_is_read_on_the_event_loop(
+        self, world: World, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A PDF is read by PyMuPDF, which must not run in two threads at once.
+
+        The API's other PyMuPDF read, the slide cap of a presentation
+        (``documents.py``), runs on the loop's thread: this one stays there too.
+        """
+        threads: list[int] = []
+        read = path_runner.read_text_work
+
+        def reading(**kwargs: Any) -> Any:
+            threads.append(threading.get_ident())
+            return read(**kwargs)
+
+        monkeypatch.setattr(path_runner, "read_text_work", reading)
+        async with _client() as client:
+            response = await client.post(
+                f"/api/v1/portal/tasks/{world.task_id}/estimate",
+                files={"file": ("work.py", WORK, "text/x-python")},
+            )
+
+        assert response.json()["basis"] == "file"
+        assert threads == [threading.get_ident()]
 
     async def test_short_says_what_is_missing(self, world: World) -> None:
         async with _client() as client:
@@ -714,6 +742,33 @@ class TestRefusal:
                 .with_only_columns(HomeworkSubmission.id)
             )
         assert stored is None
+
+    async def test_only_a_test_is_let_in_without_units(
+        self, session_factory: async_sessionmaker[AsyncSession], world: World
+    ) -> None:
+        """A ``short_task`` is paid like any task; a ``test`` is free."""
+
+        async def _kind_of_the_task(task_type: str) -> None:
+            async with session_factory() as session:
+                await session.execute(
+                    update(AuthoredDocument)
+                    .where(AuthoredDocument.id == world.task_id)
+                    .values(task_type=task_type)
+                )
+                await session.commit()
+
+        await _kind_of_the_task("short_task")
+        async with _client() as client:
+            response = await client.post(
+                f"/api/v1/portal/tasks/{world.task_id}/submissions",
+                files={"file": ("work.py", WORK, "text/x-python")},
+            )
+
+        assert response.status_code == 402, response.text
+        assert response.json()["detail"]["code"] == "insufficient_units"
+
+        await _kind_of_the_task("test")
+        await _gate(session_factory, world, with_file=True)  # no refusal
 
     async def test_the_gate_takes_the_same_work_and_refuses_it_with_a_reply_waiting(
         self, session_factory: async_sessionmaker[AsyncSession], world: World
@@ -1521,3 +1576,50 @@ class TestTheSameWorkInAnotherLanguage:
                 )
             ).all()
         assert len(stored) == 1  # the earlier attempt alone; nothing new
+
+
+# ── The author's guide in the price (M-66) ────────────────────────────
+
+
+async def _add_guide(
+    session_factory: async_sessionmaker[AsyncSession], world: World, chars: int
+) -> None:
+    """A guide of ``chars`` characters in the task's section, its name included."""
+    async with session_factory() as session:
+        await add_material(
+            session,
+            node_id=world.course_id,
+            root_id=world.course_id,
+            title="М",
+            text="х" * (chars - len("М\n\n")),
+        )
+        await session.commit()
+
+
+@pytest.mark.usefixtures("signed_in")
+class TestTheGuideInThePrice:
+    async def test_a_guide_raises_the_price_shown(
+        self, session_factory: async_sessionmaker[AsyncSession], world: World
+    ) -> None:
+        """By the file and by the typical size, over the route."""
+
+        async def typical() -> int:
+            async with _client() as client:
+                response = await client.post(
+                    f"/api/v1/portal/tasks/{world.task_id}/estimate"
+                )
+            price: int = response.json()["price_units"]
+            return price
+
+        without = (await _estimate_work(world))["price_units"], await typical()
+        await _add_guide(session_factory, world, 21_600)
+
+        with_guide = (await _estimate_work(world))["price_units"], await typical()
+
+        # 6 171 tokens at qwen3.7-max's 0.00165 $ per 1 000: 0.0102 $ of E,
+        # 11 units of P (margin 0.20, 900 units a dollar).
+        assert all(price > 0 for price in without)
+        assert [new - old for new, old in zip(with_guide, without, strict=True)] == [
+            pytest.approx(11, abs=1),
+            pytest.approx(11, abs=1),
+        ]

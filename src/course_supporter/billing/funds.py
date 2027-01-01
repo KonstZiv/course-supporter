@@ -16,7 +16,7 @@ Purpose:
       summaries (the Methodist): the same action of the author, by the same
       rule and key (operator 2026-11-23, the author's guide).
     * :func:`preparation_started` / :func:`preparation_ended` — the criteria
-      decomposition a submission runs; never waits for the author's units.
+      decomposition, a submission's or the author's; never waits for units.
     * :func:`billing_note` — what a student is told about a review that cost
       more than was charged: more than its reserve, or than the price shown
       before the submission (notification 6.3).
@@ -46,7 +46,7 @@ from typing import TYPE_CHECKING, Any, Final
 import structlog
 from sqlalchemy import select
 
-from course_supporter.billing import charging
+from course_supporter.billing import charging, ledger
 from course_supporter.billing.estimates import (
     node_summary_e_usd,
     preparation_e_usd,
@@ -693,6 +693,8 @@ class PreparationCharge:
     action_key: str
     tenant_id: uuid.UUID
     course_node_id: uuid.UUID | None
+    price_cap_units: int | None = None
+    """The price the author agreed to (:func:`preparation_started`)."""
 
 
 async def preparation_started(
@@ -702,13 +704,22 @@ async def preparation_started(
     kind: str,
     version: str,
     task_chars: int,
+    price_cap_units: int | None = None,
 ) -> PreparationCharge | None:
-    """Reserve for a preparation a student's submission started.
+    """Reserve for a preparation of a task as it starts.
 
     No threshold, no refusal (operator 2026-11-15): the reserve is
     ``min(2E, available)`` and may be 0. ``None`` while charging is off, does
     not apply to the payer, or no estimate can be made. Never raises: a review
     is never stopped by it.
+
+    ``price_cap_units`` — the price the author agreed to when they asked for
+    the work (M-67): the reserve is then ``min(2E, that price, available)``,
+    and the end charges an author without credit no more than it, even if the
+    work starts hours later, in the models' peak hours. The end needs it apart
+    from the reserve: a start that finds the reserve of an earlier one, lost
+    before its end, keeps that reserve, however high. None — nobody was shown
+    a price: a preparation a submission started.
     """
     if not charging.charging_possible():
         return None
@@ -725,6 +736,7 @@ async def preparation_started(
                 action_key=action_key,
                 tenant_id=tenant_id,
                 course_node_id=document.course_root_id,
+                price_cap_units=price_cap_units,
             )
             payer = await charging.charged_payer_of(
                 session,
@@ -735,13 +747,15 @@ async def preparation_started(
             )
             if payer is None:
                 return None
-            await charging.reserve_for(
+            units = charging.reserve_request(e_usd, None)
+            if price_cap_units is not None:
+                units = min(units, price_cap_units)
+            await ledger.reserve(
                 session,
                 action_kind=ActionKind.TASK_PREPARATION,
                 action_key=charge.action_key,
-                payer=payer,
-                e_usd=e_usd,
-                ceiling_usd=None,
+                account_id=payer.account_id,
+                units=units,
             )
             await session.commit()
     except Exception:
@@ -779,6 +793,7 @@ async def preparation_ended(
                     tenant_id=charge.tenant_id,
                     course_node_id=charge.course_node_id,
                     student_id=None,
+                    agreed_price_units=charge.price_cap_units,
                 )
             await session.commit()
     except Exception:

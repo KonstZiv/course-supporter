@@ -9,6 +9,7 @@ import pytest
 import yaml
 
 from course_supporter.config import get_settings
+from course_supporter.homework.author_guide import MAX_GUIDE_CHARS
 from course_supporter.homework.evaluator_version import evaluator_version
 from course_supporter.homework.path_config import (
     CodeStage,
@@ -25,6 +26,7 @@ from course_supporter.homework.path_config import (
 )
 from course_supporter.homework.path_stages import validate_stage_executors
 from course_supporter.homework.result_builders import validate_result_builders
+from course_supporter.homework.student_replies import THREADS_BUDGET_CHARS
 from course_supporter.homework.text_budget import path_context_budget_chars
 from course_supporter.homework.work_blocks import MAX_CHANGE_CHARS
 from course_supporter.llm.ladder_config import load_ladder_config
@@ -188,17 +190,18 @@ class TestCheckedInPaths:
         )
         assert "course_link_lookup" not in model_stages(config)
 
-    def test_the_explanation_reads_prompt_v6(self, config: PathConfig) -> None:
+    def test_the_explanation_reads_prompt_v7(self, config: PathConfig) -> None:
         """2026-11-13: v3 drops the rule of the pass; task 13 (2026-11-23):
         v4 — the limits of examples and the remark made before; task 12b
         (2026-12-03): v5 — the rung of the hint; task 13b, step 2
         (2026-12-07): v6 — one cause, one remark, and the work's changed
-        blocks. v5, v4, v3, v2 (task 10, K5: the course links) and v1 stay as
-        history."""
+        blocks; M-66 (2026-12-28): v7 — the author's guide. v6, v5, v4, v3, v2
+        (task 10, K5: the course links) and v1 stay as history."""
         stage = config.stages["review_explanation"]
         assert isinstance(stage, ModelStage)
-        assert stage.prompt_ref == "prompts/review_explanation/v6.md"
-        assert stage.ceilings.money_usd == 0.24
+        assert stage.prompt_ref == "prompts/review_explanation/v7.md"
+        assert stage.ceilings.money_usd == 0.26
+        assert Path("prompts/review_explanation/v6.md").is_file()
         assert Path("prompts/review_explanation/v5.md").is_file()
         assert Path("prompts/review_explanation/v4.md").is_file()
         assert Path("prompts/review_explanation/v3.md").is_file()
@@ -209,10 +212,12 @@ class TestCheckedInPaths:
         self, config: PathConfig, registry: ModelRegistryConfig
     ) -> None:
         """The arithmetic beside the stage, recounted for v3, for v4 (task 13),
-        for v5 (task 12b) and for v6 (task 13b, step 2): the input v2's
-        ceiling was counted for, v3's prompt over v2's, v4's over v3's, v5's
-        over v4's and v6's over v5's — and v6's slot of the work's changed
-        blocks at its bound (addendum 2: ``work_blocks.MAX_CHANGE_CHARS``)."""
+        for v5 (task 12b), for v6 (task 13b, step 2) and for v7 (M-66): the
+        input v2's ceiling was counted for, v3's prompt over v2's, v4's over
+        v3's, v5's over v4's, v6's over v5's and v7's over v6's — and two slots
+        at their bounds: the work's changed blocks (addendum 2:
+        ``work_blocks.MAX_CHANGE_CHARS``) and the author's guide
+        (``author_guide.MAX_GUIDE_CHARS``)."""
         stage = config.stages["review_explanation"]
         assert isinstance(stage, ModelStage)
         tokens_in = (
@@ -230,32 +235,74 @@ class TestCheckedInPaths:
                 "prompts/review_explanation/v6.md", "prompts/review_explanation/v5.md"
             )
             + math.ceil(MAX_CHANGE_CHARS / _CHARS_PER_TOKEN)
+            + _over(
+                "prompts/review_explanation/v7.md", "prompts/review_explanation/v6.md"
+            )
+            + math.ceil(MAX_GUIDE_CHARS / _CHARS_PER_TOKEN)
         )
         qwen = _price(registry, "qwen3.7-max", tokens_in, 8_192)
         deepseek = _price(registry, "deepseek-flash", tokens_in, 8_192)
         reasoning = _price(registry, "qwen3.7-max", 0, _QWEN_REASONING_TOKENS)
         dearest = qwen + deepseek + reasoning
 
-        assert tokens_in == 79_833
-        assert dearest == pytest.approx(0.238683, abs=1e-6)
+        assert tokens_in == 89_049
+        assert dearest == pytest.approx(0.255272, abs=1e-6)
         assert dearest <= stage.ceilings.money_usd < dearest + 0.01
         # Both rungs stay reachable: the second fits in what the first leaves.
+        assert stage.ceilings.money_usd - qwen >= deepseek
+
+    def test_the_money_of_the_explanation_with_replies_covers_them_too(
+        self, config: PathConfig, registry: ModelRegistryConfig
+    ) -> None:
+        """M-66: the number is this stage's own since the author's guide. The
+        base stage's input as above, what this prompt adds to it, the threads
+        at their budget and twelve replies to answer, as counted beside it."""
+        stage = config.stages["review_explanation_with_replies"]
+        assert isinstance(stage, ModelStage)
+        tokens_in = (
+            89_049
+            + _over(
+                "prompts/review_explanation/v6_with_replies.md",
+                "prompts/review_explanation/v6.md",
+            )
+            + math.floor(THREADS_BUDGET_CHARS / _CHARS_PER_TOKEN)
+            + math.floor(_REPLIES_TO_ANSWER_CHARS / _CHARS_PER_TOKEN)
+            + _over(
+                "prompts/review_explanation/v7_with_replies.md",
+                "prompts/review_explanation/v6_with_replies.md",
+            )
+        )
+        qwen = _price(registry, "qwen3.7-max", tokens_in, 8_192)
+        deepseek = _price(registry, "deepseek-flash", tokens_in, 8_192)
+        reasoning = _price(registry, "qwen3.7-max", 0, _QWEN_REASONING_TOKENS)
+        dearest = qwen + deepseek + reasoning
+
+        # M-66's regions are the base stage's, counted in its 89 049.
+        assert _over(
+            "prompts/review_explanation/v8_with_replies.md",
+            "prompts/review_explanation/v7_with_replies.md",
+        ) == _over(
+            "prompts/review_explanation/v7.md", "prompts/review_explanation/v6.md"
+        )
+        assert tokens_in == 99_288
+        assert dearest == pytest.approx(0.273702, abs=1e-6)
+        assert dearest <= stage.ceilings.money_usd < dearest + 0.01
         assert stage.ceilings.money_usd - qwen >= deepseek
 
     @pytest.mark.parametrize(
         ("task_type", "state", "estimate"),
         [
             (AssignmentType.TEST, SubmissionState.FIRST, 0.0),
-            # 0.05 + 0.05 + 0.55 + 0 + 0.24: safety, the classifier, the
+            # 0.05 + 0.05 + 0.55 + 0 + 0.26: safety, the classifier, the
             # evaluation, the course links (code, free) and the explanation.
-            (AssignmentType.TASK, SubmissionState.FIRST, 0.89),
-            (AssignmentType.TASK, SubmissionState.REPEAT_WITH_REPLIES, 0.84),
-            (AssignmentType.SHORT_TASK, SubmissionState.FIRST, 0.89),
-            (AssignmentType.SHORT_TASK, SubmissionState.REPEAT_WITHOUT_REPLIES, 0.84),
-            # 0.05 + 0.05 + 0.56 + 0 + 0.24: the project's own two stages in
+            (AssignmentType.TASK, SubmissionState.FIRST, 0.91),
+            (AssignmentType.TASK, SubmissionState.REPEAT_WITH_REPLIES, 0.88),
+            (AssignmentType.SHORT_TASK, SubmissionState.FIRST, 0.91),
+            (AssignmentType.SHORT_TASK, SubmissionState.REPEAT_WITHOUT_REPLIES, 0.86),
+            # 0.05 + 0.05 + 0.56 + 0 + 0.26: the project's own two stages in
             # place of the text ones (chain K8).
-            (AssignmentType.PROJECT, SubmissionState.FIRST, 0.90),
-            (AssignmentType.PROJECT, SubmissionState.REPEAT_WITHOUT_REPLIES, 0.85),
+            (AssignmentType.PROJECT, SubmissionState.FIRST, 0.92),
+            (AssignmentType.PROJECT, SubmissionState.REPEAT_WITHOUT_REPLIES, 0.87),
         ],
     )
     def test_path_ceiling_estimates(
@@ -319,8 +366,8 @@ _PROJECT_STAGES = {
     ),
     "project_review_explanation": (
         "review_explanation",
-        "prompts/review_explanation_project/v1.md",
-        0.24,
+        "prompts/review_explanation_project/v2.md",
+        0.26,
     ),
 }
 # What the twins' money ceilings were counted on (config/submission_paths.yaml):
@@ -330,6 +377,7 @@ _CHARS_PER_TOKEN = 3.5
 _TEXT_EVALUATION_TOKENS = 56_021
 _TEXT_EXPLANATION_TOKENS = 77_017
 _QWEN_REASONING_TOKENS = 10_000
+_REPLIES_TO_ANSWER_CHARS = 3_000
 _CRITERIA = 37
 _FLAG_IN_JSON = len(', "quote_from_base": true')
 
@@ -475,8 +523,9 @@ class TestTheProjectsOwnStages:
     def test_the_explanations_money_covers_its_dearest_attempts(
         self, config: PathConfig, registry: ModelRegistryConfig
     ) -> None:
-        """As above: both rungs, qwen's reasoning, and the flag of the
-        author's code on every criterion of the 37 not met."""
+        """As above: both rungs, qwen's reasoning, the flag of the author's
+        code on every criterion of the 37 not met, and the author's guide at
+        its bound (M-66)."""
         stage = config.stages["project_review_explanation"]
         assert isinstance(stage, ModelStage)
         tokens_in = (
@@ -486,14 +535,19 @@ class TestTheProjectsOwnStages:
                 "prompts/review_explanation/v2.md",
             )
             + math.ceil(_CRITERIA * _FLAG_IN_JSON / _CHARS_PER_TOKEN)
+            + _over(
+                "prompts/review_explanation_project/v2.md",
+                "prompts/review_explanation_project/v1.md",
+            )
+            + math.ceil(MAX_GUIDE_CHARS / _CHARS_PER_TOKEN)
         )
         qwen = _price(registry, "qwen3.7-max", tokens_in, 8_192)
         deepseek = _price(registry, "deepseek-flash", tokens_in, 8_192)
         reasoning = _price(registry, "qwen3.7-max", 0, _QWEN_REASONING_TOKENS)
         dearest = qwen + deepseek + reasoning
 
-        assert tokens_in == 78_079
-        assert dearest == pytest.approx(0.235526, abs=1e-6)
+        assert tokens_in == 87_295
+        assert dearest == pytest.approx(0.252115, abs=1e-6)
         assert dearest <= stage.ceilings.money_usd < dearest + 0.01
         # Both rungs stay reachable: the second fits in what the first leaves.
         assert stage.ceilings.money_usd - qwen >= deepseek

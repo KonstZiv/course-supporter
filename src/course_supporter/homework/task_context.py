@@ -8,7 +8,8 @@ source of truth for "what is the task?" rather than two copies of the query.
 A test is read differently: :func:`load_task_source_text` gives the text a
 test's questions are parsed from, joined without the separator the models get
 (mentor-rebuild task 07). :func:`load_task_openings` gives the beginning of
-that text for many tasks at once.
+that text for many tasks at once, :func:`load_task_contexts` what
+:func:`load_task_context` gives.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from sqlalchemy import func, literal, select
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from course_supporter.homework.task_text import stitch_task_text
+from course_supporter.homework.task_text import TaskTextStitcher
 from course_supporter.storage.orm import DocumentSegment, DocumentSummary
 
 TASK_OPENING_CHARS: Final = 8000
@@ -43,29 +44,57 @@ async def load_task_context(
     reaches here the summary normally exists; this stays tolerant as
     defense-in-depth.
     """
-    stmt = select(DocumentSummary).where(
-        DocumentSummary.authored_document_id == authored_document_id,
-        DocumentSummary.deleted_at.is_(None),
-        DocumentSummary.status == "ready",
-    )
-    result = await session.execute(stmt)
-    summary = result.scalar_one_or_none()
-    if summary is None:
-        return "", "", ""
-    text_stmt = (
-        select(DocumentSegment.content)
+    found = await load_task_contexts(session, [authored_document_id])
+    return found.get(authored_document_id, ("", "", ""))
+
+
+async def load_task_contexts(
+    session: AsyncSession, authored_document_ids: Collection[uuid.UUID]
+) -> dict[uuid.UUID, tuple[str, str, str]]:
+    """:func:`load_task_context` for many tasks at once — two queries for all.
+
+    A task that is not ingested yet is absent: having an entry here is having a
+    ready summary. No ids, no query.
+    """
+    if not authored_document_ids:
+        return {}
+    summaries = (
+        await session.execute(
+            select(
+                DocumentSummary.id,
+                DocumentSummary.authored_document_id,
+                DocumentSummary.title,
+                DocumentSummary.description,
+            ).where(
+                DocumentSummary.authored_document_id.in_(authored_document_ids),
+                DocumentSummary.deleted_at.is_(None),
+                DocumentSummary.status == "ready",
+            )
+        )
+    ).all()
+    # Budgeted stitch (task-code-materials commit 6): code segments are verbatim
+    # source files — the unguarded join would blow the mentor stages' context
+    # windows on project-sized tasks. Streamed: a course's worth of them is not
+    # held in memory, only what fits each task's budget.
+    texts = {row.id: TaskTextStitcher() for row in summaries}
+    segments = await session.stream(
+        select(DocumentSegment.document_summary_id, DocumentSegment.content)
         .where(
-            DocumentSegment.document_summary_id == summary.id,
+            DocumentSegment.document_summary_id.in_(texts),
             DocumentSegment.deleted_at.is_(None),
         )
-        .order_by(DocumentSegment.order)
+        .order_by(DocumentSegment.document_summary_id, DocumentSegment.order)
     )
-    text_result = await session.execute(text_stmt)
-    # Budgeted stitch (task-code-materials commit 6): code segments are
-    # verbatim source files — the unguarded join would blow the mentor
-    # stages' context windows on project-sized tasks.
-    task_text = stitch_task_text(text_result.scalars().all())
-    return summary.title or "", summary.description or "", task_text
+    async for summary_id, content in segments:
+        texts[summary_id].add(content)
+    return {
+        row.authored_document_id: (
+            row.title or "",
+            row.description or "",
+            texts[row.id].stitched(),
+        )
+        for row in summaries
+    }
 
 
 async def load_task_source_text(

@@ -1781,7 +1781,7 @@ async def _fail_the_submission(
     submission_id: uuid.UUID,
     exc: Exception,
     *,
-    release: Callable[[], Awaitable[None]] | None,
+    release: Callable[[], Awaitable[None]] | None = None,
 ) -> None:
     """Fail the submission the way today's body does (task 07, decision 15).
 

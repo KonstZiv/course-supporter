@@ -43,8 +43,10 @@ The rules (operator 2026-10-30, 2026-11-04, 2026-11-11, 2026-11-15):
       reserve it leaves is released, and the reservation keeps the real F. A
       review with no estimate row (or a row without P) has the price recovered
       from its reserve, ``floor(R x (1 + margin) / 2)``
-      (:func:`price_from_reserve`), and a WARNING; every other action is
-      bounded by R alone. An author with credit keeps the ledger's difference.
+      (:func:`price_from_reserve`), and a WARNING. A task preparation the
+      author asked for at a price (M-67) is bounded by that price too; every
+      other action by R alone. An author with credit keeps the ledger's
+      difference.
       The author's benefit applies first, inside the ledger.
     * Failure: the reserve is released whole, nothing is charged
       (:func:`fail`).
@@ -559,8 +561,12 @@ async def _charge_cap(
     reservation: BillingReservation,
     *,
     credit: bool,
+    agreed: int | None,
 ) -> int | None:
     """The most the payer is charged: P for a review of a payer without credit.
+
+    Another action has a cap only if its payer agreed to a price for it:
+    ``agreed`` (``agreed_price_units`` of :func:`finish`), again without credit.
 
     P is the estimate row's ``p_units`` (:func:`shown_price_units`) — the row
     the first start of the review wrote, whichever reserve a later start held;
@@ -570,12 +576,10 @@ async def _charge_cap(
     (a repeated end moves nothing, so there is nothing to bound and no WARNING
     to repeat).
     """
-    if (
-        reservation.action_kind != ActionKind.REVIEW.value
-        or credit
-        or reservation.state == ReservationState.SETTLED.value
-    ):
+    if credit or reservation.state == ReservationState.SETTLED.value:
         return None
+    if reservation.action_kind != ActionKind.REVIEW.value:
+        return agreed
     shown = await shown_price_units(session, ActionKind.REVIEW, reservation.action_key)
     if shown is not None:
         return shown
@@ -635,6 +639,7 @@ async def finish(
     tenant_id: uuid.UUID,
     course_node_id: uuid.UUID | None,
     student_id: uuid.UUID | None,
+    agreed_price_units: int | None = None,
     now: datetime | None = None,
 ) -> ledger.Settlement | None:
     """Settle the action's fact; ``None`` when there is nothing to settle.
@@ -646,6 +651,11 @@ async def finish(
     is ``platform_covered``, the reserve left is released, and the reservation
     records the real F. A repeated end with the same F finds the action
     settled and moves nothing — the cap is read, never applied twice.
+
+    ``agreed_price_units`` — the price a payer without credit agreed to for
+    this very work (M-67): the charge is at most that, ``min(F, it, R)``. The
+    reserve alone does not say it: R may be an earlier start's of the same
+    key, made at a higher price.
 
     Nothing is settled for an action whose start reserved nothing (charging
     was off then, or it is free) and for one whose reserve was released
@@ -686,7 +696,9 @@ async def finish(
             payer_source=source,
             rule_id=rule_id,
             excess_to_platform=not credit,
-            charge_cap=await _charge_cap(session, reservation, credit=credit),
+            charge_cap=await _charge_cap(
+                session, reservation, credit=credit, agreed=agreed_price_units
+            ),
             now=now or datetime.now(UTC),
         )
     except ActionAlreadySettledError as exc:

@@ -23,15 +23,19 @@ shows the database, not a stale object.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Collection
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, select, update
+from sqlalchemy import String, and_, cast, exists, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from course_supporter.criteria_list_state import CriteriaListState
-from course_supporter.storage.orm import TaskCriteriaList
+from course_supporter.storage.orm import AuthoredDocument, TaskCriteriaList
+
+_TASK_TYPE = cast(AuthoredDocument.task_type, String)
+"""The task's type as a list's row keeps it: a string, not the database's enum."""
 
 
 class TaskCriteriaListRepository:
@@ -59,6 +63,26 @@ class TaskCriteriaListRepository:
         )
         return (await self._session.execute(stmt)).scalar_one_or_none()
 
+    async def live_among(
+        self, authored_document_ids: Collection[uuid.UUID]
+    ) -> dict[uuid.UUID, TaskCriteriaList]:
+        """:meth:`get_live` for many tasks, by task — one query for a whole tree.
+
+        A task without a live row is absent. No ids, no query.
+        """
+        if not authored_document_ids:
+            return {}
+        stmt = (
+            select(TaskCriteriaList)
+            .where(
+                TaskCriteriaList.authored_document_id.in_(authored_document_ids),
+                TaskCriteriaList.deleted_at.is_(None),
+            )
+            .execution_options(populate_existing=True)
+        )
+        rows = (await self._session.execute(stmt)).scalars()
+        return {row.authored_document_id: row for row in rows}
+
     async def get_by_id(self, list_id: uuid.UUID) -> TaskCriteriaList | None:
         """Return one row whatever its state — what a waiting submission re-reads."""
         stmt = (
@@ -68,31 +92,41 @@ class TaskCriteriaListRepository:
         )
         return (await self._session.execute(stmt)).scalar_one_or_none()
 
-    async def get_latest_for_version(
-        self,
-        authored_document_id: uuid.UUID,
-        *,
-        source_content_hash: str,
-        source_task_type: str,
-    ) -> TaskCriteriaList | None:
-        """Return a task version's most recent row, history included (task 09b).
+    async def latest_attempts(
+        self, authored_document_ids: Collection[uuid.UUID]
+    ) -> dict[uuid.UUID, TaskCriteriaList]:
+        """The most recent row of each task's current version, history included.
 
-        What the author's reading asks while no list is in force: is one being
-        composed for this version, or did the last attempt fail — and why. A
-        failed attempt is history (never live), so :meth:`get_live` cannot say.
+        What the author's reading asks while no list is in force (task 09b): is
+        one being composed for this version, or did the last attempt fail — and
+        why. A failed attempt is history (never live), so :meth:`live_among`
+        cannot say. A version with no row is absent; one query, none without
+        ids.
         """
+        if not authored_document_ids:
+            return {}
         stmt = (
             select(TaskCriteriaList)
-            .where(
-                TaskCriteriaList.authored_document_id == authored_document_id,
-                TaskCriteriaList.source_content_hash == source_content_hash,
-                TaskCriteriaList.source_task_type == source_task_type,
+            .join(
+                AuthoredDocument,
+                and_(
+                    AuthoredDocument.id == TaskCriteriaList.authored_document_id,
+                    AuthoredDocument.content_hash
+                    == TaskCriteriaList.source_content_hash,
+                    TaskCriteriaList.source_task_type == _TASK_TYPE,
+                ),
             )
-            .order_by(TaskCriteriaList.created_at.desc(), TaskCriteriaList.id.desc())
-            .limit(1)
+            .where(TaskCriteriaList.authored_document_id.in_(authored_document_ids))
+            .distinct(TaskCriteriaList.authored_document_id)
+            .order_by(
+                TaskCriteriaList.authored_document_id,
+                TaskCriteriaList.created_at.desc(),
+                TaskCriteriaList.id.desc(),
+            )
             .execution_options(populate_existing=True)
         )
-        return (await self._session.execute(stmt)).scalar_one_or_none()
+        rows = (await self._session.execute(stmt)).scalars()
+        return {row.authored_document_id: row for row in rows}
 
     async def claim(
         self,
@@ -289,6 +323,76 @@ class TaskCriteriaListRepository:
         marked = (await self._session.execute(stmt)).scalar_one_or_none()
         await self._session.flush()
         return marked is not None
+
+    async def replace_ready(
+        self,
+        list_id: uuid.UUID,
+        *,
+        form_version: int,
+        criteria: list[dict[str, Any]],
+        contradictions: list[str],
+        concepts_in_input: bool,
+        dropped_concept_count: int,
+        input_fingerprint: str,
+        now: datetime | None = None,
+    ) -> uuid.UUID | None:
+        """Put a new ready list in the place of the live one (M-67).
+
+        The old row is released and the new one inserted in the caller's one
+        transaction, for the version the old row is of. Conditional on what the
+        caller read before composing: the row is still the task's live ready
+        list, and the task still has the row's content hash and type. Otherwise
+        nothing is written.
+
+        Args:
+            list_id: The live ``ready`` row the new list was composed beside.
+            form_version: The criterion form of the new list.
+            criteria: See :meth:`mark_ready`, as the four fields below.
+            now: Override for the old row's soft-delete timestamp (testing).
+
+        Returns:
+            The new row's id, or None if something has moved.
+        """
+        still_current = exists().where(
+            AuthoredDocument.id == TaskCriteriaList.authored_document_id,
+            AuthoredDocument.deleted_at.is_(None),
+            AuthoredDocument.content_hash == TaskCriteriaList.source_content_hash,
+            TaskCriteriaList.source_task_type == _TASK_TYPE,
+        )
+        release = (
+            update(TaskCriteriaList)
+            .where(
+                TaskCriteriaList.id == list_id,
+                TaskCriteriaList.deleted_at.is_(None),
+                TaskCriteriaList.state == CriteriaListState.READY.value,
+                still_current,
+            )
+            .values(deleted_at=now or datetime.now(UTC))
+            .returning(
+                TaskCriteriaList.authored_document_id,
+                TaskCriteriaList.source_content_hash,
+                TaskCriteriaList.source_task_type,
+            )
+            .execution_options(synchronize_session=False)
+        )
+        old = (await self._session.execute(release)).one_or_none()
+        if old is None:
+            return None
+        new = TaskCriteriaList(
+            authored_document_id=old.authored_document_id,
+            source_content_hash=old.source_content_hash,
+            source_task_type=old.source_task_type,
+            state=CriteriaListState.READY.value,
+            form_version=form_version,
+            criteria=criteria,
+            contradictions=contradictions,
+            concepts_in_input=concepts_in_input,
+            dropped_concept_count=dropped_concept_count,
+            input_fingerprint=input_fingerprint,
+        )
+        self._session.add(new)
+        await self._session.flush()
+        return new.id
 
     async def mark_failed(
         self,

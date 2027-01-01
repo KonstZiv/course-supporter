@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -640,6 +640,59 @@ class HomeworkRepository:
         )
         result = await self._session.execute(stmt)
         return list(result.scalars().all())
+
+    async def count_held_for_criteria(
+        self, *, tenant_id: uuid.UUID, authored_document_ids: Collection[uuid.UUID]
+    ) -> dict[uuid.UUID, int]:
+        """How many revisions :meth:`held_for_criteria` finds for each task.
+
+        A task nobody waits for is absent. One query for a whole tree, none
+        without ids.
+        """
+        if not authored_document_ids:
+            return {}
+        stmt = (
+            select(HomeworkSubmission.authored_document_id, func.count())
+            .where(
+                HomeworkSubmission.tenant_id == tenant_id,
+                HomeworkSubmission.authored_document_id.in_(authored_document_ids),
+                HomeworkSubmission.status == "awaiting_criteria",
+                HomeworkSubmission.deleted_at.is_(None),
+            )
+            .group_by(HomeworkSubmission.authored_document_id)
+        )
+        return dict((await self._session.execute(stmt)).tuples().all())
+
+    async def count_reviewed_by(
+        self,
+        *,
+        tenant_id: uuid.UUID,
+        authored_document_id: uuid.UUID,
+        criteria_layer: str,
+        criteria_source_id: uuid.UUID,
+    ) -> int:
+        """How many live revisions of the task got a review by this list (M-67).
+
+        The list is named as a verdict names it: its layer and its row.
+        """
+        judged_by_it = exists().where(
+            SubmissionCriterionVerdict.submission_id == HomeworkSubmission.id,
+            SubmissionCriterionVerdict.tenant_id == tenant_id,
+            SubmissionCriterionVerdict.criteria_layer == criteria_layer,
+            SubmissionCriterionVerdict.criteria_source_id == criteria_source_id,
+        )
+        count = await self._session.scalar(
+            select(func.count())
+            .select_from(HomeworkSubmission)
+            .where(
+                HomeworkSubmission.tenant_id == tenant_id,
+                HomeworkSubmission.authored_document_id == authored_document_id,
+                HomeworkSubmission.status.in_(ATTEMPT_STATUSES),
+                HomeworkSubmission.deleted_at.is_(None),
+                judged_by_it,
+            )
+        )
+        return count or 0
 
     async def get_owned(
         self,

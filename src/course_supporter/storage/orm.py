@@ -498,6 +498,7 @@ class AuthoredDocument(SoftDeleteMixin, Base):
             "audio",
             "code",
             "test_object",
+            "data",
             name="source_type_enum",
             create_type=False,
         )

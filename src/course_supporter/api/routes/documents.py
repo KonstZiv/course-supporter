@@ -94,9 +94,20 @@ from course_supporter.language import (
     LanguageNotAllowedError,
     normalize_and_validate,
 )
-from course_supporter.models.source import AssignmentType, MaterialRole, SourceType
+from course_supporter.models.source import (
+    AssignmentType,
+    MaterialPurpose,
+    MaterialRole,
+    SourceType,
+)
 from course_supporter.normalizer import manifest_from_jsonb
 from course_supporter.security import AUTHORED_POLICY, run_stage1
+from course_supporter.security.data_files import (
+    DATA_FILE_MAX_BYTES,
+    check_data_file_content,
+    check_data_file_name,
+    check_data_file_size,
+)
 from course_supporter.security.exceptions import (
     ErrorCategory,
     SecurityRejectedError,
@@ -599,8 +610,9 @@ def _test_file_not_yaml() -> HTTPException:
     )
 
 
-def _test_object_refusal(code: str, details: str) -> HTTPException:
-    """A change a test written in the system does not take (PRE-FLIGHT 7.3)."""
+def _kind_refusal(code: str, details: str) -> HTTPException:
+    """A request this kind of material does not take: a test written in the
+    system (PRE-FLIGHT 7.3) or a data file."""
     return HTTPException(status_code=422, detail={"code": code, "details": details})
 
 
@@ -717,6 +729,97 @@ async def _create_written_test_from_file(
     return AuthoredDocumentCreateResponse.model_validate(document)
 
 
+# ── A data file of a task ──
+
+
+def _data_is_not_a_task() -> HTTPException:
+    return _kind_refusal(
+        "DATA_IS_NOT_A_TASK",
+        "a data file is no task and takes no task_type; add it after its task",
+    )
+
+
+def _data_not_processed() -> HTTPException:
+    return _kind_refusal(
+        "DATA_NOT_PROCESSED",
+        "a data file is never processed: it is ready as soon as it is added",
+    )
+
+
+async def _create_data_file(
+    *,
+    session: AsyncSession,
+    s3: S3Client,
+    tenant: TenantContext,
+    node_id: uuid.UUID,
+    file: UploadFile | None,
+    source_url: str | None,
+    filename: str | None,
+    material_role: MaterialRole,
+    task_type: AssignmentType | None,
+) -> AuthoredDocumentCreateResponse:
+    """``source_type=data`` of the multipart route: a file and nothing else."""
+    if task_type is not None:
+        raise _data_is_not_a_task()
+    if file is None or source_url is not None:
+        raise _kind_refusal(
+            "DATA_IS_A_FILE", "a data file is uploaded as a file, not given by a link"
+        )
+    await _require_node_for_tenant(session, tenant.tenant_id, node_id)
+    # The name the student saves the file under is the one checked.
+    name = filename or file.filename or ""
+    try:
+        check_data_file_name(name)
+        content = await file.read(DATA_FILE_MAX_BYTES + 1)
+        await asyncio.to_thread(check_data_file_content, content)
+    except SecurityRejectedError as exc:
+        raise security_rejected(exc) from exc
+    await file.seek(0)
+    url, _ = await s3.upload_smart(
+        stream=upload_file_chunks(file),
+        key=f"{node_id}/{uuid.uuid4()}/{sanitize_s3_key(name)}",
+        content_type=file.content_type or "application/octet-stream",
+        file_size=file.size,
+    )
+    return await _save_data_file(
+        session,
+        node_id,
+        url=url,
+        name=name,
+        content=content,
+        material_role=material_role,
+    )
+
+
+async def _save_data_file(
+    session: AsyncSession,
+    node_id: uuid.UUID,
+    *,
+    url: str,
+    name: str,
+    content: bytes,
+    material_role: MaterialRole,
+) -> AuthoredDocumentCreateResponse:
+    """The material of a stored data file: ready at once, with no job.
+
+    Named by its file (no ``title``), ``purpose`` ``task_data``. It has no
+    language: nobody reads it as a text.
+    """
+    document = await AuthoredDocumentRepository(session).create(
+        node_id=node_id,
+        source_type=SourceType.DATA,
+        source_url=url,
+        filename=name,
+        material_role=material_role,
+        purpose=MaterialPurpose.TASK_DATA,
+        raw_hash=hashlib.sha256(content).hexdigest(),
+        raw_size_bytes=len(content),
+    )
+    await session.commit()
+    logger.info("data_file_added", document_id=str(document.id), node_id=str(node_id))
+    return AuthoredDocumentCreateResponse.model_validate(document)
+
+
 @router.post("/nodes/{node_id}/documents", status_code=201)
 async def create_document(
     node_id: uuid.UUID,
@@ -728,7 +831,7 @@ async def create_document(
         SourceType,
         Form(
             description="Document type: video, presentation, text, web, "
-            "audio, or code.",
+            "audio, code, or data (a file the student's program reads).",
         ),
     ],
     material_role: Annotated[
@@ -759,7 +862,8 @@ async def create_document(
                 "File upload (multipart). Accepted formats: "
                 "presentation (pdf, pptx), text (md, txt, docx, html), "
                 "video (mp4, webm, mkv, avi), audio (mp3, wav, m4a, ogg, "
-                "flac), code (source files or a .zip project archive). "
+                "flac), code (source files or a .zip project archive), "
+                "data (csv, json, geojson, log, txt; up to 10 MB). "
                 "Required if source_url is not provided."
             ),
         ),
@@ -793,9 +897,27 @@ async def create_document(
     07b): its draft, no storage write, no job, ``job_id: null``; any other file
     or a link with that task type is 422 ``TEST_FILE_NOT_YAML``. A request
     naming ``source_type=test_object`` is 422 ``TEST_OBJECT_SOURCE_RESERVED``.
+
+    ``source_type=data`` is a file the student's program reads: ready at once,
+    ``job_id: null``, ``purpose: task_data``, named by its file. Its own list of
+    extensions, up to 10 MB, a text; nothing else of it is checked. A link is
+    422 ``DATA_IS_A_FILE``, a ``task_type`` 422 ``DATA_IS_NOT_A_TASK``;
+    ``language`` is not read.
     """
     if source_type == SourceType.TEST_OBJECT:
         raise _test_object_source_reserved()
+    if source_type == SourceType.DATA:
+        return await _create_data_file(
+            session=session,
+            s3=s3,
+            tenant=tenant,
+            node_id=node_id,
+            file=file,
+            source_url=source_url,
+            filename=filename,
+            material_role=material_role,
+            task_type=task_type,
+        )
     if source_url is None and file is None:
         raise HTTPException(
             status_code=422,
@@ -1046,7 +1168,12 @@ async def get_upload_url(
     # clear-cut bad extensions before client uploads MB+ of rejected
     # content — UX parity with legacy hand-rolled ext check.
     upload_ext = extension_of(body.filename)
-    if upload_ext not in AUTHORED_POLICY.allowed_extensions:
+    if body.source_type == SourceType.DATA:
+        try:
+            check_data_file_name(body.filename)
+        except SecurityRejectedError as exc:
+            raise security_rejected(exc) from exc
+    elif upload_ext not in AUTHORED_POLICY.allowed_extensions:
         raise HTTPException(
             status_code=400,
             detail={
@@ -1094,11 +1221,14 @@ async def confirm_upload(
     and enqueues ingestion. A test is not confirmed here (task 07b): the
     upload is already stored, and a test's YAML is not — 422
     ``TEST_FILE_NOT_YAML``, and ``TEST_OBJECT_SOURCE_RESERVED`` for a request
-    naming ``source_type=test_object``, both before storage is read.
+    naming ``source_type=test_object``, both before storage is read. A data
+    file is checked and answered as in ``create_document``: no job.
     """
     await _require_node_for_tenant(session, tenant.tenant_id, node_id)
     if body.source_type == SourceType.TEST_OBJECT:
         raise _test_object_source_reserved()
+    if body.source_type == SourceType.DATA and body.task_type is not None:
+        raise _data_is_not_a_task()
     if body.task_type == AssignmentType.TEST:
         raise _test_file_not_yaml()
 
@@ -1121,6 +1251,23 @@ async def confirm_upload(
 
     try:
         actual_filename = body.filename or body.key.rsplit("/", 1)[-1]
+
+        if body.source_type == SourceType.DATA:
+            try:
+                check_data_file_name(actual_filename)
+                check_data_file_size(head_response["ContentLength"])
+                data = await s3.get_object(body.key)
+                await asyncio.to_thread(check_data_file_content, data)
+            except SecurityRejectedError as exc:
+                raise security_rejected(exc) from exc
+            return await _save_data_file(
+                session,
+                node_id,
+                url=s3.get_object_url(body.key),
+                name=actual_filename,
+                content=data,
+                material_role=body.material_role,
+            )
 
         # KD-2.1-D — full Stage 1 on the confirm_upload path. Mirrors the
         # multipart create_document Stage 1 block (``run_stage1`` in a worker
@@ -1586,7 +1733,8 @@ async def update_document(
     ``educational`` is 422 ``TEST_OBJECT_ROLE_FIXED`` (task 07c), a ``title``
     of ``null`` is 422 ``TEST_FIELD_INVALID``, as a test's file without a name
     is: it has no summary to be called by. No other material becomes a test by
-    ``task_type: test`` — 422 ``TEST_IS_AN_OBJECT``.
+    ``task_type: test`` — 422 ``TEST_IS_AN_OBJECT``. A data file takes no
+    ``task_type`` but ``null``: 422 ``DATA_IS_NOT_A_TASK``.
     """
     document_repo = AuthoredDocumentRepository(session)
     node_repo = CourseNodeRepository(session)
@@ -1613,7 +1761,7 @@ async def update_document(
             document.source_type == SourceType.TEST_OBJECT.value
             and body.material_role != MaterialRole.EDUCATIONAL
         ):
-            raise _test_object_refusal(
+            raise _kind_refusal(
                 "TEST_OBJECT_ROLE_FIXED",
                 "a test written in the system is always educational; hide it instead",
             )
@@ -1626,15 +1774,18 @@ async def update_document(
         # a test is written in the system (task 07b, PRE-FLIGHT 7.3).
         if document.source_type == SourceType.TEST_OBJECT.value:
             if body.task_type != AssignmentType.TEST:
-                raise _test_object_refusal(
+                raise _kind_refusal(
                     "TEST_OBJECT_TYPE_FIXED",
                     "a test written in the system stays a test; hide it instead",
                 )
+        elif document.source_type == SourceType.DATA.value:
+            if body.task_type is not None:
+                raise _data_is_not_a_task()
         elif (
             body.task_type == AssignmentType.TEST
             and document.task_type != AssignmentType.TEST.value
         ):
-            raise _test_object_refusal(
+            raise _kind_refusal(
                 "TEST_IS_AN_OBJECT",
                 "a test is written in the system — by its route or a YAML file "
                 "— not made one by a flag on another material",
@@ -1898,11 +2049,13 @@ async def retry_document(
             detail="Document has been deleted; retry is no longer available.",
         )
     if document.source_type == SourceType.TEST_OBJECT.value:
-        raise _test_object_refusal(
+        raise _kind_refusal(
             "TEST_OBJECT_NOT_PROCESSED",
             "a test written in the system is never processed: there is nothing "
             "to retry",
         )
+    if document.source_type == SourceType.DATA.value:
+        raise _data_not_processed()
 
     if not force and document.state != "error":
         raise HTTPException(
@@ -2013,11 +2166,13 @@ async def confirm_file_roles(
             detail="Document has been deleted; confirmation is no longer available.",
         )
     if document.source_type == SourceType.TEST_OBJECT.value:
-        raise _test_object_refusal(
+        raise _kind_refusal(
             "TEST_OBJECT_NOT_PROCESSED",
             "a test written in the system is never processed: it has no file "
             "roles to confirm",
         )
+    if document.source_type == SourceType.DATA.value:
+        raise _data_not_processed()
 
     proposal = (document.file_roles or {}).get("proposal") or {}
     # (1) digest gate — an absent proposal has a null digest, so a stale or

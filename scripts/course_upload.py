@@ -14,6 +14,8 @@ Usage (from the repository root)::
     uv run python -m scripts.course_upload upload  course.yaml --section 01 [--execute]
     uv run python -m scripts.course_upload publish course.yaml --section 01 [--execute]
     uv run python -m scripts.course_upload status  course.yaml [--section 01]
+    uv run python -m scripts.course_upload criteria course.yaml --section 01
+                                                    [--scope changed] [--execute]
 
     --api URL         default $COURSE_SUPPORTER_API; https (http: localhost only)
     --course ID       the course, when it exists already
@@ -26,7 +28,13 @@ is never an argument, never printed and never written to the state.
 
 Nothing is written to the server without ``--execute``: ``upload`` then shows
 the plan and the price of every new material, ``publish`` the price of every
-test.
+test, ``criteria`` what the tasks are checked by and what composing it costs.
+
+``criteria`` is about the section and the sections inside it. ``--scope`` is the
+lists to compose: ``missing`` (the default) — the tasks without criteria;
+``changed`` — those whose guide or section's description has changed since.
+They are composed one after another, 2 or 3 minutes each: run the command again
+without ``--execute`` to see where they stand.
 
 The list (paths are relative to it; a section or material ``key`` is unique in
 the whole file)::
@@ -145,7 +153,7 @@ class RefusedError(StopError):
 
     def __init__(self, status: int, code: str | None, details: str) -> None:
         super().__init__(f"сервер відмовив: {status} {code or ''} {details}")
-        self.status, self.details = status, details
+        self.status, self.code, self.details = status, code, details
 
 
 # ── The list ───────────────────────────────────────────────────────
@@ -965,6 +973,44 @@ class Work:
                 cost = unknown if units is None else f"{units} юнітів"
                 self.say(f"+ {key}: буде опубліковано, {cost}")
 
+    async def criteria(self, section: Section) -> None:
+        """What the tasks are checked by; with ``--execute`` compose ``--scope``."""
+        await self.course_id()
+        if (node_id := self.state.sections.get(section.key)) is None:
+            raise StopError(f"розділ «{section.key}» ще не завантажено")
+        url = f"/nodes/{node_id}/criteria"
+        found = await self.api.call("GET", url)
+        self.say(
+            f"Розділ {section.key} «{section.title}»: завдань {len(found['tasks'])}"
+        )
+        for task in found["tasks"]:
+            self.say(f"  «{task['title']}»: {_criteria_state(task)}")
+        for scope, words in _SCOPES.items():
+            there = found[scope]
+            self.say(f"{words}: {there['count']}, {_units(there['price_units'])}")
+        self.say(f"Складається зараз: {found['composing']}")
+        if found["charging_enabled"]:
+            self.say(f"Залишок: {_units(found['available_units'])}")
+        else:
+            self.say("З рахунка не списується")
+        if not self.execute:
+            return
+        params = {"scope": self.args.scope}
+        # What was printed above is what the author agrees to pay at most.
+        if (units := found[self.args.scope]["price_units"]) is not None:
+            params["shown_price_units"] = units
+        try:
+            done = await self.api.call("POST", f"{url}/compose", params=params)
+        except RefusedError as exc:
+            if why := _COMPOSE_REFUSED.get(exc.code or ""):
+                raise StopError(why) from exc
+            raise
+        self.say(f"+ у черзі: {len(done['queued'])}, {_units(done['price_units'])}")
+        titles = {task["document_id"]: task["title"] for task in found["tasks"]}
+        for skipped in done["skipped"]:
+            name = titles.get(skipped["document_id"], skipped["document_id"])
+            self.say(f"! «{name}» пропущено: {_SKIPPED[skipped['reason']]}")
+
     async def status(self, section: Section) -> None:
         found = await self.uploaded(section)
         documents = found or {}
@@ -1030,6 +1076,43 @@ def _progress(document: Node) -> tuple[bool, str]:
     return False, f"обробляється ({document['processing_phase']})"
 
 
+_SCOPES: Final = {"missing": "Без критеріїв", "changed": "Застаріли"}
+_SKIPPED: Final = {
+    "composing": "уже складається",
+    "task_busy": "із завданням іде інша робота",
+    "task_not_ready": "завдання ще не оброблено",
+    "author_edit": "діє правка автора, новий перелік — кнопкою завдання в панелі",
+}
+_COMPOSE_REFUSED: Final = {
+    "price_changed": (
+        "ціна змінилася, тож нічого не запущено: запустіть команду ще раз — "
+        "спершу без --execute, щоб побачити нову ціну"
+    ),
+    "insufficient_units": "бракує юнітів, нічого не запущено: ціна й залишок вище",
+}
+
+
+def _units(units: int | None) -> str:
+    return "ціна невідома" if units is None else f"{units} юнітів"
+
+
+def _criteria_state(task: Node) -> str:
+    """Where the criteria of one task stand, and what composing them costs."""
+    if task["status"] == "composing" or task["composing_again"]:
+        return "складаються"
+    if task["status"] != "ready":
+        reason = f" ({task['reason_code']})" if task["reason_code"] else ""
+        return f"немає{reason}, {_units(task['compose_price_units'])}"
+    if task["author_edit"]:
+        state = "діє правка автора"
+    elif task["input_changed"]:
+        state = f"застаріли, {_units(task['compose_price_units'])}"
+    else:
+        state = "є"
+    failed = task["again_reason_code"]
+    return f"{state}; скласти заново не вдалося ({failed})" if failed else state
+
+
 # ── Running ────────────────────────────────────────────────────────
 
 
@@ -1059,7 +1142,7 @@ def build_parser() -> argparse.ArgumentParser:
     """The command line (module docstring)."""
     parser = argparse.ArgumentParser(description="Upload a course from a list")
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("check", "upload", "publish", "status"):
+    for name in ("check", "upload", "publish", "status", "criteria"):
         # No abbreviations: ``--e`` must not be read as ``--execute``.
         p = sub.add_parser(name, allow_abbrev=False)
         p.add_argument("manifest", type=Path)
@@ -1072,6 +1155,8 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "status":
             continue
         p.add_argument("--execute", action="store_true")
+        if name == "criteria":
+            p.add_argument("--scope", choices=_SCOPES, default="missing")
         if name == "upload":
             course.add_argument("--create-course", action="store_true")
             p.add_argument("--adopt", action="append", default=[], type=_binding)
@@ -1095,7 +1180,8 @@ async def run(
 
     try:
         wanted = getattr(args, "section", None)
-        course = load_list(args.manifest, wanted, check_files=args.command != "status")
+        reads_files = args.command not in ("status", "criteria")
+        course = load_list(args.manifest, wanted, check_files=reads_files)
         sections = [s for s in course.every_section() if wanted in (None, s.key)]
         if not sections:
             raise ListError(f"у переліку немає розділу «{wanted}»")

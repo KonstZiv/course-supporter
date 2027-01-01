@@ -80,6 +80,7 @@ import asyncio
 import uuid
 from dataclasses import dataclass, replace
 from decimal import Decimal
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 import structlog
@@ -139,7 +140,7 @@ from course_supporter.storage.remark_comment_repository import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Awaitable, Callable, Sequence
     from pathlib import Path
 
     from arq import Retry
@@ -354,20 +355,18 @@ async def run_new_path_if_switched(
             raise
         except Exception as exc:
             await session.rollback()
-            if await _fail_the_submission(session_factory, submission_id, exc):
-                # The reserve goes back at once, not at the nightly release of
-                # hanging reserves (BIL-E): a failure is charged nothing. Only
-                # a submission that did fail here: a review that was already
-                # complete keeps its reserve for its settlement (M-47, P5).
-                await _release_after_failure(
-                    port,
-                    SubmissionContext(
-                        tenant_id=tenant_id,
-                        student_id=student_id,
-                        submission_id=submission_id,
-                        path_key=choice.key,
-                    ),
-                )
+            holder = SubmissionContext(
+                tenant_id=tenant_id,
+                student_id=student_id,
+                submission_id=submission_id,
+                path_key=choice.key,
+            )
+            await _fail_the_submission(
+                session_factory,
+                submission_id,
+                exc,
+                release=partial(_release_after_failure, port, holder),
+            )
             raise
     return True
 
@@ -389,20 +388,18 @@ async def fail_before_the_run(
     async with session_factory() as session:
         submission = await HomeworkRepository(session).get_by_id(submission_id)
         resumed = await load_checkpoint(session, submission_id)
-    if not await _fail_the_submission(session_factory, submission_id, exc):
-        return
-    if submission is None or resumed is None:
-        return
-    port = funds_port if funds_port is not None else build_funds_port(session_factory)
-    await _release_after_failure(
-        port,
-        SubmissionContext(
+    release: Callable[[], Awaitable[None]] | None = None
+    if submission is not None and resumed is not None:
+        port = funds_port or build_funds_port(session_factory)
+        holder = SubmissionContext(
             tenant_id=submission.tenant_id,
             student_id=submission.student_id,
             submission_id=submission_id,
             path_key=resumed.path_key,
-        ),
-    )
+        )
+        release = partial(_release_after_failure, port, holder)
+
+    await _fail_the_submission(session_factory, submission_id, exc, release=release)
 
 
 async def _release_after_failure(port: FundsPort, context: SubmissionContext) -> None:
@@ -1783,7 +1780,9 @@ async def _fail_the_submission(
     session_factory: async_sessionmaker[AsyncSession],
     submission_id: uuid.UUID,
     exc: Exception,
-) -> bool:
+    *,
+    release: Callable[[], Awaitable[None]] | None,
+) -> None:
     """Fail the submission the way today's body does (task 07, decision 15).
 
     In a fresh session, the body's own having been rolled back: ``failed`` with
@@ -1796,8 +1795,11 @@ async def _fail_the_submission(
     failure. The caller re-raises, so the seam fails the job
     (``api/tasks.py``, the contract of today's body).
 
-    Returns whether the submission was failed here, so the caller releases
-    the reserve of a failure only.
+    ``release`` gives back the reserve, at once and not at the nightly release
+    of hanging reserves (BIL-E): a failure is charged nothing. Only of a
+    submission that did fail here: a review that was already complete keeps its
+    reserve for its settlement (M-47, P5). It goes before the webhook, whose
+    receiver may answer so slowly that ARQ's own term ends meanwhile.
     """
     code = exc.code if isinstance(exc, ResultNotBuiltError) else PATH_FAILED
     log = logger.bind(submission_id=str(submission_id), code=code)
@@ -1817,18 +1819,19 @@ async def _fail_the_submission(
         current = await hw_repo.get_by_id(submission_id)
         if current is not None and current.status in _REVIEW_GIVEN:
             log.warning("path_failed_status_skipped", status=current.status)
-            return False
+            return
         try:
             await hw_repo.update_status(submission_id, "failed", error_message=code)
         except ValueError as status_exc:
             log.warning("path_failed_status_skipped", reason=str(status_exc))
-            return False
+            return
         await session.commit()
+        if release is not None:
+            await release()
         try:
             await _notify_failed(session, submission_id, reason=code)
         except Exception:
             log.warning("path_failed_webhook_skipped", exc_info=True)
-    return True
 
 
 async def _notify_failed(

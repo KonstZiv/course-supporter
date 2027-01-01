@@ -360,6 +360,36 @@ async def test_a_term_that_ends_inside_a_query_gives_the_connection_back(
     assert still == 0
 
 
+async def test_a_slow_webhook_does_not_hold_the_reserve(
+    session_factory: Factory,
+    journal: dict[str, Any],
+    arq_redis: ArqRedis,
+    tmp_path: Path,
+) -> None:
+    """The reserve goes back before the caller is told: it may answer slowly."""
+    await reentry._buy(session_factory, journal["student_account"], 10_000)
+    router = _SilentModel(session_factory)
+    await _queue_it(session_factory, arq_redis, journal)
+    ctx = e2e._ctx(session_factory, router, e2e._answers(tmp_path))
+    told: list[str] = []
+
+    async def never_answers(*_: Any, reason: str) -> None:
+        told.append(reason)
+        await asyncio.sleep(600)
+
+    with (
+        _term(2),
+        _wired(journal["port"]),
+        patch(_RUNNER + "_notify_failed", new=never_answers),
+    ):
+        async with _worker(ctx, arq_term=4) as worker:
+            await worker.async_run()
+
+    assert told, "the webhook was being sent when ARQ's term ended"
+    _, submission, reserve = await _ended(session_factory, journal)
+    assert (submission, reserve) == ("failed", "released")
+
+
 async def test_after_a_failed_run_the_same_work_is_reviewed_as_usual(
     session_factory: Factory,
     journal: dict[str, Any],

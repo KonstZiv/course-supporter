@@ -65,8 +65,8 @@ async def _reconcile_orphaned_in_flight_jobs(
       live ARQ key, so it is never reconciled — the same liveness rule that
       protects a running ``active`` job.
     * ``not_found`` / ``complete`` on every queue (or no ``arq_job_id``) → ARQ has
-      no live handle → transition the Job to ``failed`` so the single-worker queue
-      is unblocked and the stranded job becomes visible instead of a spinner.
+      no live handle → transition the Job to ``failed`` so the stranded job
+      becomes visible instead of a spinner.
       ONE exception (mentor-rebuild task 03): a homework job carrying a
       submission-path checkpoint is re-dispatched instead, because it can be
       continued from where it stopped rather than started again.

@@ -36,17 +36,12 @@ The rules (operator 2026-10-30, 2026-11-04, 2026-11-11, 2026-11-15):
       call (:func:`_facts_usd`, the owner 2026-12-31), in units
       (:func:`fact_of`) — is settled (:func:`finish`). A payer without
       credit (every student, an author without credit) is charged at most the
-      reserve R; the excess is ``platform_covered``. A review is also never
-      charged more than the price P the payer was shown before it
-      (:func:`shown_price_units`, operator 2026-12-19, variant A): the charge
-      is ``min(F, P, R)``, the excess over it is ``platform_covered``, the
-      reserve it leaves is released, and the reservation keeps the real F. A
-      review with no estimate row (or a row without P) has the price recovered
-      from its reserve, ``floor(R x (1 + margin) / 2)``
-      (:func:`price_from_reserve`), and a WARNING. A task preparation the
-      author asked for at a price (M-67) is bounded by that price too; every
-      other action by R alone. An author with credit keeps the ledger's
-      difference.
+      price P of the action and its reserve R: ``min(F, P, R)``, whatever the
+      action (a review — operator 2026-12-19, variant A; every other one — the
+      owner 2027-01-01). The excess is ``platform_covered``, the reserve the
+      charge leaves is released, and the reservation keeps the real F. Where P
+      is read from: :func:`_charge_cap`. An author with credit is charged the
+      whole F and keeps the ledger's difference.
       The author's benefit applies first, inside the ledger.
     * Failure: the reserve is released whole, nothing is charged
       (:func:`fail`).
@@ -233,19 +228,19 @@ def ceiling_units(ceiling_usd: Decimal) -> int:
     return int((ceiling_usd * k).to_integral_value(rounding=ROUND_CEILING))
 
 
-def key_explanation_price(e_usd: Decimal) -> int:
+def key_explanation_price(e_usd: Decimal | None) -> int:
     """P of the explanations of a test's key: ``min(price_of(E), N)``.
 
     N — the ceiling of the work (``KEY_EXPLANATION_CEILING_USD``), the cap of
-    its reserve and so of what an author without credit is charged. E counts
-    the model's longest answer, far above a usual one: without the cap P would
-    ask such an author to have units that can never be charged (the owner,
-    2026-12-31). The one price for whoever shows it or checks the threshold by
-    it; E, the reserve and the estimate row (its ``p_units`` too) stay the
-    run's own.
+    its reserve; the price itself when there is no E. E counts the model's
+    longest answer, far above a usual one: without the cap P would ask an
+    author without credit to have units that can never be charged (the owner,
+    2026-12-31). The one price for whoever shows it, checks the threshold by it
+    or bounds the charge by it; E, the reserve and the estimate row (its
+    ``p_units`` too) stay the run's own.
     """
-    ceiling = Decimal(str(KEY_EXPLANATION_CEILING_USD))
-    return min(price_of(e_usd), ceiling_units(ceiling))
+    ceiling = ceiling_units(Decimal(str(KEY_EXPLANATION_CEILING_USD)))
+    return ceiling if e_usd is None else min(price_of(e_usd), ceiling)
 
 
 def reserve_request(e_usd: Decimal, ceiling_usd: Decimal | None) -> int:
@@ -522,14 +517,15 @@ async def shown_price_units(
 ) -> int | None:
     """The price P the payer was shown for the action: its estimate row's ``p_units``.
 
-    Not of a key's explanations: their row keeps the estimate of the run, and
-    the price shown is capped (:func:`key_explanation_price`).
+    The action's first start writes the row and a later one leaves it
+    (``cost_estimate/shadow.py``), so this is the price of that start. Not of a
+    key's explanations: their row keeps the estimate of the run, and the price
+    shown is capped (:func:`key_explanation_price`).
 
     ``None`` when there is no row or it has no P (no rate was set). A review
     whose estimate fell to the ceiling normally has no row: the failure that
     made its E ``None`` stops the shadow estimate too, which writes nothing and
-    logs ``cost_estimate_failed``. The cap of such a review is derived from its
-    reserve (:func:`price_from_reserve`).
+    logs ``cost_estimate_failed``.
     """
     p_units = await session.scalar(
         select(ActionCostEstimate.p_units).where(
@@ -546,7 +542,7 @@ def price_from_reserve(reserved_units: int) -> int:
     The reserve is ``ceil(2E x K)`` and the price ``ceil(E x (1 + margin) x K)``;
     rounding down makes this never more than the price the payer was shown, so
     the cap stays a ceiling of what they were told (operator 2026-12-19). It is
-    the cap of a review that has no estimate row.
+    the cap of an action that has no estimate row.
     """
     margin = get_estimate_settings().margin
     return int(
@@ -563,28 +559,27 @@ async def _charge_cap(
     credit: bool,
     agreed: int | None,
 ) -> int | None:
-    """The most the payer is charged: P for a review of a payer without credit.
+    """The most a payer without credit is charged: the price P of the action.
 
-    Another action has a cap only if its payer agreed to a price for it:
-    ``agreed`` (``agreed_price_units`` of :func:`finish`), again without credit.
-
-    P is the estimate row's ``p_units`` (:func:`shown_price_units`) — the row
-    the first start of the review wrote, whichever reserve a later start held;
-    without one, :func:`price_from_reserve` of the reservation, with a WARNING
-    ``billing_review_cap_from_reserve``. ``None`` — no cap beyond the reserve:
-    any other action, an author with credit, and an action already settled
-    (a repeated end moves nothing, so there is nothing to bound and no WARNING
-    to repeat).
+    P is ``agreed`` (``agreed_price_units`` of :func:`finish`) where the caller
+    knows the price; else the estimate row's ``p_units``
+    (:func:`shown_price_units`), whichever reserve a later start held; without
+    a row, :func:`price_from_reserve` of the reservation, with a WARNING
+    ``billing_cap_from_reserve``. ``None`` — no cap: an author with credit, and
+    an action already settled (a repeated end moves nothing, so there is
+    nothing to bound and no WARNING to repeat).
     """
     if credit or reservation.state == ReservationState.SETTLED.value:
         return None
-    if reservation.action_kind != ActionKind.REVIEW.value:
+    if agreed is not None:
         return agreed
-    shown = await shown_price_units(session, ActionKind.REVIEW, reservation.action_key)
+    kind = ActionKind(reservation.action_kind)
+    shown = await shown_price_units(session, kind, reservation.action_key)
     if shown is not None:
         return shown
     logger.warning(
-        "billing_review_cap_from_reserve",
+        "billing_cap_from_reserve",
+        action_kind=kind.value,
         action_key=reservation.action_key,
         reserved_units=reservation.units,
     )
@@ -644,18 +639,17 @@ async def finish(
 ) -> ledger.Settlement | None:
     """Settle the action's fact; ``None`` when there is nothing to settle.
 
-    The payer is charged ``min(F, R)``; for a review of a payer without credit
-    also not more than the price shown before it, P
-    (:func:`shown_price_units`, else :func:`price_from_reserve`):
-    ``min(F, P, R)``. What F holds over the charge
-    is ``platform_covered``, the reserve left is released, and the reservation
-    records the real F. A repeated end with the same F finds the action
-    settled and moves nothing — the cap is read, never applied twice.
+    A payer without credit is charged ``min(F, P, R)``, P the price of the
+    action (:func:`_charge_cap`); an author with credit, F. What F holds over
+    the charge is ``platform_covered``, the reserve left is released, and the
+    reservation records the real F. A repeated end with the same F finds the
+    action settled and moves nothing — the cap is read, never applied twice.
 
-    ``agreed_price_units`` — the price a payer without credit agreed to for
-    this very work (M-67): the charge is at most that, ``min(F, it, R)``. The
-    reserve alone does not say it: R may be an earlier start's of the same
-    key, made at a higher price.
+    ``agreed_price_units`` — P where the estimate row does not say it: the
+    price the author pressed the button at (M-67), the capped price of a key's
+    explanations (:func:`key_explanation_price`). The reserve alone does not
+    say it: R may be an earlier start's of the same key, made at a higher
+    price.
 
     Nothing is settled for an action whose start reserved nothing (charging
     was off then, or it is free) and for one whose reserve was released

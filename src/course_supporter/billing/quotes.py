@@ -16,7 +16,8 @@ Purpose:
       typical size, ``typical_submission.chars`` of
       ``config/cost_estimate.yaml``). 0 for a test, always enough, and 0 for
       the same work again (the fingerprint of the file matches an
-      earlier attempt that was reviewed). An author paying under a rule: no
+      earlier attempt that was reviewed; a project's archive is not opened and
+      is known by its bytes, :class:`SentArchive`). An author paying under a rule: no
       numbers at all, ``enough`` always — the submission is taken; whether
       its review starts is decided by its run (operator 2026-11-15, 5a, item 1).
     * :func:`review_price` — P of a review whoever pays it, the number behind
@@ -33,6 +34,12 @@ Purpose:
       is ``min(N, available)`` (operator 2026-11-15).
     * :func:`author_quote` — an author's processing or task preparation from
       its expected cost; :func:`author_price_quote` — from its price.
+    * :func:`accepted_price` — the price a submission is taken at, kept with
+      it: from there on the student is charged no more (the rule:
+      :mod:`.charging`, "Taken"). :class:`PriceChangedError` — its refusal, when
+      the price is above the one the form showed: a route answers it with 409
+      ``{"detail": {"code": "price_changed", "details": {"price_units",
+      "shown_price_units", "available_units"}}}``.
     * :class:`UnitsRefusedError` — the refusal of an action for want of
       units; a route answers it with 402 in the project's form of a refusal
       with a code: ``{"detail": {"code": "insufficient_units", "details":
@@ -82,6 +89,9 @@ logger = structlog.get_logger(__name__)
 INSUFFICIENT_UNITS: Final = "insufficient_units"
 """The reason code of a refusal for want of units (a screen picks its words)."""
 
+PRICE_CHANGED: Final = "price_changed"
+"""The reason code of a refusal of a price higher than the one shown."""
+
 TYPICAL_HISTORY: Final = 20
 """How many of a task's latest review estimates make its typical size."""
 
@@ -104,6 +114,9 @@ class Quote:
     charging_enabled: bool
     basis: Basis | None = None
     paid_by: PaidBy | None = None
+    copy_of: uuid.UUID | None = None
+    """The attempt whose review the student is given again: what a price of 0
+    promises, kept with the submission (:mod:`.charging`, "Taken")."""
 
 
 class UnitsRefusedError(Exception):
@@ -125,6 +138,45 @@ class UnitsRefusedError(Exception):
                 "missing_units": self.quote.missing_units,
             },
         }
+
+
+class PriceChangedError(Exception):
+    """A route refuses an action whose price is above the one shown (409)."""
+
+    def __init__(self, quote: Quote, shown_price_units: int) -> None:
+        super().__init__(
+            f"the price is {quote.price_units} units, {shown_price_units} were shown"
+        )
+        self.quote = quote
+        self.shown_price_units = shown_price_units
+
+    def detail_body(self) -> dict[str, Any]:
+        """The ``detail`` of the 409: the code and the numbers."""
+        return {
+            "code": PRICE_CHANGED,
+            "details": {
+                "price_units": self.quote.price_units,
+                "shown_price_units": self.shown_price_units,
+                "available_units": self.quote.available_units,
+            },
+        }
+
+
+def accepted_price(quote: Quote, shown_price_units: int | None) -> int | None:
+    """C, the price a work is taken at (:mod:`.charging`): ``quote``'s own.
+
+    ``None`` where the price is not the student's: charging does not apply, or
+    the author pays. Raises :class:`PriceChangedError` when it is above
+    ``shown_price_units`` — the number the form showed, ``None`` if it named
+    none. A shown number above the price is not kept: C is what was counted.
+    """
+    if not quote.charging_enabled or quote.paid_by != "self":
+        return None
+    price = quote.price_units
+    shown = shown_price_units
+    if shown is not None and price is not None and price > shown:
+        raise PriceChangedError(quote, shown)
+    return price
 
 
 def require_enough(quote: Quote, what: str) -> None:
@@ -169,17 +221,42 @@ async def _typical_chars(session: AsyncSession, task_id: uuid.UUID) -> int:
     return int(statistics.median(known)) if known else typical_submission_chars()
 
 
+@dataclass(frozen=True, slots=True)
+class SentArchive:
+    """A project about to be sent, as the price knows it: never opened.
+
+    The bytes, the kind of archive they are read as and the base are the same
+    work. The stated limit: the same files packed another way are other bytes,
+    so the price is the usual one, while the run — it compares the files —
+    still makes the copy and charges nothing.
+    """
+
+    file_hash: str
+    """SHA-256 of the bytes, as ``homework_submissions.file_hash``."""
+    kind: str | None
+    """The kind of archive the project's doors read a file of this name as
+    (``security.stage1.archive_kind_for_filename``): the same bytes may be a zip
+    of one project and a tar.gz of another."""
+    base_id: uuid.UUID | None
+    """The version of the task's base the project is sent on; ``None`` — no base."""
+
+
 async def _same_work(
     session: AsyncSession,
     *,
     task: AuthoredDocument,
     student_id: uuid.UUID,
     tenant_id: uuid.UUID,
-    reading: Any,
+    reading: Any | None,
+    archive: SentArchive | None,
     config: PathConfig,
     response_language: str | None,
-) -> bool:
-    """Would this file be answered with an earlier review (task 13, K3)?
+) -> uuid.UUID | None:
+    """The earlier attempt whose review answers this file, if any (task 13, K3).
+
+    The one decision that a work sent at 0 is the same work: the doors keep the
+    attempt with the submission, and the run gives its review without deciding
+    anything (:mod:`~course_supporter.homework.attempt_dedup`).
 
     The attempt dedup's own rule — fingerprint, task version, criteria list in
     force, evaluator version, the language of the review (V-6: a copy only
@@ -189,7 +266,10 @@ async def _same_work(
     (:func:`~course_supporter.homework.review_language.review_language_of`)
     over a probe made of the student, the task and ``response_language``, the
     language the form names (``None``: none named). No language at all is no
-    copy.
+    copy, and neither is an earlier review the dedup could not read.
+
+    The fingerprint is that of ``reading``; of a project — the one its earlier
+    attempt with the same ``archive`` left.
 
     The replies are the dedup's own read
     (:func:`~course_supporter.homework.remark_comments.pending_replies`), for
@@ -202,10 +282,13 @@ async def _same_work(
     copy is charged 0, less than the review price shown — and a student short
     of that price is refused at the doors, as for any review.
 
-    Any error reads as "no": the price is then the usual one. Its reads run in
+    Any error reads as "none": the price is then the usual one. Its reads run in
     a savepoint, so a failed one leaves the session usable.
     """
-    from course_supporter.homework.attempt_dedup import _JUDGED_AGAINST_A_LIST
+    from course_supporter.homework.attempt_dedup import (
+        _JUDGED_AGAINST_A_LIST,
+        _version_1_review,
+    )
     from course_supporter.homework.attempt_ledger import task_version_of
     from course_supporter.homework.attempts import (
         AttemptWork,
@@ -222,19 +305,35 @@ async def _same_work(
         task_type = task.task_type or ""
         snapshotter = attempt_snapshotter_for(task_type)
         if not snapshotter.dedup_enabled:
-            return False
-        work = AttemptWork(reading=reading, snapshot_hash=None, manifest=None)
-        fingerprint = snapshotter.snapshot(work).fingerprint
-        version = task_version_of(task_type, task.content_hash, reading)
+            return None
+        # Without a reading — a project, whose version task_version_of answers
+        # with content_hash too.
+        version = task.content_hash
+        if reading is not None:
+            version = task_version_of(task_type, task.content_hash, reading)
         evaluator = evaluator_version(AssignmentType(task_type), config)
-        if fingerprint is None or version is None or evaluator is None:
-            return False
         async with session.begin_nested():
+            attempts = HomeworkRepository(session)
+            fingerprint: str | None = None
+            if archive is not None:
+                fingerprint = await attempts.fingerprint_of_file(
+                    tenant_id=tenant_id,
+                    student_id=student_id,
+                    authored_document_id=task.id,
+                    file_hash=archive.file_hash,
+                    archive_kind=archive.kind,
+                    base_id=archive.base_id,
+                )
+            elif reading is not None:
+                work = AttemptWork(reading=reading, snapshot_hash=None, manifest=None)
+                fingerprint = snapshotter.snapshot(work).fingerprint
+            if fingerprint is None or version is None or evaluator is None:
+                return None
             criteria_list: tuple[str, uuid.UUID] | None = None
             if task_type in _JUDGED_AGAINST_A_LIST:
                 in_force = await load_in_force(session, task.id)
                 if in_force is None:
-                    return False
+                    return None
                 criteria_list = (in_force.layer, in_force.source_id)
             probe = HomeworkSubmission(
                 student_id=student_id,
@@ -244,8 +343,8 @@ async def _same_work(
             )
             review_language = await review_language_of(session, probe)
             if review_language is None:
-                return False
-            source = await HomeworkRepository(session).latest_unchanged_attempt(
+                return None
+            source = await attempts.latest_unchanged_attempt(
                 tenant_id=tenant_id,
                 student_id=student_id,
                 authored_document_id=task.id,
@@ -257,7 +356,9 @@ async def _same_work(
                 review_language=review_language,
             )
             if source is None or source.attempt_no is None:
-                return False
+                return None
+            if _version_1_review(source.review_result, submission_id=source.id) is None:
+                return None
             replies = await pending_replies(
                 session,
                 tenant_id=tenant_id,
@@ -269,8 +370,8 @@ async def _same_work(
             )
     except Exception:
         logger.warning("billing_quote_same_work_failed", exc_info=True)
-        return False
-    return not replies
+        return None
+    return None if replies else source.id
 
 
 @dataclass(frozen=True, slots=True)
@@ -279,6 +380,8 @@ class ReviewPrice:
 
     units: int
     basis: Basis
+    copy_of: uuid.UUID | None = None
+    """The attempt whose review is given again (:func:`_same_work`): 0 units."""
 
 
 def _widest_ceiling(config: PathConfig, task_type: AssignmentType) -> Decimal:
@@ -321,6 +424,7 @@ async def review_price(
     student_id: uuid.UUID,
     tenant_id: uuid.UUID,
     reading: Any | None = None,
+    archive: SentArchive | None = None,
     read_error: str | None = None,
     config: PathConfig | None = None,
     response_language: str | None = None,
@@ -328,7 +432,9 @@ async def review_price(
     """P of a review of ``task`` (not a test), whoever pays it (module docstring).
 
     ``reading`` — the doors' reading of the file about to be sent, ``None``
-    for the typical size; ``read_error`` — the class of the error that broke
+    for the typical size; ``archive`` — a project about to be sent, known by
+    its bytes (:class:`SentArchive`): 0 if it is the same work, the typical
+    size otherwise; ``read_error`` — the class of the error that broke
     the reading of the file sent: the price is the ceiling. 0 for a type
     today's Mentor serves (S2) and for the same work again — in the language
     its review will be written in; asked in another, the work is a new review
@@ -340,7 +446,8 @@ async def review_price(
     ``tenant_id``), as the body chooses it for the stored one: a repeat with
     the student's replies waiting is priced on ``repeat_with_replies``, the
     path its review takes. Priced on the path without replies, the price
-    shown would be below the review's own P, which caps the charge (№788).
+    shown would be below the review's own P (№788), and the platform would
+    carry the difference.
     The file's price and the typical one go the same path, and both count the
     author's guide of the task's section (M-66) as the run reads and counts it.
     """
@@ -376,17 +483,20 @@ async def review_price(
     if charging.units_per_usd() is None:
         return _at_ceiling(ceiling, task=task, reason="rate_not_set", error=None)
     basis: Basis
-    if reading is not None:
-        if await _same_work(
+    if reading is not None or archive is not None:
+        copy_of = await _same_work(
             session,
             task=task,
             student_id=student_id,
             tenant_id=tenant_id,
             reading=reading,
+            archive=archive,
             config=config,
             response_language=response_language,
-        ):
-            return ReviewPrice(0, "file")
+        )
+        if copy_of is not None:
+            return ReviewPrice(0, "file", copy_of)
+    if reading is not None:
         chars, basis = len(reading.text), "file"
     else:
         try:
@@ -462,6 +572,7 @@ async def review_quote(
     tenant_id: uuid.UUID,
     student_id: uuid.UUID,
     reading: Any | None = None,
+    archive: SentArchive | None = None,
     read_error: str | None = None,
     config: PathConfig | None = None,
     response_language: str | None = None,
@@ -474,7 +585,8 @@ async def review_quote(
 
     ``reading`` — the doors' reading of the file about to be sent
     (:class:`~course_supporter.homework.doors.DoorReading`), or ``None`` for
-    the typical price (:func:`_typical_chars`); ``read_error`` — reading the
+    the typical price (:func:`_typical_chars`); ``archive`` — a project about
+    to be sent (:class:`SentArchive`); ``read_error`` — reading the
     file sent failed (:func:`review_price`). The threshold is the run's own
     (:func:`.charging.threshold_applies`): ``available >= P``; at the ceiling
     the price shown is N and the threshold is :func:`ceiling_threshold`.
@@ -496,6 +608,7 @@ async def review_quote(
     if payer.for_someone_else:
         return Quote(None, None, True, None, enabled, basis, "author")
     available = await charging.available_units(session, payer.account_id)
+    copy_of: uuid.UUID | None = None
     if task_type is AssignmentType.TEST:
         price, enough, missing = 0, True, 0
     else:
@@ -505,11 +618,12 @@ async def review_quote(
             student_id=student_id,
             tenant_id=tenant_id,
             reading=reading,
+            archive=archive,
             read_error=read_error,
             config=config,
             response_language=response_language,
         )
-        price, basis = found.units, found.basis
+        price, basis, copy_of = found.units, found.basis, found.copy_of
         threshold = price
         if basis == "ceiling":
             threshold = await ceiling_threshold(
@@ -524,7 +638,7 @@ async def review_quote(
         enough = missing == 0
     if not enabled:
         return Quote(price, available, True, 0, enabled, basis, "self")
-    return Quote(price, available, enough, missing, enabled, basis, "self")
+    return Quote(price, available, enough, missing, enabled, basis, "self", copy_of)
 
 
 # ── An author's own action ────────────────────────────────────────────

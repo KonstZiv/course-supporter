@@ -19,7 +19,9 @@ Purpose:
     ``True``, repeats the review of an earlier attempt with the fingerprint
     the ledger stored. The difference handed to the evaluation (K4) and the
     attempt number in the API (K5) come later. The dedup by the raw file hash
-    (``file_hash``) that exists today is a different thing and is not touched.
+    (``file_hash``) that exists today is a different thing and is not touched;
+    the price of a project before it is sent finds an earlier attempt by that
+    hash and takes its fingerprint (``billing/quotes.py``).
 
 Input and output:
     :meth:`AttemptSnapshotter.snapshot` takes an :class:`AttemptWork` — what

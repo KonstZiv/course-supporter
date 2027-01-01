@@ -54,7 +54,8 @@ Failure:
     The record never fails a review: an error is logged and the review goes on
     without a record (written inside a savepoint, so the caller's transaction
     is left as it was) — and without the dedup, which has no fingerprint to
-    match then, so the work is reviewed as usual.
+    match then, so the work is reviewed as usual; a copy the doors promised
+    (``copy_of_submission_id``) needs no record and is given all the same.
 """
 
 from __future__ import annotations

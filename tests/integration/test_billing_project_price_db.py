@@ -19,7 +19,7 @@ import time
 import uuid
 from collections.abc import AsyncGenerator
 from typing import Any, BinaryIO
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import UploadFile
@@ -438,7 +438,7 @@ async def test_archives_are_listed_one_at_a_time(
 
 
 @pytest.mark.parametrize("sent", [False, True], ids=["form", "doors"])
-async def test_an_archive_in_the_queue_holds_no_connection(
+async def test_an_archive_being_read_holds_no_connection(
     async_engine: AsyncEngine,
     session_factory: Sessions,
     project: World,
@@ -448,20 +448,44 @@ async def test_an_archive_in_the_queue_holds_no_connection(
     """Twenty of them would hold all a process has, and every route would wait."""
     pool = async_engine.pool
     assert isinstance(pool, AsyncAdaptedQueuePool)
-    held: list[int] = []
+    held: dict[str, int] = {}
     listed = project_submission.listed_project_chars
+    hash_of = SentArchive.hash_of
 
     def listing(*args: Any, **kwargs: Any) -> int:
-        held.append(pool.checkedout())
+        held["listed"] = pool.checkedout()
         return listed(*args, **kwargs)
+
+    def hashing(file: BinaryIO) -> str:
+        held["hashed"] = pool.checkedout()
+        return hash_of(file)
 
     archive = _zip(FILES)
     shown = (await _estimate(project, archive))["price_units"]
     await buy(session_factory, project.student, shown)
     monkeypatch.setattr(project_submission, "listed_project_chars", listing)
+    monkeypatch.setattr(SentArchive, "hash_of", staticmethod(hashing))
     if sent:
         await _taken(project, shown=shown, data=archive, name="project.zip")
     else:
         await _estimate(project, archive)
 
-    assert held == [0]
+    assert held == {"hashed": 0, "listed": 0}
+
+
+async def test_a_failure_of_the_database_is_not_a_price(
+    project: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the archive's own trouble is: else 402 would hide a broken database."""
+    monkeypatch.setattr(
+        ProjectBaseRepository,
+        "get_by_id",
+        AsyncMock(side_effect=ConnectionError("the database is gone")),
+    )
+    monkeypatch.setattr(
+        ProjectBaseRepository,
+        "get_latest_ready",
+        AsyncMock(return_value=MagicMock(id=uuid.uuid4())),
+    )
+    with pytest.raises(ConnectionError):
+        await _estimate(project, _zip(FILES))

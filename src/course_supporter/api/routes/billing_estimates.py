@@ -348,7 +348,7 @@ async def _project_for_quote(
     ``base_id`` — the version of the base it is sent on. The hash and the
     table of contents are read in a thread, by pieces: an archive may hold
     100 MB. The callers have only read so far: their transaction ends before
-    the listing, so a queue of archives holds no database connections.
+    that, so archives being read or waiting hold no database connections.
 
     Whatever stops the listing leaves the size unknown, with one WARNING
     ``billing_quote_project_not_listed`` that names the kind of the archive and
@@ -360,16 +360,15 @@ async def _project_for_quote(
     """
     from course_supporter.homework.text_budget import project_context_budget_chars
 
+    repo = ProjectBaseRepository(session)
+    base = None if base_id is None else await repo.get_by_id(base_id)
+    await session.commit()  # frees the connection for the reading below
     file_hash = await asyncio.to_thread(SentArchive.hash_of, file.file)
     kind = archive_kind_for_filename(file.filename or "")
     chars = project_context_budget_chars()
     try:
         if kind != "zip":
             raise ValueError("no table of contents")
-        async with session.begin_nested():
-            repo = ProjectBaseRepository(session)
-            base = None if base_id is None else await repo.get_by_id(base_id)
-        await session.commit()  # frees the connection for the wait below
         chars = await asyncio.get_running_loop().run_in_executor(
             _listing_executor, _listed_chars, file.file, base
         )
@@ -392,7 +391,8 @@ async def file_for_quote(
     """:func:`read_for_quote`, any failure but the doors' own kept as an error.
 
     ``file`` is left at its beginning, for the submission that reads it next.
-    A project is not read whole: :func:`_project_for_quote`, on ``base_id``.
+    A project is not read whole: :func:`_project_for_quote`, on ``base_id``;
+    there only the archive's own failure makes a price, the database's is raised.
 
     Raises :class:`~course_supporter.security.exceptions.SecurityRejectedError`
     when the doors refuse the file — the file's problem, not the price's. The

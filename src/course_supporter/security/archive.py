@@ -720,7 +720,7 @@ def _extract_zip(
                 # of the whole. Refused as any other lie about a size.
                 raise SecurityRejectedError(
                     ErrorCategory.ARCHIVE_VIOLATION,
-                    f"zip entry {arcname!r} is not what its directory states: {exc}",
+                    f"zip entry {arcname!r} is not what its directory states",
                 ) from exc
 
             # Declared-vs-actual size mismatch.

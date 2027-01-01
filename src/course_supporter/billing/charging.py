@@ -27,7 +27,28 @@ The rules (operator 2026-10-30, 2026-11-04, 2026-11-11, 2026-11-15):
       than N" is true; the threshold is the task's typical price, else
       ``available > 0`` (``quotes.ceiling_threshold``); the reserve is
       ``min(N, available)``.
-    * Start: a reserve of ``min(2E, the ceiling, available)`` units
+    * Taken: the price the portal's doors take a student's own work at, C
+      (``quotes.accepted_price``, kept in
+      ``homework_submissions.price_cap_units``) bounds everything after it —
+      the student is charged no more than the price shown, whatever the price
+      became since: a longer guide, dearer models, another margin, days of
+      waiting for units. The threshold of the start, its reserve
+      (``funds.LedgerFundsPort``), the price a held review goes on at
+      (:func:`.held.price_of_held`) and the charge are each the smaller of
+      what they would be and C (:func:`bounded`); the rest is
+      ``platform_covered``. The estimate row keeps the run's own price. C is
+      0 for the same work sent again: the doors decide that and keep the
+      attempt whose review is given again
+      (``homework_submissions.copy_of_submission_id``), the run gives it and
+      never asks for funds (``homework/attempt_dedup.py``). So a C of 0 at the
+      start is a defect: an ERROR ``billing_free_review_reached_funds``, and it
+      bounds nothing — no review is written for free. For a project C is
+      the task's typical price, its archive not being read for the price — or
+      0, as for any work, when the same archive is sent again. No C
+      (``NULL``) — no such bound: the author pays, a test, charging off, a
+      submission of the partner's API, one from before the column. This is
+      the one statement of the rule; the other modules refer to it.
+    * Start: a reserve of ``min(2E, the ceiling, C, available)`` units
       (:func:`reserve_for`; the ledger caps it by what is available, so it
       may be 0).
     * End: the fact F — the cost of the action's calls in the register that
@@ -38,9 +59,11 @@ The rules (operator 2026-10-30, 2026-11-04, 2026-11-11, 2026-11-15):
       credit (every student, an author without credit) is charged at most the
       price P of the action and its reserve R: ``min(F, P, R)``, whatever the
       action (a review — operator 2026-12-19, variant A; every other one — the
-      owner 2027-01-01). The excess is ``platform_covered``, the reserve the
+      owner 2027-01-01). A review its student pays for is bounded by C too:
+      ``min(F, P, C, R)``. The excess is ``platform_covered``, the reserve the
       charge leaves is released, and the reservation keeps the real F. Where P
-      is read from: :func:`_charge_cap`. An author with credit is charged the
+      is read from, and what stands for it when it is lost:
+      :func:`_charge_cap`. An author with credit is charged the
       whole F and keeps the ledger's difference.
       The author's benefit applies first, inside the ledger.
     * Failure: the reserve is released whole, nothing is charged
@@ -118,6 +141,7 @@ from course_supporter.storage.orm import (
     BillingPaymentRule,
     BillingReservation,
     ExternalServiceCall,
+    HomeworkSubmission,
     Job,
 )
 
@@ -477,6 +501,12 @@ async def quote(
 # ── Start, end, failure ────────────────────────────────────────────────
 
 
+def bounded(units: int, cap_units: int | None) -> int:
+    """``units``, at most C; ``None`` is no C (:func:`price_cap_units`), and 0
+    bounds nothing here: it is the price of a copy, which asks for no units."""
+    return min(units, cap_units) if cap_units else units
+
+
 async def reserve_for(
     session: AsyncSession,
     *,
@@ -485,15 +515,16 @@ async def reserve_for(
     payer: Payer,
     e_usd: Decimal,
     ceiling_usd: Decimal | None,
+    cap_units: int | None = None,
     now: datetime | None = None,
 ) -> BillingReservation:
-    """Hold ``min(2E, ceiling, available)`` units for the action's start."""
+    """Hold ``min(2E, ceiling, C, available)`` units for the action's start."""
     return await ledger.reserve(
         session,
         action_kind=action_kind,
         action_key=action_key,
         account_id=payer.account_id,
-        units=reserve_request(e_usd, ceiling_usd),
+        units=bounded(reserve_request(e_usd, ceiling_usd), cap_units),
         now=now,
     )
 
@@ -512,10 +543,25 @@ async def reservation_of(
     ).scalar_one_or_none()
 
 
+async def price_cap_units(
+    session: AsyncSession, submission_id: uuid.UUID
+) -> int | None:
+    """C: the price the doors took the work at; ``None`` — no such bound.
+
+    The student's own (module docstring): a caller asks it only where the
+    student pays, never for what an author pays under a rule.
+    """
+    return await session.scalar(
+        select(HomeworkSubmission.price_cap_units).where(
+            HomeworkSubmission.id == submission_id
+        )
+    )
+
+
 async def shown_price_units(
     session: AsyncSession, action_kind: ActionKind, action_key: str
 ) -> int | None:
-    """The price P the payer was shown for the action: its estimate row's ``p_units``.
+    """The price P of the action's own estimate: its row's ``p_units``.
 
     The action's first start writes the row and a later one leaves it
     (``cost_estimate/shadow.py``), so this is the price of that start. Not of a
@@ -542,7 +588,7 @@ def price_from_reserve(reserved_units: int) -> int:
     The reserve is ``ceil(2E x K)`` and the price ``ceil(E x (1 + margin) x K)``;
     rounding down makes this never more than the price the payer was shown, so
     the cap stays a ceiling of what they were told (operator 2026-12-19). It is
-    the cap of an action that has no estimate row.
+    the cap of an action that has no estimate row, and no C if it is a review.
     """
     margin = get_estimate_settings().margin
     return int(
@@ -555,6 +601,7 @@ def price_from_reserve(reserved_units: int) -> int:
 async def _charge_cap(
     session: AsyncSession,
     reservation: BillingReservation,
+    account: BillingAccount,
     *,
     credit: bool,
     agreed: int | None,
@@ -563,11 +610,15 @@ async def _charge_cap(
 
     P is ``agreed`` (``agreed_price_units`` of :func:`finish`) where the caller
     knows the price; else the estimate row's ``p_units``
-    (:func:`shown_price_units`), whichever reserve a later start held; without
-    a row, :func:`price_from_reserve` of the reservation, with a WARNING
-    ``billing_cap_from_reserve``. ``None`` — no cap: an author with credit, and
-    an action already settled (a repeated end moves nothing, so there is
-    nothing to bound and no WARNING to repeat).
+    (:func:`shown_price_units`), whichever reserve a later start held. A review
+    its student pays for is bounded by C too, the price the doors took the work
+    at (:func:`price_cap_units`); without a row, by C alone. Without either,
+    :func:`price_from_reserve` of the reservation, with a WARNING
+    ``billing_cap_from_reserve``.
+
+    ``None`` — no cap: an author with credit, and an action already settled (a
+    repeated end moves nothing, so there is nothing to bound and no WARNING to
+    repeat).
     """
     if credit or reservation.state == ReservationState.SETTLED.value:
         return None
@@ -575,8 +626,15 @@ async def _charge_cap(
         return agreed
     kind = ActionKind(reservation.action_kind)
     shown = await shown_price_units(session, kind, reservation.action_key)
+    cap = (
+        await price_cap_units(session, uuid.UUID(reservation.action_key))
+        if kind is ActionKind.REVIEW and account.kind == AccountKind.STUDENT.value
+        else None
+    )
     if shown is not None:
-        return shown
+        return bounded(shown, cap)
+    if cap:
+        return cap
     logger.warning(
         "billing_cap_from_reserve",
         action_kind=kind.value,
@@ -640,8 +698,9 @@ async def finish(
     """Settle the action's fact; ``None`` when there is nothing to settle.
 
     A payer without credit is charged ``min(F, P, R)``, P the price of the
-    action (:func:`_charge_cap`); an author with credit, F. What F holds over
-    the charge is ``platform_covered``, the reserve left is released, and the
+    action, and for a review its student pays for ``min(F, P, C, R)``
+    (:func:`_charge_cap`); an author with credit, F. What F holds over the
+    charge is ``platform_covered``, the reserve left is released, and the
     reservation records the real F. A repeated end with the same F finds the
     action settled and moves nothing — the cap is read, never applied twice.
 
@@ -691,7 +750,11 @@ async def finish(
             rule_id=rule_id,
             excess_to_platform=not credit,
             charge_cap=await _charge_cap(
-                session, reservation, credit=credit, agreed=agreed_price_units
+                session,
+                reservation,
+                account,
+                credit=credit,
+                agreed=agreed_price_units,
             ),
             now=now or datetime.now(UTC),
         )

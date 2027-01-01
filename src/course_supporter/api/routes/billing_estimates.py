@@ -35,7 +35,9 @@ processed. The refusal of a
 submission for want of units is 402 ``{"detail": {"code":
 "insufficient_units", "details": {price_units, available_units,
 missing_units}}}``
-(:func:`course_supporter.billing.quotes.require_enough`).
+(:func:`course_supporter.billing.quotes.require_enough`); of one whose price
+has grown since it was shown — 409 ``price_changed``
+(:func:`course_supporter.billing.quotes.accepted_price`).
 
 A student's review the author pays for under a rule carries no numbers
 (``price_units``, ``available_units``, ``missing_units`` null, ``enough``
@@ -46,6 +48,8 @@ true). A review whose price could not be estimated answers 200 with
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import uuid
 from dataclasses import dataclass, replace
 from decimal import Decimal
@@ -74,6 +78,7 @@ from course_supporter.billing.estimates import (
 from course_supporter.billing.kinds import ActionKind
 from course_supporter.billing.quotes import (
     Quote,
+    SentArchive,
     author_price_quote,
     author_quote,
     review_quote,
@@ -82,6 +87,10 @@ from course_supporter.cost_estimate.actions import REQUIRED_FACTORS, MaterialFac
 from course_supporter.cost_estimate.node_summary import read_node_summary_factors
 from course_supporter.homework.reference_key import AnswerKey
 from course_supporter.homework.reference_service import ReadOnlyQueue
+from course_supporter.homework.submission_core import (
+    max_upload_bytes_for,
+    validate_homework_file,
+)
 from course_supporter.homework.task_context import load_task_source_text
 from course_supporter.homework.test_object import (
     DraftBody,
@@ -91,11 +100,13 @@ from course_supporter.homework.test_object import (
 from course_supporter.homework.test_object_service import TestObjectService
 from course_supporter.models.source import AssignmentType, SourceType
 from course_supporter.reference_kinds import ReferenceKind
+from course_supporter.security.stage1 import archive_kind_for_filename
 from course_supporter.storage.orm import (
     AuthoredDocument,
     CourseNode,
     HomeworkSubmission,
 )
+from course_supporter.storage.project_base_repository import ProjectBaseRepository
 from course_supporter.storage.task_reference_repository import TaskReferenceRepository
 from course_supporter.storage.test_object_repository import TestObjectRepository
 
@@ -245,11 +256,17 @@ async def read_for_quote(
     *,
     filename: str,
     data: bytes,
+    response_language: str | None = None,
 ) -> Any:
     """The doors' reading of a file about to be sent, as the path will read it.
 
+    In the languages the path will read it in, the one the form names among
+    them (``response_language``): a text in an old encoding is read only in its
+    own language, and a price read without it refused a work the path takes.
+
     Only a file-answered type that is not a project is read (a test is answered
-    with its answers, a project is not charged — S2). Raises
+    with its answers; a project has its typical price, its archive never opened
+    for one — :func:`file_for_quote`). Raises
     :class:`~course_supporter.security.exceptions.SecurityRejectedError` when
     the doors would refuse the file.
     """
@@ -258,7 +275,9 @@ async def read_for_quote(
     if task.task_type in (AssignmentType.TEST.value, AssignmentType.PROJECT.value):
         return None
     probe = HomeworkSubmission(
-        student_id=student_id, authored_document_id=task.id, response_language=None
+        student_id=student_id,
+        authored_document_id=task.id,
+        response_language=response_language,
     )
     languages = await door_languages(session, probe)
     # On the loop, not in a thread: a PDF is read by PyMuPDF, which must not run
@@ -277,6 +296,8 @@ class FileForQuote:
     error: str | None = None
     """The class of the error that broke the reading: the price falls to the
     ceiling (BIL-E2, 4a)."""
+    archive: SentArchive | None = None
+    """A project: its bytes and its base, the archive never opened."""
 
 
 async def file_for_quote(
@@ -286,8 +307,14 @@ async def file_for_quote(
     *,
     filename: str,
     data: bytes,
+    base_id: uuid.UUID | None = None,
+    response_language: str | None = None,
 ) -> FileForQuote:
     """:func:`read_for_quote`, any failure but the doors' own kept as an error.
+
+    A project is not read: it is named by the hash of its bytes, the kind of
+    archive its name says and ``base_id``, the version of the base it is sent on
+    (:class:`~.quotes.SentArchive`).
 
     Raises :class:`~course_supporter.security.exceptions.SecurityRejectedError`
     when the doors refuse the file — the file's problem, not the price's. The
@@ -295,10 +322,21 @@ async def file_for_quote(
     """
     from course_supporter.security.exceptions import SecurityRejectedError
 
+    if task.task_type == AssignmentType.PROJECT.value:
+        digest = await asyncio.to_thread(hashlib.sha256, data)
+        kind = archive_kind_for_filename(filename)
+        return FileForQuote(
+            None, archive=SentArchive(digest.hexdigest(), kind, base_id)
+        )
     try:
         async with session.begin_nested():
             reading = await read_for_quote(
-                session, task, student_id, filename=filename, data=data
+                session,
+                task,
+                student_id,
+                filename=filename,
+                data=data,
+                response_language=response_language,
             )
     except SecurityRejectedError:
         raise
@@ -335,18 +373,31 @@ async def estimate_portal_review(
     """The price of a review of this task before it is sent; nothing is stored.
 
     The access gates of a submission (one 404), then readiness: a task being
-    processed or failed is 409, as a submission to it is. A file the doors
+    processed or failed is 409, as a submission to it is. A file of a forbidden
+    extension or above the size cap of the task's type is the submission's own
+    422 (``validate_homework_file``), its content never read. A file the doors
     refuse is 422 with the doors' reason, as the submission would be, and with
     the files the refusal is about (``not_opened``), as the stored attempt
     names them. The price is the one the submission's gate asks for, with the
-    language of the form (``response_language``) the same way.
+    language of the form (``response_language``) the same way; a project is
+    priced on the active version of its base, the one the page hands out.
     """
     from course_supporter.security.exceptions import SecurityRejectedError
 
     task = await _answerable_task(session, student, authored_document_id)
     sent = FileForQuote(None)
     if file is not None:
+        # The gate of the submission, before the file is in memory: nginx lets
+        # through far more than either cap.
+        validate_homework_file(
+            file, max_upload_bytes=max_upload_bytes_for(task.task_type)
+        )
         data = await file.read()
+        base = (
+            await ProjectBaseRepository(session).get_latest_ready(task.id)
+            if task.task_type == AssignmentType.PROJECT.value
+            else None
+        )
         try:
             sent = await file_for_quote(
                 session,
@@ -354,6 +405,8 @@ async def estimate_portal_review(
                 student.student_id,
                 filename=file.filename or "work",
                 data=data,
+                base_id=base.id if base is not None else None,
+                response_language=response_language,
             )
         except SecurityRejectedError as exc:
             raise HTTPException(
@@ -375,6 +428,7 @@ async def estimate_portal_review(
         tenant_id=student.tenant_id,
         student_id=student.student_id,
         reading=sent.reading,
+        archive=sent.archive,
         read_error=sent.error,
         response_language=response_language,
     )

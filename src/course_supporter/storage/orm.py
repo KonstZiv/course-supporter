@@ -1933,6 +1933,22 @@ class HomeworkSubmission(SoftDeleteMixin, Base):
         "submission (free text).",
     )
 
+    # Billing: what the doors decided (billing/charging.py states the rule)
+    price_cap_units: Mapped[int | None] = mapped_column(
+        Integer,
+        comment="The price of the review, in units, at which the portal took "
+        "this work: the most the student is charged for it. 0 for the same "
+        "work sent again. NULL: no such bound — the author pays, a test, "
+        "charging off, a submission of the partner's API, a row from before "
+        "the column.",
+    )
+    copy_of_submission_id: Mapped[uuid.UUID | None] = mapped_column(
+        comment="The same work sent again: the student's earlier submission "
+        "whose review the portal's doors, taking this work at 0, decided to "
+        "give again; the run gives it and decides nothing. No foreign key. "
+        "NULL: any other work — the run itself looks for an earlier attempt.",
+    )
+
     # Error & tracking
     error_message: Mapped[str | None] = mapped_column(Text)
     job_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -4761,9 +4777,9 @@ class ActionCostEstimate(Base):
     """The expected cost of one action, written beside it before it runs (BIL-D).
 
     The row sets nothing of the price or the reserve; the end of the action reads
-    its ``p_units`` as the cap of the charge of a payer without credit, unless
-    the caller names the price (``billing.charging.shown_price_units``, Б-5).
-    The calibration report
+    its ``p_units`` as a cap of the charge of a payer without credit, unless the
+    caller names the price (``billing.charging._charge_cap``, Б-5). The
+    calibration report
     (``scripts/cost_estimate_report.py``) compares it with the action's actual
     cost in ``external_service_calls``.
 

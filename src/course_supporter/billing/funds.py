@@ -188,7 +188,9 @@ class LedgerFundsPort:
     an author without credit pays for under a rule too: short, it is held in
     ``awaiting_funds`` like a student's (BIL-E2, 5a, item 2) — reserves
     ``min(2E, the path's ceiling, available)`` and is settled, at its end, with
-    the cost of its calls (:func:`.charging.review_fact_usd`). A review whose
+    the cost of its calls (:func:`.charging.review_fact_usd`). For a student
+    the threshold and the reserve are at most C, the price the doors took the
+    work at (the rule: :mod:`.charging`, "Taken"). A review whose
     estimate fell to the ceiling (``expected_usd`` is ``None``) needs the
     task's typical price to start, else ``available > 0``
     (:func:`.quotes.ceiling_threshold`), and reserves ``min(N, available)``,
@@ -265,6 +267,19 @@ class LedgerFundsPort:
                     if task is not None
                     else NOTHING_PRICED_THRESHOLD
                 )
+            cap = (
+                None
+                if payer.for_someone_else
+                else await charging.price_cap_units(session, context.submission_id)
+            )
+            if cap == 0:
+                # 0 is the price of a copy, which never asks the port: this
+                # work would be reviewed for nothing. It goes on at its price.
+                logger.error(
+                    "billing_free_review_reached_funds",
+                    submission_id=str(context.submission_id),
+                )
+            threshold = charging.bounded(threshold, cap)
             found = await charging.quote(
                 session,
                 action_kind=ActionKind.REVIEW,
@@ -289,6 +304,7 @@ class LedgerFundsPort:
                 payer=payer,
                 e_usd=e_usd,
                 ceiling_usd=ceiling,
+                cap_units=cap,
             )
             await session.commit()
         return FundsAnswer.allowed()
@@ -816,8 +832,8 @@ async def billing_note(
     cost more than was charged to them and the platform took the rest; else
     ``None``.
 
-    B is ``min(F, P, R)`` (:func:`.charging.finish`): the review cost more than
-    the price P shown before the submission, or than the reserve R. The kind
+    B is what :func:`.charging.finish` charged: the review cost more than its
+    price, or than the reserve R. The kind
     keeps its name, ``cost_over_reserve``, for the clients that read it.
 
     Only for a review the student paid for: what an author pays under a rule

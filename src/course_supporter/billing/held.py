@@ -15,7 +15,9 @@ Purpose:
       (:func:`held_for_author`).
 
     * :func:`payer_of_held` — the payer of one held review.
-    * :func:`price_of_held` — the units its start needs.
+    * :func:`price_of_held` — the units its start needs: today's price, at
+      most the one the doors took the work at (the rule: :mod:`.charging`,
+      "Taken").
     * :func:`waiting_for_author` — which of some submissions wait for the
       author's units.
     * :func:`held_for_author` — the held reviews an author pays for: how
@@ -81,14 +83,32 @@ async def payer_of_held(
 async def price_of_held(
     session: AsyncSession, submission: HomeworkSubmission, task: AuthoredDocument
 ) -> int:
-    """The units the held review's start needs.
+    """The units the held review's start needs: today's price, at most C.
+
+    The start of the run bounds its threshold by the same C (:mod:`.charging`,
+    "Taken"), so the continuation never queues a review its start would refuse
+    again. An author who pays has no C.
+    """
+    price = await _price_today(session, submission, task)
+    if submission.price_cap_units is None:
+        return price
+    payer = await payer_of_held(session, submission, task)
+    if payer is None or payer.for_someone_else:
+        return price
+    return charging.bounded(price, submission.price_cap_units)
+
+
+async def _price_today(
+    session: AsyncSession, submission: HomeworkSubmission, task: AuthoredDocument
+) -> int:
+    """The price the held review's next run will count.
 
     P the run was refused with — its estimate row (``action_cost_estimates``,
     key: the submission) — while the author's guide is the size the row counted
     (M-66). The row is written once and the next run counts the guide of its
     own day, so after a change of the guide P is priced again, on the row's
     work and stages: the old one would start the review only to be refused
-    again. What is charged stays capped at the row's P (:mod:`.charging`).
+    again. What is charged stays capped (:mod:`.charging`).
 
     Without a row, or when E cannot be made, the threshold of a review priced
     at its ceiling (:func:`.quotes.ceiling_threshold`, whoever pays): the

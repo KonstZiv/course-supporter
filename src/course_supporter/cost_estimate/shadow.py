@@ -7,10 +7,11 @@ Purpose:
     of BIL-D: a row that fails to be written does not stop the action it
     describes.
 
-    The estimate row also gives the cap of the action's charge
+    The estimate row also gives a cap of the action's charge
     (:func:`course_supporter.billing.charging.shown_price_units`), unless the
     caller that ends the action names its price. When the row is not written,
-    the charge is capped from the reserve instead
+    a student's review is charged at most the price the doors took the work
+    at, and any other action is capped from the reserve
     (:func:`course_supporter.billing.charging.price_from_reserve`, WARNING
     ``billing_cap_from_reserve``).
 
@@ -154,11 +155,10 @@ async def record_estimate(
     one, no session factory is known, or something failed — logged as
     ``cost_estimate_failed`` with the key, and swallowed.
 
-    The estimate row also gives the cap of the action's charge
-    (:func:`course_supporter.billing.charging.shown_price_units`), unless the
-    caller that ends the action names its price. A row that fails to be
-    written does not stop the action, and the charge is then capped from the
-    reserve
+    The estimate row also gives a cap of the action's charge, as the module's
+    docstring says. A row that fails to be written does not stop the action,
+    and the charge is then capped without it: for a student's review by the
+    price the doors took the work at, else from the reserve
     (:func:`course_supporter.billing.charging.price_from_reserve`, WARNING
     ``billing_cap_from_reserve``).
     """

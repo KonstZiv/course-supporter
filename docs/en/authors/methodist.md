@@ -121,7 +121,7 @@ The "Compare with the previous version (Порівняти з попереднь
 
 ## When an edit of the description reaches the review {#timing}
 
-The Mentor reviews work against the assignment's list of criteria — for assignments of all types, including a project. The list is put together separately for each assignment — from the text of the assignment itself, the section's guide, four fields of the description ("Description", "Learning objectives", "Success criteria", "Common mistakes") and the core concepts of the section and the course — when you press "Compose the list now (Скласти перелік зараз)" on the "Criteria (Критерії)" screen, and it is shared by all students. An edit of the description after that does not reach the list by itself. More — [Assignments](tasks.md#criteria). The other description fields do not affect the review.
+The Mentor reviews work against the assignment's list of criteria — for assignments of all types, including a project. The list is put together separately for each assignment — from the text of the assignment itself, the section's guide, four fields of the description ("Description", "Learning objectives", "Success criteria", "Common mistakes") and the core concepts of the section and the course — when you press "Compose criteria (Скласти критерії)" on the "Criteria (Критерії)" screen, and it is shared by all students. An edit of the description after that does not reach the list by itself. More — [Assignments](tasks.md#criteria). The other description fields do not affect the review.
 
 So get these fields right before you compose the criteria.
 

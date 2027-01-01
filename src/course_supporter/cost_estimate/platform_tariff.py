@@ -8,7 +8,7 @@ own accounts the real cost stays.
 THE definition of "the highest price", read by everyone who prices or charges
 in units:
 
-* an estimate prices each step in :func:`top_window` (``cost_estimate.core``);
+* an estimate (``cost_estimate.core``) prices each step in :func:`top_window`;
 * the payer's fact brings the register's rows to it (:func:`platform_costs`,
   ``billing.charging``);
 * an estimate stored while the hour still priced it is brought by its steps

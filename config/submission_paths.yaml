@@ -30,7 +30,8 @@
 # its off-peak one. The price a payer is shown and the fact they are charged are
 # at the platform's tariff instead (cost_estimate/platform_tariff.py: a model's
 # highest price at any hour), so the fact of a work done on DeepSeek may come out
-# above the ceiling. What is above it is the platform's, never the payer's.
+# above the ceiling. What is above it is the platform's, unless an author with
+# credit pays: they are charged the whole fact.
 
 stages:
   # Model safety check of the student's submission. Starting content is a copy

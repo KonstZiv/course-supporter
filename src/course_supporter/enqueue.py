@@ -554,6 +554,8 @@ async def enqueue_criteria_composition(
     session: AsyncSession,
     tenant_id: uuid.UUID,
     authored_document_id: uuid.UUID,
+    again: bool = False,
+    price_units: int | None = None,
 ) -> Job:
     """Create the Job that composes a task's criteria list and enqueue it.
 
@@ -571,6 +573,18 @@ async def enqueue_criteria_composition(
     The job carries the task's node as ``course_node_id``, as the task's own
     processing job does, so the cost reports attribute the spend to its course.
 
+    The job's ``input_params`` keep what the author asked for (M-67):
+
+    * ``again`` — a new list in the place of the one in force: the worker acts
+      on it, and while the job is in flight the author's reading says a new
+      list is being composed.
+    * ``price_units`` — the price at the moment of the request, the most the
+      author is charged for the work whenever it starts; None when the task
+      could not be priced.
+    * ``content_hash`` and ``task_type`` — the version of the task the request
+      was made for, so that the reading tells the failure of this version's
+      request from that of an earlier text's.
+
     Raises:
         sqlalchemy.exc.IntegrityError: another job of this task is in flight.
             The transaction is void by then; the caller rolls its session back
@@ -581,16 +595,18 @@ async def enqueue_criteria_composition(
     """
     log = structlog.get_logger().bind(authored_document_id=str(authored_document_id))
     job_repo = JobRepository(session)
-    task_node_id = await session.scalar(
-        select(AuthoredDocument.course_node_id).where(
-            AuthoredDocument.id == authored_document_id
-        )
-    )
+    task = await session.get(AuthoredDocument, authored_document_id)
     job = await job_repo.create(
         tenant_id=tenant_id,
-        course_node_id=task_node_id,
+        course_node_id=task.course_node_id if task is not None else None,
         job_type=JobType.CRITERIA_COMPOSITION,
-        input_params={"authored_document_id": str(authored_document_id)},
+        input_params={
+            "authored_document_id": str(authored_document_id),
+            "again": again,
+            "price_units": price_units,
+            "content_hash": task.content_hash if task is not None else None,
+            "task_type": task.task_type if task is not None else None,
+        },
         subject_type=JOB_SUBJECT_TYPE[JobType.CRITERIA_COMPOSITION],
         subject_id=authored_document_id,
     )

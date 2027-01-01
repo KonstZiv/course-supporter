@@ -13,25 +13,29 @@ Purpose:
 
 Interface:
     :func:`load_composition_input` — the input, from the rows of the course.
+    :func:`composition_input_of` — the same, from what is already read: the
+    author's reading prices many tasks at once (M-67).
     :class:`CompositionInput` — its fields are the arguments of the composer
     (``CriteriaComposer.compose``).
     :func:`input_fingerprint` — what the author gave, in one short string.
     :func:`composed_from_current_input` — was a stored list composed from what
-    the author gives now.
+    the author gives now; :func:`input_changed` — the answer the author is
+    shown, for a row of the old recipe too (M-67).
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Sequence
+import uuid
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Final
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from course_supporter.homework.author_guide import load_author_guide
+from course_supporter.homework.author_guide import AuthorGuide, load_author_guide
 from course_supporter.homework.task_context import load_task_context
 from course_supporter.language import display_name
 from course_supporter.storage.node_summary_final_repository import (
@@ -76,11 +80,29 @@ async def load_finals(
 
     A task attached to the root has one summary, not two: the second is None.
     """
-    finals = NodeSummaryFinalRepository(session)
-    node_final = await finals.get_by_course_node_id(document.course_node_id)
-    if document.course_root_id == document.course_node_id:
-        return node_final, None
-    return node_final, await finals.get_by_course_node_id(document.course_root_id)
+    return (await load_finals_among(session, [document]))[document.id]
+
+
+async def load_finals_among(
+    session: AsyncSession, documents: Collection[AuthoredDocument]
+) -> dict[uuid.UUID, tuple[NodeSummaryFinal | None, NodeSummaryFinal | None]]:
+    """:func:`load_finals` of many tasks, by task — one query for all."""
+    finals = await NodeSummaryFinalRepository(session).among_course_nodes(
+        {
+            node_id
+            for document in documents
+            for node_id in (document.course_node_id, document.course_root_id)
+        }
+    )
+    return {
+        document.id: (
+            finals.get(document.course_node_id),
+            finals.get(document.course_root_id)
+            if document.course_root_id != document.course_node_id
+            else None,
+        )
+        for document in documents
+    }
 
 
 async def load_composition_input(
@@ -101,7 +123,26 @@ async def load_composition_input(
             select(CourseNode.tenant_id).where(CourseNode.id == document.course_node_id)
         )
     ).scalar_one()
-    guide = await load_author_guide(session, document.id, tenant_id=tenant_id)
+    return composition_input_of(
+        document,
+        context=(title, description, text),
+        guide=await load_author_guide(session, document.id, tenant_id=tenant_id),
+        node_final=node_final,
+        root_final=root_final,
+    )
+
+
+def composition_input_of(
+    document: AuthoredDocument,
+    *,
+    context: tuple[str, str, str],
+    guide: AuthorGuide,
+    node_final: NodeSummaryFinal | None,
+    root_final: NodeSummaryFinal | None,
+) -> CompositionInput:
+    """The input of ``document``'s composition; ``context`` is its title,
+    description and text (``task_context.load_task_context``)."""
+    title, description, text = context
     return CompositionInput(
         task_title=title,
         task_description=description,
@@ -179,3 +220,21 @@ def composed_from_current_input(
     if stored is None or not stored.startswith(FINGERPRINT_PREFIX):
         return None
     return stored == input_fingerprint(given)
+
+
+def input_changed(stored: str | None, given: CompositionInput) -> bool:
+    """Has what the author gives changed since the list with ``stored`` (M-67)?
+
+    Where it cannot be told (:func:`composed_from_current_input`), yes if the
+    author gives now what a composition before M-66 was never shown: a guide,
+    or one of the three fields.
+    """
+    same = composed_from_current_input(stored, given)
+    if same is not None:
+        return not same
+    return bool(
+        given.author_guide
+        or given.learning_objectives
+        or given.success_criteria
+        or given.common_mistakes
+    )

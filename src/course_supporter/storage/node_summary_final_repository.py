@@ -54,6 +54,7 @@ Snapshot lifecycle (KD11 §1107-1111):
 from __future__ import annotations
 
 import uuid
+from collections.abc import Collection
 from datetime import UTC, datetime
 
 from sqlalchemy import delete, select
@@ -174,6 +175,22 @@ class NodeSummaryFinalRepository:
         )
         result = await self._session.execute(stmt)
         return result.scalar_one_or_none()
+
+    async def among_course_nodes(
+        self, course_node_ids: Collection[uuid.UUID]
+    ) -> dict[uuid.UUID, NodeSummaryFinal]:
+        """The active Finals of these nodes, by node — one query for a whole tree.
+
+        A node without one is absent. No ids, no query.
+        """
+        if not course_node_ids:
+            return {}
+        stmt = select(NodeSummaryFinal).where(
+            NodeSummaryFinal.course_node_id.in_(course_node_ids),
+            NodeSummaryFinal.deleted_at.is_(None),
+        )
+        finals = (await self._session.execute(stmt)).scalars()
+        return {final.course_node_id: final for final in finals}
 
     async def get_snapshot_by_final_id(
         self, final_id: uuid.UUID

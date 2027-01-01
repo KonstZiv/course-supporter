@@ -32,7 +32,7 @@ Purpose:
       start: the task's typical price, else ``available > 0``; the reserve
       is ``min(N, available)`` (operator 2026-11-15).
     * :func:`author_quote` — an author's processing or task preparation from
-      its expected cost.
+      its expected cost; :func:`author_price_quote` — from its price.
     * :class:`UnitsRefusedError` — the refusal of an action for want of
       units; a route answers it with 402 in the project's form of a refusal
       with a code: ``{"detail": {"code": "insufficient_units", "details":
@@ -93,7 +93,8 @@ PaidBy = Literal["self", "author"]
 class Quote:
     """The answer of an estimate route (and of a gate).
 
-    ``price_units`` is ``None`` only for a review the author pays for.
+    ``price_units`` is ``None`` for a review the author pays for, and for an
+    action whose price cannot be told now.
     """
 
     price_units: int | None
@@ -537,10 +538,33 @@ async def author_quote(
     course_node_id: uuid.UUID | None,
     e_usd: Decimal | None,
 ) -> Quote:
-    """What an author's processing or task preparation costs, and may it start.
+    """What an author's processing or task preparation costs, and may it start:
+    :func:`author_price_quote` for the price of an expected cost.
 
+    ``e_usd=None`` (no estimate): no price.
+    """
+    return await author_price_quote(
+        session,
+        action_kind=action_kind,
+        tenant_id=tenant_id,
+        course_node_id=course_node_id,
+        price_units=charging.price_of(e_usd) if e_usd is not None else None,
+    )
+
+
+async def author_price_quote(
+    session: AsyncSession,
+    *,
+    action_kind: ActionKind,
+    tenant_id: uuid.UUID,
+    course_node_id: uuid.UUID | None,
+    price_units: int | None,
+) -> Quote:
+    """A price against what the author has: may the action start.
+
+    The price is of one action or the sum of several asked for at once (M-67).
     The threshold of the author's own action: an author with credit is never
-    stopped. ``e_usd=None`` (no estimate): no price — ``price_units`` and
+    stopped. ``price_units=None`` (no estimate): no price — ``price_units`` and
     ``missing_units`` are ``None`` and ``enough`` is true; the action is not
     refused in advance, its start checks the threshold on its real features
     (BIL-E3; the route says why there is no price).
@@ -553,19 +577,18 @@ async def author_quote(
         student_id=None,
     )
     enabled = await charging.charging_applies(session, payer.account_id)
-    if e_usd is None:
+    if price_units is None:
         available = await charging.available_units(session, payer.account_id)
         return Quote(None, available, True, None, enabled)
-    price = charging.price_of(e_usd)
     found = await charging.quote(
         session,
         action_kind=action_kind,
         payer=payer,
-        price_units=price,
+        price_units=price_units,
         own_action=True,
     )
     if not enabled:
-        return Quote(price, found.available_units, True, 0, enabled)
+        return Quote(price_units, found.available_units, True, 0, enabled)
     return Quote(
-        price, found.available_units, found.enough, found.missing_units, enabled
+        price_units, found.available_units, found.enough, found.missing_units, enabled
     )

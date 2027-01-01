@@ -49,10 +49,12 @@ true). A review whose price could not be estimated answers 200 with
 from __future__ import annotations
 
 import asyncio
+import sys
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from decimal import Decimal
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, BinaryIO, Final, Literal
 
 import structlog
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, UploadFile
@@ -103,6 +105,7 @@ from course_supporter.storage.orm import (
     AuthoredDocument,
     CourseNode,
     HomeworkSubmission,
+    ProjectBase,
 )
 from course_supporter.storage.project_base_repository import ProjectBaseRepository
 from course_supporter.storage.task_reference_repository import TaskReferenceRepository
@@ -300,6 +303,43 @@ class FileForQuote:
     """A project, never unpacked (:func:`_project_for_quote`)."""
 
 
+_LISTING_SWITCH_SECONDS: Final = 0.0005
+"""How long the thread of a listing keeps the interpreter before it offers it.
+
+Python's own 5 ms is what the event loop waits after every read of a socket, and
+twenty uploads are thousands of reads.
+"""
+
+_listing_executor = ThreadPoolExecutor(
+    max_workers=1, thread_name_prefix="project-listing"
+)
+"""One archive is listed at a time in a process; the rest wait their turn.
+
+A listing is Python code from end to end and never leaves the interpreter to
+others: several at once finish no sooner, and the event loop, with every other
+route on it, waits for seconds.
+"""
+
+
+def _listed_chars(file: BinaryIO, base: ProjectBase | None) -> int:
+    """``listed_project_chars`` in the thread of :data:`_listing_executor`.
+
+    The switch interval is the process's: one thread sets it and puts it back.
+    """
+    from course_supporter.homework.project_submission import listed_project_chars
+
+    usual = sys.getswitchinterval()
+    sys.setswitchinterval(_LISTING_SWITCH_SECONDS)
+    try:
+        return listed_project_chars(
+            file,
+            base_manifest=None if base is None else base.manifest,
+            base_version=None if base is None else base.version,
+        )
+    finally:
+        sys.setswitchinterval(usual)
+
+
 async def _project_for_quote(
     session: AsyncSession, file: UploadFile, base_id: uuid.UUID | None
 ) -> SentArchive:
@@ -307,7 +347,10 @@ async def _project_for_quote(
 
     ``base_id`` — the version of the base it is sent on. The hash and the
     table of contents are read in a thread, by pieces: an archive may hold
-    100 MB. Whatever stops the listing leaves the size unknown, with one WARNING
+    100 MB. The callers have only read so far: their transaction ends before
+    the listing, so a queue of archives holds no database connections.
+
+    Whatever stops the listing leaves the size unknown, with one WARNING
     ``billing_quote_project_not_listed`` that names the kind of the archive and
     the class of the error, never a file. The price is then made of the worst
     that may be (the owner, 2026-12-31): the project counts as all a review can
@@ -315,7 +358,6 @@ async def _project_for_quote(
     so: only a zip has its names and sizes in one place. The kind is the one
     the run opens it as, by the name: a zip hidden in a tar.gz is not listed.
     """
-    from course_supporter.homework.project_submission import listed_project_chars
     from course_supporter.homework.text_budget import project_context_budget_chars
 
     file_hash = await asyncio.to_thread(SentArchive.hash_of, file.file)
@@ -327,11 +369,9 @@ async def _project_for_quote(
         async with session.begin_nested():
             repo = ProjectBaseRepository(session)
             base = None if base_id is None else await repo.get_by_id(base_id)
-        chars = await asyncio.to_thread(
-            listed_project_chars,
-            file.file,
-            base_manifest=None if base is None else base.manifest,
-            base_version=None if base is None else base.version,
+        await session.commit()  # frees the connection for the wait below
+        chars = await asyncio.get_running_loop().run_in_executor(
+            _listing_executor, _listed_chars, file.file, base
         )
     except Exception as exc:
         logger.warning(

@@ -10,9 +10,12 @@ that may be) and breaks no request.
 
 from __future__ import annotations
 
+import asyncio
 import io
+import sys
 import tarfile
 import threading
+import time
 import uuid
 from collections.abc import AsyncGenerator
 from typing import Any, BinaryIO
@@ -20,8 +23,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import UploadFile
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy import AsyncAdaptedQueuePool, select
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from starlette.datastructures import UploadFile as StarletteUploadFile
 from structlog.testing import capture_logs
 
@@ -402,3 +405,63 @@ async def test_the_archive_is_read_by_pieces_and_off_the_event_loop(
     assert all(size > 0 for size in asked), asked
     assert len(threads) == 4, "hashed and listed for the form and at the doors"
     assert threading.main_thread().name not in threads
+
+
+async def test_archives_are_listed_one_at_a_time(
+    project: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A listing keeps the interpreter: several at once starve the event loop."""
+    listed = project_submission.listed_project_chars
+    running: list[int] = []
+    together: list[int] = []
+    usual = sys.getswitchinterval()
+
+    def listing(*args: Any, **kwargs: Any) -> int:
+        running.append(1)
+        try:
+            time.sleep(0.05)  # another one would come in meanwhile
+            together.append(len(running))
+            assert sys.getswitchinterval() < usual
+            return listed(*args, **kwargs)
+        finally:
+            running.pop()
+
+    monkeypatch.setattr(project_submission, "listed_project_chars", listing)
+    archive = _zip(FILES)
+    with capture_logs() as logs:
+        bodies = await asyncio.gather(*(_estimate(project, archive) for _ in range(5)))
+
+    assert together == [1] * 5
+    assert len({body["price_units"] for body in bodies}) == 1
+    assert not [log for log in logs if log["event"] == NOT_LISTED]
+    assert sys.getswitchinterval() == usual
+
+
+@pytest.mark.parametrize("sent", [False, True], ids=["form", "doors"])
+async def test_an_archive_in_the_queue_holds_no_connection(
+    async_engine: AsyncEngine,
+    session_factory: Sessions,
+    project: World,
+    monkeypatch: pytest.MonkeyPatch,
+    sent: bool,
+) -> None:
+    """Twenty of them would hold all a process has, and every route would wait."""
+    pool = async_engine.pool
+    assert isinstance(pool, AsyncAdaptedQueuePool)
+    held: list[int] = []
+    listed = project_submission.listed_project_chars
+
+    def listing(*args: Any, **kwargs: Any) -> int:
+        held.append(pool.checkedout())
+        return listed(*args, **kwargs)
+
+    archive = _zip(FILES)
+    shown = (await _estimate(project, archive))["price_units"]
+    await buy(session_factory, project.student, shown)
+    monkeypatch.setattr(project_submission, "listed_project_chars", listing)
+    if sent:
+        await _taken(project, shown=shown, data=archive, name="project.zip")
+    else:
+        await _estimate(project, archive)
+
+    assert held == [0]

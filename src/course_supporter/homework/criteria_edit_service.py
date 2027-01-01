@@ -36,8 +36,8 @@ The rules:
       composition its worker left is not under way
       (``criteria_list_service.composition_is_lost``): it is one that gave up
       for a reason that may pass, and a new request takes its place.
-    * What a lost composition left does not stand in the way of the next one: the
-      units in its reserve count as available for the request (:class:`Left`),
+    * What lost compositions left does not stand in the way of the next one: the
+      units in their reserves count as available for the request (:class:`Left`),
       and the request closes its job under the lock the composition itself
       respects (:meth:`CriteriaEditService.close_lost`).
     * What the database says of a task is read once, for all the rules
@@ -91,7 +91,11 @@ from course_supporter.billing.estimates import (
     criteria_decomposition_task_chars,
     preparation_e_usd,
 )
-from course_supporter.billing.funds import preparations_held
+from course_supporter.billing.funds import (
+    HeldUnits,
+    preparations_held,
+    preparations_paid,
+)
 from course_supporter.billing.kinds import ActionKind
 from course_supporter.billing.quotes import (
     Quote,
@@ -123,6 +127,7 @@ from course_supporter.homework.criteria_form import (
     point_id,
 )
 from course_supporter.homework.criteria_list_service import (
+    CHARGED_KIND,
     CRITERIA_TASK_TYPES,
     CriteriaInForce,
     UnavailableReason,
@@ -387,7 +392,8 @@ class CriteriaView:
         reviewed_submissions: How many live revisions the list in force has
             reviewed.
         compose_price_units: P of a composition, in units (:func:`_price_units`):
-            the price shown, the threshold of the button and the most that is
+            the price shown, the threshold of the button (none for a
+            composition already paid for, ``Left.paid``) and the most that is
             charged for a composition asked for now — an author with credit is
             charged the fact. None when it cannot be priced — a task not
             processed yet or a guide that could not be read included.
@@ -438,8 +444,9 @@ class _Facts:
     ``context`` is None while the task has no ready summary: there is nothing
     to compose from. ``earlier`` is read only when nothing is in force.
     ``job`` is the one in flight; ``again`` — the last request for a new list,
-    in flight or long over. ``held`` — the units in active reserves of the task's
-    compositions, by the key of the charge.
+    in flight or long over. ``held`` — what the active reserves of the task's
+    compositions hold, whichever version they were of, by the key of the charge;
+    ``paid`` — the first list of the present version is already paid for.
     """
 
     live: TaskCriteriaList | None
@@ -453,7 +460,8 @@ class _Facts:
     node_final: NodeSummaryFinal | None
     root_final: NodeSummaryFinal | None
     earlier: EarlierCriteria | None
-    held: Mapping[str, int]
+    held: Mapping[str, HeldUnits]
+    paid: bool
     charging_enabled: bool
     now: datetime
 
@@ -471,15 +479,6 @@ class _Facts:
         ):
             return None
         return job
-
-    @property
-    def unfinished(self) -> Job | None:
-        """The last request nobody carried to its end: :attr:`lost`, or one for a
-        new list that was closed as such before the author asked again."""
-        if self.lost is not None:
-            return self.lost
-        again = self.again
-        return again if again is not None and _closed_as_lost(again) else None
 
     @property
     def _composition(self) -> Job | None:
@@ -541,21 +540,27 @@ class ComposeAction(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class Left:
-    """What an earlier composition, carried to its end by nobody, left behind.
+    """What the task's compositions that nobody carried to their end left behind.
+
+    Read for a task that can be composed now, so no work stands behind any of it.
 
     Attributes:
-        job_id: Its job, still in flight by its row: closed when the new one is
-            queued (:meth:`CriteriaEditService.close_lost`).
-        reserve: The key of its reserve, if the new composition will not take it
+        job_id: The job of the last one, still in flight by its row: closed when
+            the new one is queued (:meth:`CriteriaEditService.close_lost`).
+        reserves: The keys of the reserves the new composition will not take
             over — it has another key; released together with the closing.
-        units: The units in its reserve, whichever happens to it: the author
-            does not see them among the available ones, and the new composition
-            may count on them.
+        units: What their reserves give the new composition — the one it takes
+            over, all of it; the others, what their release returns. The author
+            does not see these units among the available ones.
+        paid: The new composition is already paid for: one before it was charged
+            by the same key, and no list of it is in force. Nothing is charged
+            by that key again, so nothing is asked of the author.
     """
 
     job_id: uuid.UUID | None = None
-    reserve: str | None = None
+    reserves: tuple[str, ...] = ()
     units: int = 0
+    paid: bool = False
 
 
 _NOTHING_LEFT: Final = Left()
@@ -607,7 +612,8 @@ class SectionTask:
         document: The task.
         view: Its reading, without the count of its reviews.
         action: What ``compose_asked(again=True)`` answers for it now.
-        left: What an earlier composition of it left behind.
+        left: What earlier compositions of it, carried to their end by nobody,
+            left behind.
     """
 
     document: AuthoredDocument
@@ -639,9 +645,11 @@ class CriteriaSection:
     Attributes:
         tasks: In the order the course's tree shows them.
         charging_enabled: Will the compositions be charged to the author.
-        available_units: What the author has, the units left in the reserves of
-            the lost compositions both buttons would replace included; None
-            while nothing is charged.
+        available_units: What the author has for either button: the units its
+            tasks' lost compositions left in their reserves count for that
+            button alone, so where the two numbers differ this is the smaller.
+            A button with nothing to compose has no number; without both it is
+            what the author has. None while nothing is charged.
     """
 
     tasks: tuple[SectionTask, ...]
@@ -813,7 +821,7 @@ class CriteriaEditService:
                 "the task has no ready summary yet — its text is not processed, "
                 "so there is nothing to compose a list from",
             )
-        return ComposeAsk(action, view, _left_behind(task, facts, view))
+        return ComposeAsk(action, view, _left_behind(task, facts, view, action))
 
     async def close_lost(self, authored_document_id: uuid.UUID, left: Left) -> bool:
         """Make way for a new composition; False when the lost one came back or
@@ -822,8 +830,8 @@ class CriteriaEditService:
         Under the lock the composition itself takes at each of its steps
         (``criteria_list_service``, "The end of a composition"): the job is
         judged once more and, still lost, closed — as the worker's start closes
-        a stranded one, without an ``error_category``. A reserve the new
-        composition will not take over is released with it, so the lost one,
+        a stranded one, without an ``error_category``. The reserves the new
+        composition will not take over are released with it, so a lost one,
         should it come back, has nothing to be paid from.
 
         Writes in the caller's transaction: the caller commits it with the new
@@ -853,11 +861,11 @@ class CriteriaEditService:
                 "failed",
                 error_message="Closed by a new request: nobody carried it out.",
             )
-        if left.reserve is not None:
+        for action_key in left.reserves:
             await charging.fail(
                 self._session,
                 action_kind=ActionKind.TASK_PREPARATION,
-                action_key=left.reserve,
+                action_key=action_key,
             )
         return True
 
@@ -873,9 +881,10 @@ class CriteriaEditService:
         Composing from the author's button is the author's own action
         (``charging.threshold_applies``, ``own_action=True``): an author
         without credit starts it only when ``available >= P``, P the price the
-        reading shows (``view.compose_price_units``). The units a lost
-        composition left in its reserve count as available. An author with
-        credit is never stopped; with charging off, nothing is checked.
+        reading shows (``view.compose_price_units``). The units lost
+        compositions left in their reserves count as available, and one already
+        paid for (``Left.paid``) has no threshold. An author with credit is never
+        stopped; with charging off, nothing is checked.
 
         ``shown_price_units`` is the price the author saw on the button, if the
         surface sends it. The price depends on the hour, and a dearer work is
@@ -897,7 +906,8 @@ class CriteriaEditService:
             ),
             ask.left.units,
         )
-        require_enough(quote, "the criteria list cannot be composed")
+        if not ask.left.paid:
+            require_enough(quote, "the criteria list cannot be composed")
         _require_price_shown(quote, shown_price_units)
 
     async def read_section(self, node: CourseNode) -> CriteriaSection:
@@ -933,15 +943,18 @@ class CriteriaEditService:
             known = facts[document.id]
             view = _view_of(tasks[document.id], known)
             action = _compose_action(view, known, again=True)
-            left = _left_behind(tasks[document.id], known, view)
+            left = _left_behind(tasks[document.id], known, view, action)
             rows.append(SectionTask(document, view, action, left))
         section = CriteriaSection(tuple(rows), quote.charging_enabled, None)
         if not section.charging_enabled:
             return section
-        left_units = sum(
-            task.left.units
-            for scope in ComposeScope
-            for task in section.to_compose(scope)
+        left_units = min(
+            (
+                sum(task.left.units for task in chosen)
+                for scope in ComposeScope
+                if (chosen := section.to_compose(scope))
+            ),
+            default=0,
         )
         return replace(
             section,
@@ -960,7 +973,8 @@ class CriteriaEditService:
         A task without a price is not refused for it, as by its own button, and
         does not lift the threshold from the others: theirs is still checked.
         What the lost compositions of ``tasks`` left in their reserves counts as
-        available.
+        available, and a task already paid for (``Left.paid``) is not in the sum
+        the author has to cover — nor in the price the refusal names.
         ``shown_price_units`` is the sum the author saw; while one of the prices
         is unknown there is no present sum, and that refuses it.
 
@@ -968,7 +982,9 @@ class CriteriaEditService:
             UnitsRefusedError: the author cannot cover the known prices.
             PriceChangedError: the sum is above the one shown, or unknown.
         """
-        known = sum(task.view.compose_price_units or 0 for task in tasks)
+        known = sum(
+            task.view.compose_price_units or 0 for task in tasks if not task.left.paid
+        )
         quote = _with_units_left(
             await self._section_quote(node, known),
             sum(task.left.units for task in tasks),
@@ -1119,14 +1135,16 @@ class CriteriaEditService:
         quote = await self._author_quote(tenant_id, documents[0].course_root_id, None)
         held = await preparations_held(
             session,
-            {charge_key(task.document.id, task.content_hash) for task in tasks}
-            | {
-                _charge_key_of(job, document)
-                for document in documents
-                for job in (jobs.get(document.id), again.get(document.id))
-                if job is not None
-            },
+            kind=CHARGED_KIND,
+            tenant_id=tenant_id,
+            course_node_id=documents[0].course_root_id,
+            authored_document_ids=ids,
         )
+        first_keys = {
+            task.document.id: charge_key(task.document.id, task.content_hash)
+            for task in tasks
+        }
+        paid = await preparations_paid(session, set(first_keys.values()))
         now = await self._now()
         return {
             document.id: _Facts(
@@ -1141,7 +1159,8 @@ class CriteriaEditService:
                 node_final=finals[document.id][0],
                 root_final=finals[document.id][1],
                 earlier=earlier.get(document.id),
-                held=held,
+                held=held.get(document.id, {}),
+                paid=first_keys[document.id] in paid,
                 charging_enabled=quote.charging_enabled,
                 now=now,
             )
@@ -1238,39 +1257,32 @@ def _compose_action(view: CriteriaView, facts: _Facts, *, again: bool) -> Compos
     return ComposeAction.QUEUE
 
 
-def _charge_key_of(job: Job, document: AuthoredDocument) -> str:
-    """The key the composition of ``job`` reserves by.
+def _left_behind(
+    task: _Task, facts: _Facts, view: CriteriaView, action: ComposeAction
+) -> Left:
+    """What the task's compositions nobody carries out any more left.
 
-    A job queued before the version was kept with it is of the present one.
-    """
-    asked = job.input_params or {}
-    return charge_key(
-        document.id,
-        asked.get("content_hash") or document.content_hash or "",
-        again=job.id if asked.get("again") else None,
-    )
-
-
-def _left_behind(task: _Task, facts: _Facts, view: CriteriaView) -> Left:
-    """What the last composition of the task, carried out by nobody, left.
+    Every active reserve of a composition of the task, of whichever version: a
+    task that can be composed has no work in flight, so nobody stands behind any
+    of them. While another work is, its reserve is its own, and nothing is told.
 
     The first list of a version has one key whoever composes it, so a reserve
     found under it is the one the new composition will take over: it is not
     released — reserved again by the same key, it would stay released, and the
     composition would cost nothing. Any other key is nobody's to come back to.
     """
-    taken_over = (
-        charge_key(task.document.id, task.content_hash)
-        if view.in_force is None
-        else None
-    )
-    job = facts.unfinished
-    theirs = _charge_key_of(job, task.document) if job is not None else None
-    released = theirs if theirs != taken_over and theirs in facts.held else None
+    if action is not ComposeAction.QUEUE:
+        return _NOTHING_LEFT
+    first = view.in_force is None
+    taken_over = charge_key(task.document.id, task.content_hash) if first else None
     return Left(
         job_id=facts.lost.id if facts.lost is not None else None,
-        reserve=released,
-        units=sum(facts.held.get(key, 0) for key in (taken_over, released) if key),
+        reserves=tuple(key for key in facts.held if key != taken_over),
+        units=sum(
+            held.units if key == taken_over else held.returned
+            for key, held in facts.held.items()
+        ),
+        paid=first and facts.paid,
     )
 
 
@@ -1302,7 +1314,8 @@ def _price_units(given: CompositionInput) -> int | None:
     """P of composing from ``given``: the price shown, the threshold, the cap.
 
     One number for the three: what the author reads beside the button, what
-    they need to press it, and the most they are charged. The route puts the P
+    they need to press it — unless it is already paid for, :class:`Left` — and
+    the most they are charged. The route puts the P
     of the moment of the press into the job, and the composition neither
     reserves nor charges more than that (``funds.preparation_started``,
     ``charging.finish``), though P depends on the hour — in the peak hours of

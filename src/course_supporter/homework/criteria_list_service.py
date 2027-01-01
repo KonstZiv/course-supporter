@@ -505,7 +505,7 @@ def recorded_stop(failure_reason: str | None) -> LadderStop | None:
         return None
 
 
-_CHARGED_KIND: Final = "criteria_decomposition"
+CHARGED_KIND: Final = "criteria_decomposition"
 
 
 def charge_key(
@@ -521,7 +521,7 @@ def charge_key(
     action of its own, by the job that was asked for it (``again``).
     """
     return preparation_key(
-        authored_document_id, _charged_as(content_hash, again), _CHARGED_KIND
+        authored_document_id, _charged_as(content_hash, again), CHARGED_KIND
     )
 
 
@@ -1027,7 +1027,7 @@ class CriteriaListService:
             task_chars = criteria_decomposition_task_chars(given)
             # Never raises; its own transaction (cost_estimate/shadow.py).
             await shadow_task_preparation(
-                kind=_CHARGED_KIND,
+                kind=CHARGED_KIND,
                 authored_document_id=document.id,
                 version=snapshot.charged_as,
                 task_chars=task_chars,
@@ -1039,7 +1039,7 @@ class CriteriaListService:
             charge = await preparation_started(
                 self._session_factory,
                 document=document,
-                kind=_CHARGED_KIND,
+                kind=CHARGED_KIND,
                 version=snapshot.charged_as,
                 task_chars=task_chars,
                 price_cap_units=snapshot.price_cap_units,
@@ -1105,7 +1105,7 @@ class CriteriaListService:
         if charge is None or job_id is None:
             return None
         async with self._session_factory() as session:
-            return await job_fact_usd(session, job_id, action=_CHARGED_KIND)
+            return await job_fact_usd(session, job_id, action=CHARGED_KIND)
 
     async def _end(
         self,

@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Final
 
@@ -52,6 +53,7 @@ from course_supporter.billing.estimates import (
     preparation_e_usd,
     processing_e_usd,
 )
+from course_supporter.billing.journal import allocation_parts, positions
 from course_supporter.billing.kinds import (
     AccountKind,
     ActionKind,
@@ -61,6 +63,7 @@ from course_supporter.billing.kinds import (
 from course_supporter.billing.quotes import NOTHING_PRICED_THRESHOLD, ceiling_threshold
 from course_supporter.cost_estimate.shadow import (
     preparation_key,
+    preparation_of,
     processing_key,
     review_key,
 )
@@ -801,25 +804,88 @@ async def preparation_ended(
         logger.exception("billing_preparation_end_failed", key=charge.action_key)
 
 
-async def preparations_held(
-    session: AsyncSession, action_keys: Collection[str]
-) -> dict[str, int]:
-    """The units in the active reserves of these preparations, by action key.
+@dataclass(frozen=True, slots=True)
+class HeldUnits:
+    """What an active reserve holds.
 
-    A preparation without an active reserve is absent. Asked of the ones nobody
-    carries out any more: their units are not among the available ones until
-    the next work takes the reserve over or somebody releases it.
+    Attributes:
+        units: All of it: whoever takes the reserve over may spend it.
+        returned: What its release gives back to spend. Less than ``units`` once
+            a batch they came from has expired: those expire with the release.
     """
-    if not action_keys:
+
+    units: int
+    returned: int
+
+
+async def preparations_held(
+    session: AsyncSession,
+    *,
+    kind: str,
+    tenant_id: uuid.UUID,
+    course_node_id: uuid.UUID | None,
+    authored_document_ids: Collection[uuid.UUID],
+) -> dict[uuid.UUID, dict[str, HeldUnits]]:
+    """The units in the active reserves of these tasks' preparations of ``kind``.
+
+    By task, then by action key: every version of the task, every time it was
+    prepared. The tasks are of one course; only the reserves on the account of
+    its payer are read. A task without an active reserve is absent.
+    """
+    payer = await charging.find_payer_of(
+        session,
+        action_kind=ActionKind.TASK_PREPARATION,
+        tenant_id=tenant_id,
+        course_node_id=course_node_id,
+        student_id=None,
+    )
+    if payer.account_id is None:
         return {}
-    rows = await session.execute(
-        select(BillingReservation.action_key, BillingReservation.units).where(
+    reservations = await session.scalars(
+        select(BillingReservation).where(
+            BillingReservation.account_id == payer.account_id,
             BillingReservation.action_kind == ActionKind.TASK_PREPARATION.value,
-            BillingReservation.action_key.in_(action_keys),
             BillingReservation.state == ReservationState.ACTIVE.value,
         )
     )
-    return {key: units for key, units in rows.tuples()}
+    now = datetime.now(UTC)
+    valid = {
+        position.batch.id
+        for position in await positions(session, payer.account_id)
+        if position.valid(now)
+    }
+    tasks = {(str(task_id), kind): task_id for task_id in authored_document_ids}
+    held: dict[uuid.UUID, dict[str, HeldUnits]] = {}
+    for reservation in reservations:
+        task_id = tasks.get(preparation_of(reservation.action_key))
+        if task_id is None:
+            continue
+        returned = sum(
+            units
+            for batch_id, units in allocation_parts(reservation)
+            if batch_id in valid
+        )
+        held.setdefault(task_id, {})[reservation.action_key] = HeldUnits(
+            reservation.units, returned
+        )
+    return held
+
+
+async def preparations_paid(
+    session: AsyncSession, action_keys: Collection[str]
+) -> frozenset[str]:
+    """Those of ``action_keys`` that are settled: nothing more is charged by them."""
+    if not action_keys:
+        return frozenset()
+    return frozenset(
+        await session.scalars(
+            select(BillingReservation.action_key).where(
+                BillingReservation.action_kind == ActionKind.TASK_PREPARATION.value,
+                BillingReservation.action_key.in_(action_keys),
+                BillingReservation.state == ReservationState.SETTLED.value,
+            )
+        )
+    )
 
 
 # ── What the student is told (notification 6.3) ───────────────────────

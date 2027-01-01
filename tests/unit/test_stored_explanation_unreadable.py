@@ -82,7 +82,6 @@ def _context(body: dict[str, Any]) -> tuple[BuildContext, Any]:
         submission=submission,  # type: ignore[arg-type]
         submission_text="work",
         review_language="ukr",
-        redis=None,
     )
     verdicts = MagicMock()
     verdicts.list_for_submission = AsyncMock(return_value=[MagicMock()])

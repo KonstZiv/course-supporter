@@ -500,7 +500,11 @@ async def reserve_for(
     cap_units: int | None = None,
     now: datetime | None = None,
 ) -> BillingReservation:
-    """Hold ``min(2E, ceiling, C, available)`` units for the action's start."""
+    """Hold ``min(2E, ceiling, C, available)`` units for the action's start.
+
+    ``cap_units`` is C: the price a submission was taken at, or the one an
+    author agreed to for a task's preparation (M-67).
+    """
     return await ledger.reserve(
         session,
         action_kind=action_kind,

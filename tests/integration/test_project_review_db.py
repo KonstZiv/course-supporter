@@ -211,7 +211,6 @@ async def _review(
             submission=submission,
             submission_text="the door's text, unread by the builder",
             review_language="ukr",
-            redis=None,
         )
     )
 

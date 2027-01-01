@@ -12,7 +12,7 @@ without a model call. So the seed carries what a test needs — since task 07b a
 published version of a test written in the system, and ready explanations for
 its axes — and the submission's file is what the core stores: the canonical
 answers and the version the doors took them for. What happens after delivery
-(the request for explanations in the student's language), when building fails
+(nothing is asked for, whatever the review's language), when building fails
 (decision 15) and when a version is published after the doors (task 07b,
 decision 14) is here too.
 
@@ -65,7 +65,6 @@ from course_supporter.storage.orm import (
     Job,
     Student,
     TaskReference,
-    TaskReferenceOverride,
     Tenant,
     TestVersion,
 )
@@ -588,21 +587,36 @@ class TestTheVersionTheAnswersWereTakenFor:
 
 
 class TestAfterDelivery:
-    """Task 07, decision 9: the explanations in the student's language are
-    asked for after the review is out, once — and another job of the task in
-    the way takes nothing back from the student."""
+    """A review of a test asks for no work: explanations in another language
+    are its author's order (31.12)."""
 
-    async def test_another_language_asks_for_its_explanations_once(
+    @pytest.mark.parametrize("another_in_flight", [False, True])
+    async def test_a_review_in_another_language_asks_for_nothing(
         self,
         session_factory: async_sessionmaker[AsyncSession],
         seed: dict[str, uuid.UUID],
         tmp_path: Path,
+        another_in_flight: bool,
     ) -> None:
+        """Shown in the course language, and the review says so — with a job of
+        the task in flight as without one."""
         async with session_factory() as session:
             submission = await session.get(HomeworkSubmission, seed["submission_id"])
             assert submission is not None
             submission.response_language = "en"
+            if another_in_flight:
+                session.add(
+                    Job(
+                        tenant_id=seed["tenant_id"],
+                        job_type="key_explanation",
+                        subject_type="authored_document",
+                        subject_id=seed["task_id"],
+                        input_params={"reference_id": str(uuid.uuid4())},
+                        status="queued",
+                    )
+                )
             await session.commit()
+        before = await _explanation_jobs(session_factory, seed["task_id"])
         redis = AsyncMock(enqueue_job=AsyncMock(return_value=None))
 
         with _on_the_new_path(AsyncMock(return_value=True)):
@@ -616,22 +630,19 @@ class TestAfterDelivery:
                 str(seed["submission_id"]),
             )
 
-        submission, _ = await _read_back(session_factory, seed)
-        assert submission.status == "delivered"
+        submission, job = await _read_back(session_factory, seed)
+        assert (submission.status, job.status) == ("delivered", "complete")
         assert submission.review_result is not None
         assert submission.review_result["language"] == "eng"
-        # Shown in the course language, and the review says so.
         assert submission.review_result["test"]["explanations_in_course_language"]
-        (english,) = await _versions(session_factory, seed["task_id"], language="eng")
-        (asked,) = await _explanation_jobs(session_factory, seed["task_id"])
-        # A submission asked: the author's units never stop it (BIL-E).
-        assert asked.input_params == {
-            "reference_id": str(english.id),
-            "requested_by_submission": True,
-        }
-        redis.enqueue_job.assert_awaited_once()
-        # Asking is not paying: the submission's own job still has no call row,
-        # only the funds port's decision, and that one without a price.
+        assert (
+            await _versions(session_factory, seed["task_id"], language="eng") == []
+        ), "no version of the explanations"
+        after = await _explanation_jobs(session_factory, seed["task_id"])
+        assert [job.id for job in after] == [job.id for job in before]
+        redis.enqueue_job.assert_not_awaited()
+        # The submission's own job has only the funds port's decision, without
+        # a price.
         async with session_factory() as session:
             rows = list(
                 (
@@ -644,114 +655,6 @@ class TestAfterDelivery:
             )
         assert [(r.action, r.cost_usd) for r in rows] == [(FUNDS_PORT_ACTION, None)]
 
-    async def test_it_asks_for_the_version_the_answers_were_taken_for(
-        self,
-        session_factory: async_sessionmaker[AsyncSession],
-        seed: dict[str, uuid.UUID],
-        tmp_path: Path,
-    ) -> None:
-        """Not the version in force: the one the review was scored by (decision 14)."""
-        async with session_factory() as session:
-            submission = await session.get(HomeworkSubmission, seed["submission_id"])
-            assert submission is not None
-            submission.response_language = "en"
-            newer = await _publish(session, seed["task_id"], _PUBLISHED_LATER)
-            await session.commit()
-        async with session_factory() as session:
-            taken_for = await TestObjectRepository(session).get_version(
-                seed["version_id"]
-            )
-        assert taken_for is not None
-        assert newer.answers_digest != taken_for.answers_digest, "the premise"
-        redis = AsyncMock(enqueue_job=AsyncMock(return_value=None))
-
-        with _on_the_new_path(AsyncMock(return_value=True)):
-            await arq_process_homework(
-                _ctx(
-                    session_factory,
-                    _answers_file(tmp_path, seed["version_id"]),
-                    redis=redis,
-                ),
-                str(seed["job_id"]),
-                str(seed["submission_id"]),
-            )
-
-        (english,) = await _versions(session_factory, seed["task_id"], language="eng")
-        assert (english.source_content_hash, english.answers_hash) == (
-            taken_for.content_digest,
-            taken_for.answers_digest,
-        )
-        (asked,) = await _explanation_jobs(session_factory, seed["task_id"])
-        # A submission asked: the author's units never stop it (BIL-E).
-        assert asked.input_params == {
-            "reference_id": str(english.id),
-            "requested_by_submission": True,
-        }
-
-    async def test_another_job_in_the_way_leaves_the_delivered_review_alone(
-        self,
-        session_factory: async_sessionmaker[AsyncSession],
-        seed: dict[str, uuid.UUID],
-        tmp_path: Path,
-    ) -> None:
-        """A job of the task is in flight when the review asks for another language.
-
-        The review goes out in the student's language with the explanations it
-        can read — its version's, in the course language. The asking after
-        delivery is refused by the database, rolled back — no version without
-        its job — and logged.
-        """
-        async with session_factory() as session:
-            submission = await session.get(HomeworkSubmission, seed["submission_id"])
-            assert submission is not None
-            submission.response_language = "en"
-            session.add(
-                Job(
-                    tenant_id=seed["tenant_id"],
-                    job_type="key_explanation",
-                    subject_type="authored_document",
-                    subject_id=seed["task_id"],
-                    input_params={"reference_id": str(uuid.uuid4())},
-                    status="queued",
-                )
-            )
-            await session.commit()
-        (in_the_way,) = await _explanation_jobs(session_factory, seed["task_id"])
-        redis = AsyncMock(enqueue_job=AsyncMock(return_value=None))
-
-        with capture_logs() as logs, _on_the_new_path(AsyncMock(return_value=True)):
-            await arq_process_homework(
-                _ctx(
-                    session_factory,
-                    _answers_file(tmp_path, seed["version_id"]),
-                    redis=redis,
-                ),
-                str(seed["job_id"]),
-                str(seed["submission_id"]),
-            )
-
-        submission, job = await _read_back(session_factory, seed)
-        assert submission.status == "delivered"
-        assert job.status == "complete", "a collision is not the submission's failure"
-        assert submission.review_result is not None
-        assert submission.review_result["language"] == "eng"
-        assert submission.review_result["test"]["explanations_in_course_language"]
-        assert (
-            await _versions(session_factory, seed["task_id"], language="eng") == []
-        ), "no version without its job"
-        async with session_factory() as session:
-            layer = await session.scalar(
-                select(TaskReferenceOverride).where(
-                    TaskReferenceOverride.authored_document_id == seed["task_id"]
-                )
-            )
-        assert layer is None, "a written test's key is its version's: nothing carried"
-        assert [
-            job.id for job in await _explanation_jobs(session_factory, seed["task_id"])
-        ] == [in_the_way.id]
-        assert "test_explanations_request_deferred" in [e["event"] for e in logs]
-        redis.enqueue_job.assert_not_awaited()
-
     async def test_a_follow_up_that_fails_takes_nothing_back(
         self,
         session_factory: async_sessionmaker[AsyncSession],
@@ -759,14 +662,14 @@ class TestAfterDelivery:
         tmp_path: Path,
     ) -> None:
         """Any failure after delivery is logged; the review and the job stand."""
-        failing = AsyncMock(side_effect=RuntimeError("the request broke"))
+        failing = AsyncMock(side_effect=RuntimeError("the follow-up broke"))
         redis = AsyncMock(enqueue_job=AsyncMock(return_value=None))
 
         with (
             capture_logs() as logs,
             _on_the_new_path(AsyncMock(return_value=True)),
             patch(
-                "course_supporter.homework.test_result.TestObjectService.request_explanations",
+                "course_supporter.homework.test_result.TestResultBuilder.after_delivery",
                 new=failing,
             ),
         ):

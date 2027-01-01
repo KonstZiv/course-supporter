@@ -42,7 +42,6 @@ from course_supporter.homework.path_config import ServedBy
 from course_supporter.models.source import AssignmentType
 
 if TYPE_CHECKING:
-    from arq.connections import ArqRedis
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
     from course_supporter.homework.path_config import PathConfig
@@ -84,8 +83,7 @@ class BuildContext:
     :meth:`ResultBuilder.after_delivery`, whose writes get sessions of their
     own. ``submission_text`` is what the doors read — for a test, its canonical
     answers. ``review_language`` is the doors' resolution, ``None`` when no
-    source gave one. ``redis`` is the queue a request for work goes through, and
-    ``None`` where there is none to go through.
+    source gave one.
     """
 
     session: AsyncSession
@@ -93,7 +91,6 @@ class BuildContext:
     submission: HomeworkSubmission
     submission_text: str
     review_language: str | None
-    redis: ArqRedis | None
 
 
 @dataclass(frozen=True, slots=True)

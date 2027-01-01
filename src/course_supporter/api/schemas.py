@@ -42,6 +42,7 @@ from course_supporter.homework.criteria_form import (
     whole_work_sign,
 )
 from course_supporter.homework.test_completeness import IncompleteCode
+from course_supporter.homework.test_explanations import ExplanationStatus
 from course_supporter.homework.test_object import PublicationState
 from course_supporter.homework.test_object_service import DraftCheckState
 from course_supporter.homework.test_yaml import MAX_TITLE_CHARS
@@ -2820,6 +2821,54 @@ class WrittenTestResponse(BaseModel):
     )
     check: WrittenTestCheck = Field(
         description="What the check of the draft as it stands found."
+    )
+
+
+class WrittenTestLanguageExplanations(BaseModel):
+    """The model's explanations of a published test in one language."""
+
+    language: str = Field(description="ISO 639-3.")
+    course_language: bool = Field(
+        description="Whether it is the language the version was published in."
+    )
+    status: ExplanationStatus = Field(
+        description="none — never ordered for these questions, options and marks; "
+        "in_progress — being written; ready — written; failed — not written and "
+        "nothing is writing them: order them again."
+    )
+    failure_code: Literal["insufficient_units"] | None = Field(
+        description="``insufficient_units`` when the work stopped for want of "
+        "units; null for any other failure and any other status."
+    )
+    price_units: int | None = Field(
+        description="The price of ordering them now, in units: the threshold of "
+        "the button and the most that is charged (an author with credit is "
+        "charged the fact) — priced also while the author's account is not "
+        "charged. Null when they are written or being written, when the author "
+        "explained every question, or when it cannot be priced."
+    )
+
+
+class WrittenTestExplanationsResponse(BaseModel):
+    """What ``/tests/{id}/explanations`` answers, for the version in force."""
+
+    version: int | None = Field(
+        description="The version's number; null before the first publication."
+    )
+    explained_by_author: bool = Field(
+        description="Whether the author explained every question: students read "
+        "those words, and there is nothing to order."
+    )
+    languages: list[WrittenTestLanguageExplanations] = Field(
+        description="The version's own language first, then the other languages "
+        "that can be ordered; empty before the first publication."
+    )
+    charging_enabled: bool = Field(
+        description="Will that price be charged to the author's account; while "
+        "false nothing is refused."
+    )
+    available_units: int | None = Field(
+        description="What the author has; null while the account is not charged."
     )
 
 

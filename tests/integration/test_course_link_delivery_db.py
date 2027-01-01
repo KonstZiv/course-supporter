@@ -320,7 +320,6 @@ def _context(
         submission=world.submission,
         submission_text="def fib(n): ...",
         review_language="ukr",
-        redis=None,
     )
 
 

@@ -15,7 +15,7 @@ keywords:
   - коди відмов
   - результати курсу
   - студенти й завдання
-last_updated: 2026-11-27
+last_updated: 2026-12-31
 ---
 
 # Тести й критерії через API
@@ -206,12 +206,77 @@ curl https://api.pythoncourse.me/api/v1/documents/$TEST_ID/reference -H "X-API-K
 
 Відповідь несе `status`: `awaiting_key` — тест ще не опубліковано, `generating` — пояснення
 пишуться, `ready` — усе готово, `failed` — пояснення написати не вдалося (причину названо в
-`failure_reason`; щоб спробувати знову, опублікуйте тест ще раз). Якщо пояснення не написано, бо
+`failure_reason`; щоб спробувати знову, опублікуйте тест ще раз або [замовте їх](#explanation-languages)
+мовою курсу). Якщо пояснення не написано, бо
 у вашому пакеті забракло юнітів, `failure_code` дорівнює `insufficient_units`: купіть пакет у програмі автора й опублікуйте тест ще раз; для інших причин
 `failure_code` — `null`. Поруч — `answers` (літери
 правильних варіантів чинної версії), `pass_threshold`, `explanations` (ваші власні й ті, що написала
 система) і `doubts` (див. [Сумнів](tests.md#doubt)). Що знайшла перевірка ще не опублікованої чернетки, цей
 запит не показує — це показує читання чернетки (`check`, див. [Що показує читання чернетки](#draft)).
+
+### Пояснення українською чи англійською {#explanation-languages}
+
+Якщо курс іншою мовою, а студенти читають рецензії українською чи англійською, замовте пояснення цією
+мовою. Самі вони не замовляються: доки їх немає, студенти бачать пояснення мовою курсу. Якими мовами
+пояснено опубліковану версію, що діє, і скільки коштує замовити решту:
+
+```bash
+curl https://api.pythoncourse.me/api/v1/tests/$TEST_ID/explanations -H "X-API-Key: $PREP_KEY"
+```
+
+```json
+{
+  "version": 3,
+  "explained_by_author": false,
+  "languages": [
+    {"language": "deu", "course_language": true, "status": "ready", "failure_code": null, "price_units": null},
+    {"language": "ukr", "course_language": false, "status": "none", "failure_code": null, "price_units": 72},
+    {"language": "eng", "course_language": false, "status": "failed", "failure_code": "insufficient_units", "price_units": 72}
+  ],
+  "charging_enabled": true,
+  "available_units": 1200
+}
+```
+
+- `version` — номер версії, що діє; `null` — тест ще не опубліковано, і тоді `languages` порожній;
+- `explained_by_author` — ви самі пояснили кожне питання: студенти бачать ваші слова, замовляти нічого;
+- `languages` — мови, якими можна замовити пояснення: спершу мова курсу, далі українська й англійська;
+- `status` — `none` (для цих питань, варіантів і позначок їх не замовляли), `in_progress` (пишуться),
+  `ready` (написано), `failed` (не написано, і ніхто їх не пише — замовте знову);
+- `failure_code` — `insufficient_units`, якщо пояснення не написано, бо забракло юнітів; інакше `null`;
+- `price_units` — ціна замовлення зараз; `null` — пояснення вже є чи пишуться, ви пояснили все самі або
+  ціни зараз не порахувати;
+- `charging_enabled` — чи списується ціна з вашого рахунку; `available_units` — скільки юнітів у вас є,
+  `null`, коли рахунок не списується.
+
+Читання нічого не замовляє й нічого не коштує. Замовити пояснення однією мовою:
+
+```bash
+curl -X POST "https://api.pythoncourse.me/api/v1/tests/$TEST_ID/explanations?language=eng&shown_price_units=72" \
+  -H "X-API-Key: $PREP_KEY"
+```
+
+`language` — мова з переліку, `shown_price_units` — ціна, яку ви бачили в читанні. Запит відповідає тим
+самим тілом, що й читання.
+
+- **202** — пояснення замовлено або вони вже пишуться; другої роботи запит не запускає. Невдалі
+  замовляються знову, мовою курсу теж — публікувати тест заново не треба.
+- **200** — пояснення вже є; нічого не запущено.
+- **402** `insufficient_units` — у вас немає кредиту, а доступних юнітів менше за ціну. Тіло —
+  `{"code": "insufficient_units", "details": {"price_units": …, "available_units": …,
+  "missing_units": …}}`; нічого не запущено.
+- **409** `price_changed` — ціна тепер більша за `shown_price_units` або її зараз не порахувати
+  (`price_units` — `null`). Тіло — `{"code": "price_changed", "details": {"price_units": …,
+  "shown_price_units": …, "available_units": …}}`; нічого не запущено. Покажіть нову ціну й
+  повторіть запит із нею.
+- **409** [`GENERATION_IN_PROGRESS`](#GENERATION_IN_PROGRESS) — на цьому тесті йде інша робота,
+  наприклад пишуться пояснення іншою мовою.
+- **422** [`TEST_NOT_PUBLISHED`](#TEST_NOT_PUBLISHED),
+  [`EXPLANATION_LANGUAGE_NOT_OFFERED`](#EXPLANATION_LANGUAGE_NOT_OFFERED),
+  [`EXPLANATIONS_NOT_NEEDED`](#EXPLANATIONS_NOT_NEEDED).
+
+Спишеться не більше за ціну на мить запиту, хоч би коли почалася робота (з кредитом — фактична
+вартість); якщо пояснення написати не вдалося — нічого.
 
 ## Вивантажити тест у YAML {#export}
 
@@ -311,8 +376,23 @@ curl https://api.pythoncourse.me/api/v1/tests/$TEST_ID/yaml -H "X-API-Key: $PREP
 ### `GENERATION_IN_PROGRESS` {#GENERATION_IN_PROGRESS}
 
 **409.** Система саме пише пояснення до цього тесту — до іншого стану чернетки, до чинної версії чи
-мовою когось зі студентів. З перевірки чи публікації нічого не збережено. Зачекайте, доки вона
-закінчить, і повторіть запит.
+іншою мовою, яку ви замовили. З перевірки, публікації чи замовлення нічого не збережено. Зачекайте,
+доки вона закінчить, і повторіть запит.
+
+### `TEST_NOT_PUBLISHED` {#TEST_NOT_PUBLISHED}
+
+**422.** Замовлення пояснень до тесту, якого ще не опубліковано. Опублікуйте тест: пояснення мовою курсу
+система напише сама, іншою мовою — замовте після публікації.
+
+### `EXPLANATION_LANGUAGE_NOT_OFFERED` {#EXPLANATION_LANGUAGE_NOT_OFFERED}
+
+**422.** Цією мовою пояснень не пишуть. `details` називає мови, які можна замовити для цього тесту: мова
+курсу, `ukr` і `eng`.
+
+### `EXPLANATIONS_NOT_NEEDED` {#EXPLANATIONS_NOT_NEEDED}
+
+**422.** Ви самі пояснили кожне питання опублікованої версії, і студенти бачать ваші слова. Замовляти
+нічого.
 
 ## Відмови завантаження й зміни матеріалу {#material-refusals}
 

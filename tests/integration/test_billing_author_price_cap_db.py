@@ -252,7 +252,8 @@ class TestAProcessing:
         assert await processing.moved() == {RESERVE: 2325, RELEASE: 2325}
 
     async def test_a_second_end_moves_nothing(self, processing: _Processing) -> None:
-        await processing.start(VIDEO)
+        """Without a row too: the WARNING of its cap is not repeated."""
+        await processing.start(VIDEO, row=False)
         await processing.spend(1850)
         await processing.end()
         once = await processing.moved()

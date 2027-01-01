@@ -16,7 +16,7 @@ import uuid
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Final
 
 from course_supporter.homework.remark_comments import (
     AnsweredReply,
@@ -191,6 +191,46 @@ class FakeRemarkComments:
             and c.parent_id in by_id
         ]
         return sorted(pairs, key=lambda p: (p.reply.created_at, p.reply.id))
+
+
+NO_ANSWER_NOW: Final = {
+    "available": False,
+    "price_units": None,
+    "available_units": None,
+    "charging_enabled": False,
+    "free_left": 0,
+}
+"""``answer_now`` of the portal while the answers at once are off (M-74)."""
+
+
+def as_the_channel_says(threads: dict[str, Any]) -> dict[str, Any]:
+    """The portal's threads without what only the portal has: the answer at once.
+
+    It is off here, so the button is the empty one and every state is told by
+    the reply's mark alone.
+    """
+    assert threads["answer_now"] == NO_ANSWER_NOW
+    for thread in threads["threads"]:
+        for comment in thread["comments"]:
+            answered = comment["answered_in_submission_id"] is not None
+            assert comment["answer_state"] == (
+                None
+                if comment["author"] == "mentor"
+                else ("answered" if answered else "none")
+            )
+    return {
+        "accepting_replies": threads["accepting_replies"],
+        "threads": [
+            {
+                "item_id": thread["item_id"],
+                "comments": [
+                    {k: v for k, v in comment.items() if k != "answer_state"}
+                    for comment in thread["comments"]
+                ],
+            }
+            for thread in threads["threads"]
+        ],
+    }
 
 
 def a_reply(

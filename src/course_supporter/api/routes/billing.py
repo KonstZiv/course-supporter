@@ -423,7 +423,9 @@ async def get_author_spending(
                 title=course.title,
                 billed_units=course.units.billed_units,
                 covered_units=course.units.covered_units,
-                reviews_units=course.by_kind[ActionKind.REVIEW],
+                # With the answers to the students' replies, paid as reviews.
+                reviews_units=course.by_kind[ActionKind.REVIEW]
+                + course.by_kind[ActionKind.REPLY_ANSWER],
                 processing_units=course.by_kind[ActionKind.PROCESSING],
                 preparation_units=course.by_kind[ActionKind.TASK_PREPARATION],
                 tasks=[

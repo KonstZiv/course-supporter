@@ -2994,12 +2994,15 @@ class PortalCommentRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     item_id: str = Field(
-        description="The remark: c3 for a criterion, c3.p2 for a point of it.",
+        description="The remark: c3 for a criterion, c3.p2 for a point of it. "
+        "On the portal, while the Mentor answers replies at once, also work: a "
+        "question about the work as a whole, which only that answer reads.",
     )
     kind: ReplyKind = Field(
         default="comment",
         description="question, objection or comment. Optional: the Mentor "
-        "determines the kind on the next check; until then the reply has the "
+        "determines the kind on the next check, or when they answer the reply "
+        "at once; until then the reply has the "
         "kind sent, or comment when none was.",
     )
     body: str = Field(
@@ -3039,7 +3042,9 @@ class RemarkComment(BaseModel):
     submission_id: uuid.UUID = Field(
         description="The submission whose review the comment is attached to.",
     )
-    item_id: str = Field(description="The remark: c3, or c3.p2 for a point.")
+    item_id: str = Field(
+        description="The remark: c3, or c3.p2 for a point; work — the work as a whole.",
+    )
     parent_id: uuid.UUID | None = Field(
         description="The comment of the same thread this one answers.",
     )
@@ -3047,7 +3052,8 @@ class RemarkComment(BaseModel):
     kind: CommentKind = Field(
         description="question, objection or comment — a student's reply; "
         "answer — the Mentor's. A reply's kind is determined by the Mentor on "
-        "the next check; until then it is the one sent, or comment.",
+        "the next check, or when they answer it at once; until then it is the "
+        "one sent, or comment.",
     )
     body: str
     created_at: datetime
@@ -4047,7 +4053,10 @@ class BillingSpendingCourse(BillingSpendingUnits):
 
     course_node_id: uuid.UUID
     title: str | None
-    reviews_units: int = Field(description="Billed for students' reviews.")
+    reviews_units: int = Field(
+        description="Billed for students' reviews and for the Mentor's answers "
+        "at once to replies on them, which no number of reviews counts.",
+    )
     processing_units: int = Field(description="Billed for processing materials.")
     preparation_units: int = Field(description="Billed for preparing tasks.")
     tasks: list[BillingSpendingTask] = Field(

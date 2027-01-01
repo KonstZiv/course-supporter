@@ -314,14 +314,17 @@ def _validate_answers(content: str) -> None:
     _read_answers(content)
 
 
-def reply_topic_execution(config: PathConfig) -> StageExecution:
+def reply_topic_execution(
+    config: PathConfig, *, action: str = REPLY_TOPIC_ACTION
+) -> StageExecution:
     """The topic stage, run under the reply screen's name for it.
 
     The stage description is :data:`REPLY_TOPIC_STAGE`'s, read from the file
     the submission is served by — its prompt, its ladder, its money and
     output ceilings — as the stage of a path is run
     (``path_stages._execution``); the name in the register is
-    :data:`REPLY_TOPIC_ACTION`.
+    ``action``, :data:`REPLY_TOPIC_ACTION` but for the answer given at once
+    (M-74).
 
     Raises:
         TypeError: the file has no model stage of that name — a file the
@@ -333,7 +336,7 @@ def reply_topic_execution(config: PathConfig) -> StageExecution:
         raise TypeError(msg)
     return StageExecution(
         stage=router_stage_config(stage),
-        stage_name=REPLY_TOPIC_ACTION,
+        stage_name=action,
         stop_on_output_ceiling=True,
         money_ceiling_usd=stage.ceilings.money_usd,
     )
@@ -343,11 +346,16 @@ class GeminiDecisionTopic:
     """The topic port over Gemini Decision 1, through the router (module docstring)."""
 
     def __init__(
-        self, session: AsyncSession, *, router: StageRouter, config: PathConfig
+        self,
+        session: AsyncSession,
+        *,
+        router: StageRouter,
+        config: PathConfig,
+        action: str = REPLY_TOPIC_ACTION,
     ) -> None:
         self._session = session
         self._router = router
-        self._execution = reply_topic_execution(config)
+        self._execution = reply_topic_execution(config, action=action)
 
     async def classify(
         self, reply: CommentRecord, *, submission: HomeworkSubmission
@@ -439,12 +447,18 @@ def _input(title: str, condition: str, remark: str, reply: str) -> str:
 
 
 def build_reply_topic_classifier(
-    session: AsyncSession, *, router: StageRouter, config: PathConfig
+    session: AsyncSession,
+    *,
+    router: StageRouter,
+    config: PathConfig,
+    action: str = REPLY_TOPIC_ACTION,
 ) -> ReplyTopicClassifier:
     """The production adapter; the one place it is chosen.
+
+    ``action`` — the name its calls are recorded under.
 
     Raises:
         TypeError: the file has no :data:`REPLY_TOPIC_STAGE` model stage
             (:func:`reply_topic_execution`).
     """
-    return GeminiDecisionTopic(session, router=router, config=config)
+    return GeminiDecisionTopic(session, router=router, config=config, action=action)

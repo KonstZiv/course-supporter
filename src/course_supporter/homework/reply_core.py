@@ -86,7 +86,9 @@ Interface:
     a review's remarks and whether a reply to it would be taken
     (``accepting_replies``, the write's own rule — task 12a, K3b);
     :func:`review_facts` and :func:`review_items` — what both read about the
-    review; :class:`ReplyRefusal` — the codes of the 422
+    review; :func:`review_of` — the review by the same access rule, for the
+    answer given at once (``homework/answer_now.py``, M-74), and
+    :func:`repeated_attempt`; :class:`ReplyRefusal` — the codes of the 422
     refusals, each with ``details`` as an object (``details.max`` for the two
     limits, ``details.category`` for the text screen's refusal).
 """
@@ -120,7 +122,7 @@ from course_supporter.homework.student_text import (
     screened_student_text,
 )
 from course_supporter.models.source import AssignmentType
-from course_supporter.remark_kinds import CommentKind
+from course_supporter.remark_kinds import WORK_ITEM_ID, CommentKind
 from course_supporter.security.exceptions import SecurityRejectedError
 from course_supporter.storage.homework_repository import ATTEMPT_STATUSES
 from course_supporter.storage.orm import (
@@ -146,11 +148,14 @@ __all__ = [
     "ReplyRefusal",
     "ReplyThreads",
     "ReviewFacts",
+    "ReviewOfStudent",
     "Thread",
     "post_reply",
     "read_threads",
+    "repeated_attempt",
     "review_facts",
     "review_items",
+    "review_of",
 ]
 
 logger = structlog.get_logger(__name__)
@@ -225,6 +230,23 @@ class ReviewFacts:
     task_version: str | None
     later_statuses: tuple[str, ...]
     items: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewOfStudent:
+    """A review of this student whose type takes replies (:func:`review_of`).
+
+    Attributes:
+        submission: The submission reviewed.
+        facts: What the database says about the review.
+        scope: The work its threads run through; ``None`` — no recorded version.
+        accepting: Would a reply here be taken (:func:`_accepts_replies`)?
+    """
+
+    submission: HomeworkSubmission
+    facts: ReviewFacts
+    scope: ThreadScope | None
+    accepting: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -376,6 +398,7 @@ async def post_reply(
     parent_id: uuid.UUID | None,
     comments: RemarkCommentRepository,
     config: PathConfig | None = None,
+    about_the_work: bool = False,
 ) -> CommentRecord:
     """Record this student's reply to a remark of this submission's review.
 
@@ -393,6 +416,9 @@ async def post_reply(
             ``None`` for a reply to the remark itself.
         comments: The store of comments.
         config: The submission-path file; the cached one by default.
+        about_the_work: May ``item_id`` be ``work`` — a question about the
+            work as a whole, which only an answer given at once answers
+            (M-74)? The portal says so while those answers are on.
 
     Returns:
         The stored reply.
@@ -409,7 +435,7 @@ async def post_reply(
     scope = _open_scope(live, facts)
     if scope is None:
         raise _refusal(ReplyRefusal.NOT_LATEST_REVIEW)
-    if item_id not in facts.items:
+    if item_id not in _items(facts, about_the_work):
         raise _refusal(ReplyRefusal.UNKNOWN_ITEM)
     if parent_id is not None:
         thread = await comments.thread(scope, (item_id,))
@@ -455,6 +481,7 @@ async def read_threads(
     student_id: uuid.UUID,
     comments: RemarkCommentRepository,
     config: PathConfig | None = None,
+    about_the_work: bool = False,
 ) -> ReplyThreads:
     """The threads on the remarks of this submission's review, and the sign.
 
@@ -471,6 +498,8 @@ async def read_threads(
     read from the facts this read reads anyway: a type that takes no replies
     costs no query more than before.
 
+    ``about_the_work`` — with the thread of the work as a whole, last (M-74).
+
     Raises:
         HTTPException: 404 with the read path's "not found" for a submission
             the student cannot read.
@@ -481,7 +510,8 @@ async def read_threads(
     scope = _scope_of(live)
     if not _takes_replies(facts, config) or not facts.items or scope is None:
         return ReplyThreads(accepting_replies=accepting, threads=())
-    found = await comments.thread(scope, facts.items)
+    items = _items(facts, about_the_work)
+    found = await comments.thread(scope, items)
     by_item: dict[str, list[CommentRecord]] = {}
     for comment in sorted(found, key=lambda c: (c.created_at, c.id)):
         by_item.setdefault(comment.item_id, []).append(comment)
@@ -489,9 +519,44 @@ async def read_threads(
         accepting_replies=accepting,
         threads=tuple(
             Thread(item_id=item, comments=tuple(by_item[item]))
-            for item in facts.items
+            for item in items
             if item in by_item
         ),
+    )
+
+
+def _items(facts: ReviewFacts, about_the_work: bool) -> tuple[str, ...]:
+    """The items a reply may be under: the remarks, and the work itself (M-74).
+
+    A review without a remark to stand on — a test's — has no such item either.
+    """
+    if about_the_work and facts.items:
+        return (*facts.items, WORK_ITEM_ID)
+    return facts.items
+
+
+async def review_of(
+    session: AsyncSession,
+    *,
+    submission: HomeworkSubmission | None,
+    student_id: uuid.UUID,
+    config: PathConfig | None = None,
+) -> ReviewOfStudent:
+    """The review, by the access rule of a reply (module docstring, 1).
+
+    Raises:
+        HTTPException: 404 with the read path's "not found": not this student's,
+            deleted, or of a type that takes no replies.
+    """
+    live = _owned(submission, student_id)
+    facts = await review_facts(session, live)
+    if not _takes_replies(facts, config):
+        raise _not_found()
+    return ReviewOfStudent(
+        submission=live,
+        facts=facts,
+        scope=_scope_of(live),
+        accepting=_accepts_replies(live, facts, config),
     )
 
 
@@ -546,7 +611,7 @@ async def review_items(
         tenant_id=submission.tenant_id, submission_id=submission.id
     )
     if not rows:
-        source = await _repeated_attempt(session, submission)
+        source = await repeated_attempt(session, submission)
         if source is not None:
             rows = await verdicts.list_for_submission(
                 tenant_id=submission.tenant_id, submission_id=source
@@ -554,7 +619,7 @@ async def review_items(
     return tuple(row.item_id for row in rows)
 
 
-async def _repeated_attempt(
+async def repeated_attempt(
     session: AsyncSession, submission: HomeworkSubmission
 ) -> uuid.UUID | None:
     """The attempt whose review this one repeats, or ``None`` for no copy.
@@ -592,3 +657,36 @@ async def _repeated_attempt(
         .limit(1)
     )
     return source
+
+
+async def attempts_of_review(
+    session: AsyncSession, submission: HomeworkSubmission
+) -> list[uuid.UUID]:
+    """The attempts that show one review: the judged one and every copy of it.
+
+    A copy is free, so what one review gives (the answers at once, M-74) is
+    counted over all of them: the same work sent again brings nothing anew. By
+    the key a copy is given by, as :func:`repeated_attempt`; a deleted attempt
+    counts too — what it was given was given.
+    """
+    receipt = submission.attempt_receipt or {}
+    number = receipt.get(DEDUP_RECEIPT_KEY, submission.attempt_no)
+    if not isinstance(number, int) or submission.fingerprint is None:
+        return [submission.id]
+    found = await session.scalars(
+        select(HomeworkSubmission.id).where(
+            HomeworkSubmission.tenant_id == submission.tenant_id,
+            HomeworkSubmission.student_id == submission.student_id,
+            HomeworkSubmission.authored_document_id == submission.authored_document_id,
+            HomeworkSubmission.fingerprint == submission.fingerprint,
+            HomeworkSubmission.task_version.is_not_distinct_from(
+                submission.task_version
+            ),
+            or_(
+                HomeworkSubmission.attempt_no == number,
+                HomeworkSubmission.attempt_receipt[DEDUP_RECEIPT_KEY].astext
+                == str(number),
+            ),
+        )
+    )
+    return sorted({submission.id, *found})

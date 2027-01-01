@@ -65,6 +65,7 @@ from course_supporter.models.source import MaterialPurpose, MaterialState
 from course_supporter.reference_kinds import ReferenceKind, ReferenceState
 from course_supporter.remark_kinds import (
     COMMENT_MAX_CHARS,
+    WORK_ITEM_ID,
     CommentAuthor,
     CommentKind,
     CommentTopic,
@@ -1178,7 +1179,7 @@ class Job(SoftDeleteMixin, Base):
             "job_type IN ('document_processing', 'node_summary_regeneration', "
             "'homework_processing', 's3_cleanup', 'base_normalize', "
             "'document_preparation', 'key_explanation', "
-            "'criteria_composition', 'criteria_scope_marking')",
+            "'criteria_composition', 'criteria_scope_marking', 'reply_answer')",
             name="ck_jobs_job_type",
         ),
         CheckConstraint(
@@ -1212,6 +1213,8 @@ class Job(SoftDeleteMixin, Base):
             "AND subject_type = 'authored_document') "
             "OR (job_type = 'criteria_scope_marking' "
             "AND subject_type = 'authored_document') "
+            "OR (job_type = 'reply_answer' "
+            "AND subject_type = 'remark_comment') "
             "OR subject_type IS NULL",
             name="ck_jobs_subject_type_legal",
         ),
@@ -1251,9 +1254,10 @@ class Job(SoftDeleteMixin, Base):
     subject_type: Mapped[str | None] = mapped_column(
         String(50),
         comment="L1b typed job subject — the entity kind this job is about: "
-        "authored_document / homework_submission / course_node / project_base. "
-        "NULL for s3_cleanup (no natural subject, R2) and unrecoverable "
-        "historical rows. Source dictionary: jobs.job_type.JOB_SUBJECT_TYPE; "
+        "authored_document / homework_submission / course_node / project_base / "
+        "remark_comment. NULL for s3_cleanup (no natural subject, R2) and "
+        "unrecoverable historical rows. Source dictionary: "
+        "jobs.job_type.JOB_SUBJECT_TYPE; "
         "legal pairs enforced by ck_jobs_subject_type_legal.",
     )
     subject_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -3338,8 +3342,13 @@ class RemarkComment(Base):
             name="ck_remark_comments_answered_of_student",
         ),
         CheckConstraint(
-            f"item_id ~ '{CRITERION_ID_PATTERN}' OR item_id ~ '{POINT_ID_PATTERN}'",
+            f"item_id ~ '{CRITERION_ID_PATTERN}' OR item_id ~ '{POINT_ID_PATTERN}' "
+            f"OR item_id = '{WORK_ITEM_ID}'",
             name="ck_remark_comments_item_id_shape",
+        ),
+        CheckConstraint(
+            f"author = '{_MENTOR}' OR remark_was_wrong IS NULL",
+            name="ck_remark_comments_was_wrong_of_mentor",
         ),
         # The comments on a review, remark by remark.
         Index("ix_remark_comments_submission_item", "submission_id", "item_id"),
@@ -3410,7 +3419,7 @@ class RemarkComment(Base):
         String(32),
         comment="The criterion ('c3') or the mandatory point ('c3.p2') whose "
         "remark the comment is on: the item_id of the submission's verdict on "
-        "it.",
+        "it. 'work' — the work as a whole, not one remark (M-74).",
     )
     parent_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("remark_comments.id", ondelete="CASCADE"),
@@ -3465,6 +3474,14 @@ class RemarkComment(Base):
         "Mentor answered it; written by task 12a with the answer. NULL — not "
         "answered yet, and always on the Mentor's comment; becomes NULL when "
         "that submission is deleted (ON DELETE SET NULL).",
+    )
+    remark_was_wrong: Mapped[bool | None] = mapped_column(
+        nullable=True,
+        comment="On the Mentor's answer given at once (M-74): true — the "
+        "student's objection was right and the remark was wrong, so the next "
+        "submission of the same work is checked anew; false — it was not. "
+        "NULL — an answer given in a review, and always on the student's "
+        "comment.",
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -5286,7 +5303,7 @@ class BillingAuditEntry(Base):
 # ``billing_batches`` and ``billing_movements`` are insert-only (the BIL-A
 # trigger refuses UPDATE); reservations, differences and refunds carry a state.
 
-_ACTION_KINDS = "('review', 'processing', 'task_preparation')"
+_ACTION_KINDS = "('review', 'processing', 'task_preparation', 'reply_answer')"
 _MOVEMENT_KINDS = (
     "('credit', 'reserve', 'reserve_release', 'debit', 'difference_arisen', "
     "'difference_repaid', 'batch_expired', 'difference_annulled', "
@@ -5707,7 +5724,8 @@ class BillingReservation(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid7)
     action_kind: Mapped[str] = mapped_column(
-        String(32), comment="review | processing | task_preparation."
+        String(32),
+        comment="review | processing | task_preparation | reply_answer.",
     )
     action_key: Mapped[str] = mapped_column(
         String(200),
@@ -5795,7 +5813,8 @@ class BillingDifference(Base):
         comment="The payer the difference is recorded against.",
     )
     action_kind: Mapped[str] = mapped_column(
-        String(32), comment="review | processing | task_preparation."
+        String(32),
+        comment="review | processing | task_preparation | reply_answer.",
     )
     action_key: Mapped[str] = mapped_column(
         String(200), comment="The action whose cost went beyond the available units."
@@ -5921,7 +5940,8 @@ class BillingMovement(Base):
     )
     action_kind: Mapped[str | None] = mapped_column(
         String(32),
-        comment="review | processing | task_preparation; NULL when no action.",
+        comment="review | processing | task_preparation | reply_answer; NULL when "
+        "no action.",
     )
     action_key: Mapped[str | None] = mapped_column(
         String(200),

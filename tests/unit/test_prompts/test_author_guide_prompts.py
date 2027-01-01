@@ -332,4 +332,6 @@ def test_no_other_stage_of_a_review_names_the_guide() -> None:
         "review_explanation",
         "review_explanation_with_replies",
         "project_review_explanation",
+        # The answer to one reply given at once: the Mentor's words too (M-74).
+        "reply_answer",
     }

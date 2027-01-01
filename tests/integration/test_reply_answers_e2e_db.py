@@ -303,6 +303,7 @@ async def _walk_with_replies(
     router: Any,
     *,
     config: PathConfig = _REPLIES_ON,
+    raw: bytes = _UTF8_LF,
 ) -> uuid.UUID:
     with patch(
         "course_supporter.homework.reply_screen.build_reply_topic_classifier",
@@ -311,7 +312,7 @@ async def _walk_with_replies(
         return await _walk(
             session_factory,
             world,
-            _UTF8_LF,
+            raw,
             tmp_path,
             router=router,
             source=_ListSource(world["in_force"]),

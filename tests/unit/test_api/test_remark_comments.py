@@ -39,7 +39,11 @@ from tests._helpers.path_config import (
     shipped_with_replies_for,
     shipped_without_replies,
 )
-from tests._helpers.remark_comments import FakeRemarkComments, a_reply
+from tests._helpers.remark_comments import (
+    FakeRemarkComments,
+    a_reply,
+    as_the_channel_says,
+)
 
 _TENANT_ID = uuid.uuid4()
 _STUDENT_ID = uuid.uuid4()
@@ -286,7 +290,7 @@ class TestThePortalDoor:
         (thread,) = resp.json()["threads"]
         assert thread["item_id"] == "c2"
         (comment,) = thread["comments"]
-        assert set(comment) == _CONTRACT_KEYS
+        assert set(comment) == _CONTRACT_KEYS | {"answer_state"}
         assert "hostile" not in resp.text and "prompt_injection" not in resp.text
 
 
@@ -317,7 +321,7 @@ class TestTheSwitchOff:
         )
         assert portal_get.status_code == channel_get.status_code == 200
         assert (
-            portal_get.json()
+            as_the_channel_says(portal_get.json())
             == channel_get.json()
             == {
                 "accepting_replies": False,
@@ -486,8 +490,9 @@ class TestBothDoorsAnswerAlike:
             )
 
         assert portal.status_code == channel.status_code == 200
-        assert portal.json() == channel.json()
-        assert portal.json() == {"accepting_replies": accepting, "threads": []}
+        said = as_the_channel_says(portal.json())
+        assert said == channel.json()
+        assert said == {"accepting_replies": accepting, "threads": []}
 
     async def test_the_mentors_answer_is_served_as_a_comment(
         self, client: AsyncClient, store: FakeRemarkComments
@@ -510,8 +515,9 @@ class TestBothDoorsAnswerAlike:
                 _channel(submission.id), params={"student_external_id": _EXTERNAL_ID}
             )
 
-        assert portal.json() == channel.json()
+        assert as_the_channel_says(portal.json()) == channel.json()
         (thread,) = portal.json()["threads"]
+        assert [c["answer_state"] for c in thread["comments"]] == ["answered", None]
         assert [c["author"] for c in thread["comments"]] == ["student", "mentor"]
         assert thread["comments"][0]["answered_in_submission_id"] == str(submission.id)
         assert thread["comments"][1]["parent_id"] == str(question.id)

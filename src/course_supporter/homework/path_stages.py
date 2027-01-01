@@ -71,7 +71,11 @@ from typing import TYPE_CHECKING, Final
 import structlog
 
 from course_supporter.homework.path_checkpoint import FreezeReason
-from course_supporter.homework.path_config import REPLY_TOPIC_STAGE, ModelStage
+from course_supporter.homework.path_config import (
+    REPLY_ANSWER_STAGE,
+    REPLY_TOPIC_STAGE,
+    ModelStage,
+)
 from course_supporter.llm.ladder_config import LadderEntry, StageConfig
 from course_supporter.llm.stage_router import StageExecution
 from course_supporter.models.source import AssignmentType
@@ -225,7 +229,7 @@ def get_stage_executor(name: str) -> StageExecutor:
 
 
 _RUN_BY_THE_REPLY_SCREEN: Final = frozenset({REPLY_TOPIC_STAGE})
-"""Stages the file defines that no path lists and the reply screen runs itself.
+"""A stage the file defines that no path lists and the reply screen runs itself.
 
 A path walks its stages through an executor; the screen asks the topic
 question directly (``homework/reply_topic.py``) and the boot refuses a path
@@ -233,12 +237,17 @@ that lists the stage (``validate_path_config``), so an executor would never
 be called.
 """
 
+_RUN_BY_A_JOB_OF_ITS_OWN: Final = frozenset({REPLY_ANSWER_STAGE})
+"""A stage no path lists either: the answer given at once to one reply (M-74,
+``homework/reply_answering.py``) runs it, and the boot refuses it on a path."""
+
 
 def missing_stage_executors(stage_names: Collection[str]) -> list[str]:
     """Stage names the configuration lists that nobody can run, sorted.
 
-    Empty means every described stage has an executor, but for the stages the
-    reply screen runs itself (:data:`_RUN_BY_THE_REPLY_SCREEN`). The startup
+    Empty means every described stage has an executor, but for the stages run
+    outside a path (:data:`_RUN_BY_THE_REPLY_SCREEN`,
+    :data:`_RUN_BY_A_JOB_OF_ITS_OWN`). The startup
     check turns a non-empty answer into a refusal to boot: a stage discovered
     at submission time would fail one student's work for a mistake made in a
     file.
@@ -246,7 +255,8 @@ def missing_stage_executors(stage_names: Collection[str]) -> list[str]:
     return sorted(
         name
         for name in set(stage_names)
-        if name not in _EXECUTORS and name not in _RUN_BY_THE_REPLY_SCREEN
+        if name not in _EXECUTORS
+        and name not in _RUN_BY_THE_REPLY_SCREEN | _RUN_BY_A_JOB_OF_ITS_OWN
     )
 
 

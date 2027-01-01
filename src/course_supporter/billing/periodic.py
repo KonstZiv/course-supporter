@@ -42,6 +42,7 @@ import structlog
 
 from course_supporter.billing import retention
 from course_supporter.billing.expiry import annul_differences, expire_batches
+from course_supporter.billing.reply_answers import release_ended_answers
 from course_supporter.billing.stale_reserves import release_stale_reservations
 from course_supporter.periodic.runner import (
     PeriodicTask,
@@ -74,6 +75,8 @@ async def _stale_reserves(run: TaskContext) -> TaskResult:
         released = await release_stale_reservations(
             session, run.now, older_than=threshold
         )
+        # An answer to a reply takes minutes: its reserve does not wait a day.
+        released += await release_ended_answers(session, run.now)
     for done in released:
         log.warning(
             "billing_stale_reserve_released",

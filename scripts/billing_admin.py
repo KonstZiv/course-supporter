@@ -301,6 +301,7 @@ from course_supporter.billing.kinds import (
     MovementKind,
     RuleScope,
 )
+from course_supporter.billing.payer import paid_as
 from course_supporter.billing.payments import invoice
 from course_supporter.billing.payments.creem import CREEM, CreemProvider
 from course_supporter.billing.payments.port import TransactionLookup
@@ -2807,7 +2808,12 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("create-rule", "set a payment rule", changes=True)
     p.add_argument("--tenant", required=True, help="tenant id or name")
     p.add_argument("--scope", required=True, choices=[s.value for s in RuleScope])
-    p.add_argument("--action", required=True, choices=[k.value for k in ActionKind])
+    p.add_argument(
+        "--action",
+        required=True,
+        # An answer to a reply has no rule of its own: the review's covers it.
+        choices=[k.value for k in ActionKind if paid_as(k) is k],
+    )
     p.add_argument("--course", type=uuid.UUID, help="root node id (scope course)")
     p.add_argument("--student", type=uuid.UUID, help="student id (scope student)")
     p.add_argument("--payer", type=uuid.UUID, help="author account id (default)")

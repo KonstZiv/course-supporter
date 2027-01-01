@@ -147,7 +147,7 @@ def typical_submission_chars() -> int:
     return get_estimate_settings().typical_submission.chars
 
 
-async def _typical_chars(session: AsyncSession, task_id: uuid.UUID) -> int:
+async def typical_chars(session: AsyncSession, task_id: uuid.UUID) -> int:
     """The median submission size of the task's latest review estimates; without
     any, the configured typical size (``typical_submission.chars``)."""
     sizes = (
@@ -200,7 +200,9 @@ async def _same_work(
     with, so before that submission its mark may be missing or stale. The
     price thus errs one way only — a submission the marks later turn into a
     copy is charged 0, less than the review price shown — and a student short
-    of that price is refused at the doors, as for any review.
+    of that price is refused at the doors, as for any review. An objection the
+    Mentor owned was right, not checked since, makes it no copy either (M-74,
+    :func:`~course_supporter.homework.remark_comments.admitted_objections`).
 
     Any error reads as "no": the price is then the usual one. Its reads run in
     a savepoint, so a failed one leaves the session usable.
@@ -213,7 +215,10 @@ async def _same_work(
     )
     from course_supporter.homework.criteria_list_service import load_in_force
     from course_supporter.homework.evaluator_version import evaluator_version
-    from course_supporter.homework.remark_comments import pending_replies
+    from course_supporter.homework.remark_comments import (
+        admitted_objections,
+        pending_replies,
+    )
     from course_supporter.homework.review_language import review_language_of
     from course_supporter.storage.homework_repository import HomeworkRepository
     from course_supporter.storage.orm import HomeworkSubmission
@@ -259,6 +264,14 @@ async def _same_work(
             if source is None or source.attempt_no is None:
                 return False
             replies = await pending_replies(
+                session,
+                tenant_id=tenant_id,
+                submission_id=uuid.uuid4(),
+                student_id=student_id,
+                authored_document_id=task.id,
+                task_type=AssignmentType(task_type),
+                config=config,
+            ) or await admitted_objections(
                 session,
                 tenant_id=tenant_id,
                 submission_id=uuid.uuid4(),
@@ -391,7 +404,7 @@ async def review_price(
     else:
         try:
             async with session.begin_nested():
-                chars = await _typical_chars(session, task.id)
+                chars = await typical_chars(session, task.id)
         except Exception as exc:
             return _at_ceiling(
                 ceiling,
@@ -474,7 +487,7 @@ async def review_quote(
 
     ``reading`` — the doors' reading of the file about to be sent
     (:class:`~course_supporter.homework.doors.DoorReading`), or ``None`` for
-    the typical price (:func:`_typical_chars`); ``read_error`` — reading the
+    the typical price (:func:`typical_chars`); ``read_error`` — reading the
     file sent failed (:func:`review_price`). The threshold is the run's own
     (:func:`.charging.threshold_applies`): ``available >= P``; at the ceiling
     the price shown is N and the threshold is :func:`ceiling_threshold`.

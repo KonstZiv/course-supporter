@@ -201,7 +201,11 @@ from course_supporter.homework.path_config import (
     ServedBy,
     get_path_config,
 )
-from course_supporter.homework.remark_comments import CommentRecord, pending_replies
+from course_supporter.homework.remark_comments import (
+    CommentRecord,
+    admitted_objections,
+    pending_replies,
+)
 from course_supporter.homework.reply_source import (
     answer_without_the_model,
     beside_the_work,
@@ -489,6 +493,21 @@ async def _find(
         # is reviewed as usual. Every reply off the topic or hostile: the copy
         # all the same, with the phrasebook's answers (K4; the module).
         logger.info("attempt_dedup_replies_pending", submission_id=str(submission_id))
+        return None
+    if await admitted_objections(
+        session,
+        tenant_id=row.tenant_id,
+        submission_id=submission_id,
+        student_id=row.student_id,
+        authored_document_id=row.authored_document_id,
+        task_type=AssignmentType(row.task_type),
+        config=config,
+    ):
+        # The Mentor owned that a remark of the review was wrong (M-74): a copy
+        # would repeat the mistake.
+        logger.info(
+            "attempt_dedup_objection_admitted", submission_id=str(submission_id)
+        )
         return None
     version = evaluator_version(AssignmentType(row.task_type), config)
     if version is None:

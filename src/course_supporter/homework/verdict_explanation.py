@@ -941,6 +941,19 @@ def settle_reply_answers(
     return tuple(_settled(asked, by_id, phrases) for asked in plan.asked)
 
 
+def settle_reply_answer(
+    asked: AskedReply, said: str | None, *, phrases: ReplyPhrases
+) -> SettledReplyAnswer:
+    """:func:`settle_reply_answers` for one reply answered at once (M-74).
+
+    ``said`` — the model's answer; ``None`` — it was not asked (a canned one).
+
+    Raises:
+        ValueError: The model was to be asked and ``said`` is ``None``.
+    """
+    return _settled(asked, {} if said is None else {asked.local_id: said}, phrases)
+
+
 def _settled(
     asked: AskedReply, by_id: Mapping[str, str], phrases: ReplyPhrases
 ) -> SettledReplyAnswer:

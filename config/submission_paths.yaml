@@ -112,6 +112,50 @@ stages:
         reasoning: null
         max_output_tokens: null
 
+  # The Mentor's answer to ONE reply, at once, on the work already reviewed
+  # (M-74; homework/reply_answering.py). Not on any path: a job of its own runs
+  # it, and `validate_path_config` refuses a path that lists it. Runs only while
+  # `reply_answers_enabled` (config.py) is on.
+  reply_answer:
+    deterministic: false
+    prompt_ref: "prompts/reply_answer/v1.md"
+    # The answer goes out with its schema (agents/reply_answerer.py).
+    requires: [json_mode]
+    input_budget_ratio: 0.5
+    # Quotes of students' work stay out of the call register.
+    record_output: false
+    ceilings:
+      tool_steps: 0
+      # An answer is at most 1 200 characters; qwen3.7-max counts no reasoning
+      # in the ceiling.
+      output_tokens: 1024
+      # не калібровано. The dearest attempts at the largest realistic input, at
+      # the router's 3.5 characters a token:
+      #   the work at its budget of 131 072 characters             37 449
+      #   the guide at its bound of 30 000 characters               8 572
+      #   the prompt, the criteria and the conversation: the largest
+      #   share measured on 2026-12-31 (77 calls)                   9 068
+      #   a task of 20 000 characters                               5 715
+      #   in all                                                   60 804
+      # at the registry rates (config/external_services.yaml):
+      #   deepseek-flash at peak, 1 024 out: 60 804 x 0.0003/1k + 1 024 x 0.0012/1k = 0.019470
+      #   qwen3.7-max, 1 024 out:            60 804 x 0.00165/1k + 1 024 x 0.004951/1k = 0.105397
+      #   qwen's reasoning, 3 000 tokens:     3 000 x 0.004951/1k = 0.014853
+      #   two repeats of the first rung (the form, the text)       = 0.038940
+      #   total 0.178660, rounded up: the second rung stays reachable.
+      money_usd: 0.18
+    ladder:
+      # The blind measurement of 2026-12-31, 20 replies: no gross fault against
+      # one of qwen3.7-max, 2 s against 16 s, a tenth of the price.
+      - provider: deepseek
+        model: deepseek-flash
+        reasoning: null
+        max_output_tokens: 1024
+      - provider: dashscope
+        model: qwen3.7-max
+        reasoning: null
+        max_output_tokens: 1024
+
   # "Does this look like an attempt at the task?" — run on a first submission
   # only. Starting content is a copy of the `sanity_check` ladder in
   # ladders_mentor.yaml (DD-SP-AM).

@@ -41,6 +41,7 @@ from course_supporter.cost_estimate.settings import (
 )
 from course_supporter.cost_kinds import TariffWindow
 from course_supporter.homework.path_config import (
+    REPLY_ANSWER_STAGE,
     PathConfig,
     PathKey,
     SubmissionState,
@@ -152,7 +153,9 @@ class TestTheAuthorsGuide:
             if "<author_guide>" in Path(stage.prompt_ref).read_text("utf-8")
         }
 
-        assert shown == STAGES_SHOWN_THE_GUIDE
+        # The answer to one reply is on no path: its price counts the guide itself
+        # (``billing/reply_answers.py``).
+        assert shown == STAGES_SHOWN_THE_GUIDE | {REPLY_ANSWER_STAGE}
 
     # E of main (7d8c38cc) at MONDAY_NOON, before the guide was priced.
     @pytest.mark.parametrize(
@@ -883,13 +886,14 @@ class TestSettings:
         `project` path since the live measurement of 2026-11-26 (M-10).
         key_explanation, the stages with the student's replies (task 12a, K4:
         no live data until its measurement), the reply screen's topic question
-        (on no path, never priced; M-9) and processing stages remain
+        (on no path, never priced; M-9), the answer to one reply given at once
+        (M-74: twenty questions, not a calibration) and processing stages remain
         uncalibrated."""
         replies = {
             "criteria_evaluation_with_replies",
             "review_explanation_with_replies",
         }
-        uncalibrated = replies | {"reply_topic"}
+        uncalibrated = replies | {"reply_topic", "reply_answer"}
         assert set(settings.review) >= uncalibrated
         assert not any(settings.review[name].calibrated for name in uncalibrated)
         assert all(

@@ -281,7 +281,7 @@ class TestReviewEstimate:
         from course_supporter.cost_estimate.settings import get_estimate_settings
 
         async with session_factory() as session:
-            chars = await quotes._typical_chars(session, world.task_id)
+            chars = await quotes.typical_chars(session, world.task_id)
         url = f"/api/v1/portal/tasks/{world.task_id}/estimate"
         async with _client() as client:
             configured = (await client.post(url)).json()["price_units"]
@@ -611,7 +611,7 @@ class TestTheCeiling:
     async def test_the_typical_size_fails(
         self, world: World, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(quotes, "_typical_chars", _aboom)
+        monkeypatch.setattr(quotes, "typical_chars", _aboom)
         response = await self._estimate(world)
 
         assert (response.json()["basis"], response.json()["price_units"]) == (

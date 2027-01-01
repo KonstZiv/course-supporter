@@ -109,6 +109,7 @@ from course_supporter.billing.partner_report import (
     month_bounds,
     provider_batches,
 )
+from course_supporter.billing.payer import paid_as
 from course_supporter.billing.payments.catalog import get_catalog
 from course_supporter.billing.review_money import batch_share, paid_batch, round_minor
 from course_supporter.storage.orm import (
@@ -851,7 +852,7 @@ async def _gather(
 
     # The money of the units used.
     for debit in debits:
-        if debit.action.kind is ActionKind.REVIEW and debit.for_student:
+        if paid_as(debit.action.kind) is ActionKind.REVIEW and debit.for_student:
             beneficiary = debit.beneficiary_student_id
             if left_out(beneficiary):
                 assert beneficiary is not None

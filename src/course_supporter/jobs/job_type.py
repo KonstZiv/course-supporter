@@ -31,13 +31,16 @@ it has grown since:
   the task whose list it marks. The platform's own spend: no payer, no
   movement of the billing journal; the job exists so that every call has its
   register row (KD5).
+* ``reply_answer`` — the Mentor's answer, at once, to one reply of a student
+  to their review (M-74). Subject = the reply (``remark_comments``), so
+  ``uq_jobs_subject_in_flight`` keeps it to one answer at a time.
 
 The DB-level CHECK constraint ``ck_jobs_job_type`` (L1a, widened by
 n21_prep_jobtype for ``document_preparation``, by task_reference_key
 for ``key_explanation``, by criteria_composition_jobtype for
-``criteria_composition`` and by criteria_scope_marking_jobtype for
-``criteria_scope_marking``) enforces exactly this set
-at the storage layer. :func:`validate_job_type`
+``criteria_composition``, by criteria_scope_marking_jobtype for
+``criteria_scope_marking`` and by m74_reply_answers for ``reply_answer``)
+enforces exactly this set at the storage layer. :func:`validate_job_type`
 is the application-level mirror: it gives a clean ``ValueError`` at the
 call site before the INSERT rather than an opaque ``IntegrityError`` from
 the CHECK. The transitional ``DeprecationWarning`` arm that accepted
@@ -84,6 +87,9 @@ class JobType(StrEnum):
     # with scope marks. Subject = the task (authored_document); added to both
     # DB CHECKs by criteria_scope_marking_jobtype.
     CRITERIA_SCOPE_MARKING = "criteria_scope_marking"
+    # M-74: the Mentor's answer to one student's reply, given at once. Subject =
+    # the reply (remark_comment); added to both DB CHECKs by m74_reply_answers.
+    REPLY_ANSWER = "reply_answer"
 
 
 _CANONICAL_VALUES: frozenset[str] = frozenset(jt.value for jt in JobType)
@@ -107,6 +113,7 @@ JOB_SUBJECT_TYPE: dict[JobType, str | None] = {
     JobType.KEY_EXPLANATION: "authored_document",
     JobType.CRITERIA_COMPOSITION: "authored_document",
     JobType.CRITERIA_SCOPE_MARKING: "authored_document",
+    JobType.REPLY_ANSWER: "remark_comment",
     JobType.S3_CLEANUP: None,
 }
 

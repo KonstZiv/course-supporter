@@ -11,6 +11,8 @@ error_codes:
   - ANSWERS_DO_NOT_MATCH_TEST
   - STUDENT_NOTE_TOO_LONG
   - STUDENT_NOTE_REJECTED
+  - insufficient_units
+  - price_changed
   - not_latest_review
   - unknown_item
   - parent_not_in_thread
@@ -64,7 +66,7 @@ keywords:
   - коментар
   - критерії
   - репліки
-last_updated: 2026-12-03
+last_updated: 2026-12-30
 ---
 
 # Коди помилок
@@ -101,6 +103,17 @@ last_updated: 2026-12-03
 |---|---|---|---|
 | [`STUDENT_NOTE_TOO_LONG`](../api/index.md#STUDENT_NOTE_TOO_LONG) | 422 | коментар довший за 2 000 знаків | попросити студента скоротити коментар і надіслати подачу знову |
 | [`STUDENT_NOTE_REJECTED`](../api/index.md#STUDENT_NOTE_REJECTED) | 422 | у коментарі символи зміни напрямку тексту, тегові чи керівні символи або рядок, що не є правильним Unicode; `details` починається з категорії | попросити студента переписати коментар без них і надіслати подачу знову |
+
+## Ціна перевірки в порталі
+
+Коди, які отримує портал, коли здає роботу студента, що сам платить за перевірку (див.
+[Ціна перевірки в порталі](../api/index.md#review-price)). Нічого з відмовленої здачі не зберігається;
+`details` тут — об'єкт із числами.
+
+| код | стан | причина | що робити |
+|---|---|---|---|
+| [`insufficient_units`](../api/index.md#insufficient_units) | 402 | доступних юнітів не вистачає на перевірку; `details.missing_units` — скільки бракує | запропонувати студентові купити пакет |
+| [`price_changed`](../api/index.md#price_changed) | 409 | ціна зросла, відколи її показали студентові; `details.price_units` — ціна зараз | показати нову ціну й, якщо студент згоден, надіслати роботу ще раз із нею в `shown_price_units` |
 
 ## Репліки до рецензії
 

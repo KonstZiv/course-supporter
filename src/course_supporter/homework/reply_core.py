@@ -559,7 +559,9 @@ async def _repeated_attempt(
 ) -> uuid.UUID | None:
     """The attempt whose review this one repeats, or ``None`` for no copy.
 
-    The copy names it by number in its receipt (``dedup_of``); the attempt
+    A copy the doors promised names it by its id (``copy_of_submission_id``),
+    and nothing else about the two need be equal. A copy the run found itself
+    names it by number in its receipt (``dedup_of``); the attempt
     is the student's live attempt at the same task with that number and the
     same work at the same version — the key the copy was given by — and with
     verdict rows (a copy is only ever made of a judged attempt). The latest,
@@ -567,7 +569,11 @@ async def _repeated_attempt(
     """
     receipt = submission.attempt_receipt or {}
     number = receipt.get(DEDUP_RECEIPT_KEY)
-    if not isinstance(number, int) or submission.fingerprint is None:
+    if not isinstance(number, int):
+        return None
+    if submission.copy_of_submission_id is not None:
+        return submission.copy_of_submission_id
+    if submission.fingerprint is None:
         return None
     source: uuid.UUID | None = await session.scalar(
         select(HomeworkSubmission.id)

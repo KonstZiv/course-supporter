@@ -1055,6 +1055,8 @@ async def _run_path(
                 # stage — refused work on to paid ones and a review (xm7).
                 await _write_the_end(hw_repo, submission_id, outcome)
                 if stages_behind:
+                    # A refusal is charged for its stages too, and this work was
+                    # paid for already: one charge, whatever the end.
                     await note_paid_elsewhere(session, submission_id, config=config)
             await save_checkpoint(session, job_id, checkpoint, current_stage=stage_name)
             try:

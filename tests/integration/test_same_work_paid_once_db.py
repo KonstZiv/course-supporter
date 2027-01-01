@@ -26,7 +26,9 @@ import pytest
 from sqlalchemy import update
 
 from course_supporter.api.tasks import arq_process_homework
-from course_supporter.billing import funds, ledger
+from course_supporter.billing import charging, funds, ledger
+from course_supporter.billing.kinds import ActionKind
+from course_supporter.cost_estimate.shadow import review_key
 from course_supporter.homework.attempt_dedup import (
     DEDUP_RECEIPT_KEY,
     PAID_ELSEWHERE_RECEIPT_KEY,
@@ -120,8 +122,8 @@ class _Student:
 
     async def reserve(self, sent: Sent) -> str | None:
         async with self.factory() as session:
-            held = await funds.charging.reservation_of(
-                session, funds.ActionKind.REVIEW, funds.review_key(sent[0])
+            held = await charging.reservation_of(
+                session, ActionKind.REVIEW, review_key(sent[0])
             )
             return None if held is None else str(held.state)
 

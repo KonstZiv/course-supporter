@@ -192,7 +192,9 @@ async def _the_turn_is_taken(
 
         giving = asyncio.create_task(give_back())
         try:
-            yield
+            # The test's own term: a wait with no bound fails here, not hangs.
+            async with asyncio.timeout(20):
+                yield
         finally:
             await giving
 

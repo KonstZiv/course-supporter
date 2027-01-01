@@ -13,6 +13,7 @@ Requires ``docker compose up -d``; run with ``--run-db``.
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from course_supporter.homework.reference_key import parse_question_numbers
 from course_supporter.homework.task_context import (
     load_task_context,
+    load_task_contexts,
     load_task_source_text,
 )
 from course_supporter.storage.orm import (
@@ -104,6 +106,30 @@ class TestTheSourceTextIsTheTextTheSegmentsCut:
         source = await load_task_source_text(db_session, document.id)
         assert source == _TWELVE_QUESTIONS
         assert parse_question_numbers(source).numbers[-1] == "12"
+
+    async def test_the_texts_of_many_tasks_are_read_apart_and_as_a_stream(
+        self,
+        db_session: AsyncSession,
+        seed_root_node: CourseNode,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Each task its own segments, in order — and none gathered in a list:
+        a whole course is read at once."""
+        first, _ = await _task_with_segments(db_session, seed_root_node, ["a", "b"])
+        second, _ = await _task_with_segments(db_session, seed_root_node, ["c", "d"])
+        streamed: list[str] = []
+        stream = db_session.stream
+
+        async def watched(statement: Any, *args: Any, **kwargs: Any) -> Any:
+            streamed.append(str(statement))
+            return await stream(statement, *args, **kwargs)
+
+        monkeypatch.setattr(db_session, "stream", watched)
+        found = await load_task_contexts(db_session, [first.id, second.id])
+
+        assert found[first.id][2] == "a\n\nb"
+        assert found[second.id][2] == "c\n\nd"
+        assert ["document_segments" in statement for statement in streamed] == [True]
 
     async def test_segments_join_in_their_order(
         self, db_session: AsyncSession, seed_root_node: CourseNode

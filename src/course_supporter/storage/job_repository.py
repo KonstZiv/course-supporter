@@ -323,6 +323,57 @@ class JobRepository:
         result = await self._session.execute(stmt)
         return result.scalar_one_or_none()
 
+    async def inflight_among(
+        self, subject_type: str | None, subject_ids: Collection[uuid.UUID]
+    ) -> dict[uuid.UUID, Job]:
+        """:meth:`get_inflight_job_for_subject` for many subjects, by subject.
+
+        A subject without a job in flight is absent; the database allows each at
+        most one. No subjects, no query.
+        """
+        if subject_type is None or not subject_ids:
+            return {}
+        jobs = await self._session.scalars(
+            select(Job).where(
+                Job.subject_type == subject_type,
+                Job.subject_id.in_(subject_ids),
+                Job.status.in_(IN_FLIGHT_STATUSES),
+                Job.deleted_at.is_(None),
+            )
+        )
+        return {job.subject_id: job for job in jobs if job.subject_id is not None}
+
+    async def latest_compositions_again(
+        self, *, tenant_id: uuid.UUID, authored_document_ids: Collection[uuid.UUID]
+    ) -> dict[uuid.UUID, Job]:
+        """The last request for a new criteria list of each task, by task (M-67).
+
+        Only a request made while a list was in force (``again`` among its
+        parameters), whatever became of it: how the first composition of a
+        version ended is on the list's own row. A task without one is absent.
+
+        One query for all the tasks. It finds jobs by their typed subject (L1b)
+        and reads the mark here, so it brings every composition of the tasks: a
+        row for each press of the author's button.
+        """
+        if not authored_document_ids:
+            return {}
+        jobs = await self._session.scalars(
+            select(Job)
+            .where(
+                Job.tenant_id == tenant_id,
+                Job.job_type == JobType.CRITERIA_COMPOSITION.value,
+                Job.subject_id.in_(authored_document_ids),
+                Job.deleted_at.is_(None),
+            )
+            .order_by(Job.queued_at, Job.id)
+        )
+        return {
+            job.subject_id: job  # the later one replaces the earlier
+            for job in jobs
+            if job.subject_id is not None and (job.input_params or {}).get("again")
+        }
+
     async def get_inflight_job_for_subject(
         self, subject_type: str | None, subject_id: uuid.UUID | None
     ) -> Job | None:

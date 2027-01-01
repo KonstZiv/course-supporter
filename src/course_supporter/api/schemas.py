@@ -28,6 +28,7 @@ from course_supporter.feedback_kinds import FeedbackKind, FeedbackValue
 from course_supporter.homework.criteria_edit_service import (
     CriteriaReasonCode,
     CriteriaStatus,
+    SkipReason,
 )
 from course_supporter.homework.criteria_form import (
     MAX_CONCEPTS,
@@ -1384,8 +1385,8 @@ class CriteriaInForceResponse(BaseModel):
 class CriteriaViewResponse(BaseModel):
     """What the author sees about a task's criteria (mentor-rebuild task 08).
 
-    Returned by all three routes, as the key's routes do, so the author reads
-    one shape — after an edit, after a reset, and when merely looking.
+    Returned by every route of one task, as the key's routes do, so the author
+    reads one shape — after an edit, after a reset, and when merely looking.
     """
 
     status: CriteriaStatus = Field(
@@ -1458,6 +1459,134 @@ class CriteriaViewResponse(BaseModel):
             "of its node and course, then any the list in force or the model's "
             "list names beyond them."
         ),
+    )
+    input_changed: bool | None = Field(
+        description=(
+            "``true`` — the model's list was composed from another guide or "
+            "another description of the section (its description, objectives, "
+            "success criteria, common mistakes) than the present ones; ``false`` "
+            "— from the same; null — there is no model's list."
+        )
+    )
+    previous_criteria: bool = Field(
+        description=(
+            "``true`` — the present text of the task has no criteria, but an "
+            "earlier one had, and they can be kept: ``POST …/criteria/keep``."
+        )
+    )
+    reviewed_submissions: int = Field(
+        ge=0,
+        description="How many live submissions the list in force has reviewed.",
+    )
+    compose_price_units: int | None = Field(
+        description=(
+            "The price of composing the list, in units: the threshold of the "
+            "button and the most that is charged for a list asked for now "
+            "(an author with credit is charged the fact) — priced also while "
+            "the author's account is not charged; null when it cannot be "
+            "priced."
+        )
+    )
+    charging_enabled: bool = Field(
+        description=(
+            "Will that price be charged to the author's account; while false "
+            "nothing is refused."
+        )
+    )
+    submissions_closed: bool = Field(
+        description="Is the task closed to students because it has no criteria."
+    )
+    composing_again: bool = Field(
+        description=(
+            "``true`` — a new list is being composed; the one in force stays "
+            "until it is stored, and stays if it is not."
+        )
+    )
+    again_reason_code: CriteriaReasonCode | None = Field(
+        description=(
+            "Why the last request for a new list (``again=true``) brought none — "
+            "``models_unavailable``, ``limit_reached`` or ``composition_error``; "
+            "the list in force stayed. Null when it succeeded, was never made, "
+            "is under way now, or the task's text has changed since."
+        )
+    )
+    author_guide_cut: bool = Field(
+        description=(
+            "``true`` — the section's guide is longer than 30 000 characters: "
+            "the Mentor reads only its beginning."
+        )
+    )
+
+
+class SectionTaskCriteria(BaseModel):
+    """One task of a section: what the author's list of criteria shows of it (M-67).
+
+    Each field is the one of :class:`CriteriaViewResponse` by the same name.
+    """
+
+    document_id: uuid.UUID
+    node_id: uuid.UUID
+    title: str
+    task_type: str
+    status: CriteriaStatus
+    reason_code: CriteriaReasonCode | None
+    input_changed: bool | None
+    previous_criteria: bool
+    author_edit: bool = Field(description="The author's edit is in force.")
+    composing_again: bool
+    again_reason_code: CriteriaReasonCode | None
+    submissions_closed: bool
+    compose_price_units: int | None
+
+
+class SectionCompositions(BaseModel):
+    """What one of the section's two buttons would compose now, and its price."""
+
+    count: int = Field(ge=0)
+    price_units: int | None = Field(
+        description=(
+            "The sum of the tasks' prices: the threshold of the button and the "
+            "most that is charged for the lists asked for now; null when one "
+            "of them cannot be priced."
+        )
+    )
+
+
+class SectionCriteriaResponse(BaseModel):
+    """The criteria of every text task of a section and of all nested in it."""
+
+    tasks: list[SectionTaskCriteria]
+    missing: SectionCompositions = Field(
+        description="Tasks without criteria that can be composed now."
+    )
+    changed: SectionCompositions = Field(
+        description=(
+            "Tasks whose criteria were composed from another guide or section's "
+            "description (``input_changed``), without the author's edit, that "
+            "can be composed now."
+        )
+    )
+    composing: int = Field(ge=0, description="Lists being composed now.")
+    charging_enabled: bool
+    available_units: int | None = Field(
+        description="What the author has; null while the account is not charged."
+    )
+
+
+class SkippedComposition(BaseModel):
+    """A task of the scope that was not queued, and why."""
+
+    document_id: uuid.UUID
+    reason: SkipReason
+
+
+class SectionComposeResponse(BaseModel):
+    """What a section's button queued."""
+
+    queued: list[uuid.UUID]
+    skipped: list[SkippedComposition]
+    price_units: int | None = Field(
+        description="The sum of the prices of the queued compositions."
     )
 
 

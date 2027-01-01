@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from course_supporter.homework.task_text import (
     MENTOR_TASK_TEXT_MAX_BYTES,
+    TaskTextStitcher,
     stitch_task_text,
 )
 
@@ -33,3 +34,15 @@ class TestStitchTaskText:
     def test_empty_rows_yield_empty_string(self) -> None:
         assert stitch_task_text([]) == ""
         assert stitch_task_text([None, ""]) == ""
+
+
+class TestTheStitcher:
+    def test_holds_only_what_fits_the_budget(self) -> None:
+        """Whatever is read for it: a course's segments pass through here."""
+        text = TaskTextStitcher(max_bytes=1_300)
+        for _ in range(500):
+            text.add("a" * 600)
+
+        assert sum(map(len, text._included)) == 1_200
+        assert "498 of 500 segments dropped" in text.stitched()
+        assert text.stitched() == stitch_task_text(["a" * 600] * 500, max_bytes=1_300)

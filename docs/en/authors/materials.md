@@ -10,7 +10,7 @@ keywords:
   - methodological material
   - processing states
   - upload errors
-last_updated: 2026-12-27
+last_updated: 2027-01-01
 ---
 
 # Materials
@@ -60,14 +60,14 @@ Each file becomes a separate material.
 
 The choice in the "Document type" window applies to all files you upload together. So upload in batches: educational materials separately, methodological ones separately, assignments separately.
 
-The order of materials in a section is the order of uploading: the student sees them in the sequence you uploaded them in, and a new material always becomes the last. You cannot change the order later. Upload in the sequence the student should go through the materials: overview, notes, assignment. To "move" a material to the end, you will have to delete it and upload it again — and units will be charged again for the new processing (see [Who pays for processing](#cost)). As of October 2026, there is no other way.
+The student sees the materials of a section in the order they stand in the section panel. A new material becomes the last. To move it, point at the material's row and press the up or down arrow. No units are charged for this, and there is no need to run the Methodist again. Arrange the materials the way the student should go through them: overview, notes, assignment.
 
 ## The "Document type" window: the material's role {#role}
 
 Every material has a role, and it is the first thing you choose in the window. Until a role is chosen, the "Upload (Завантажити)" button is inactive.
 
 - **"Educational (Навчальний)"** — a material for the student. The student will see it in the course as soon as the material is processed.
-- **"Methodological (Методичний)"** — a material for the platform's assistants. The student will never see it. Put review guides, model solutions, answer keys to assignments, lesson scripts here. This is the only way to set review requirements so that the student does not see them — more [below](#methodical).
+- **"Methodological (Методичний)"** — a material for the platform's assistants. The student will never see it. Put review guides, model solutions, answer keys to assignments, lesson scripts here. This is the only way to give the Mentor advice that the student does not see — more [below](#methodical).
 
 The captions next to the roles in the window itself — "Conveys information to the student" («Доносить інформацію студенту») and "States the course’s intent" («Декларує наміри курсу») — do not say who will see the material. So remember: **the student sees educational materials, not methodological ones.** A material with the "Test (Тест)" type is always educational: the app says so itself.
 
@@ -94,28 +94,31 @@ You can change the role after uploading, too: in the material's row in the secti
 
 Important: if the Methodist has already written the section description, changing the role does not update it. The "materials changed (матеріали змінились)" label will not appear, and running the Methodist again will skip this section. So it is better to choose the role correctly right away. If you changed it after the Methodist had run, write to the Course Supporter platform administrator ([how to contact them](../index.md#authors)) and name the section: they can make the Methodist read the section again. Your edits in the rewritten descriptions will be lost. This is how the platform works as of October 2026.
 
-### Methodological material: your review requirements {#methodical}
+### Methodological material: your advice to the Mentor {#methodical}
 
-The student reads the assignment text but not the methodological guide. So the methodological material is the place to write what you expect from the work, what to pay attention to, which mistakes are typical and what should not be counted as a mistake. These requirements reach the review in two steps: the Methodist reads the guide and carries the requirements over into the section description, and the Mentor reads the "Description (Опис)" field from that description — once, when the list of criteria is put together ([Who reads what](how-it-works.md#who-reads)). So the guide affects the emphasis of assessment only when the Methodist has read it and you have reviewed the description.
+The student reads the assignment text but not the guide. So the guide is a good place for what only the Mentor should know: what matters most in the assignment, what is acceptable, what you have not taught yet, which mistakes are typical, what tone to answer in.
+
+The Mentor reads the section's guide itself: once — when it puts together the assignment's criteria, and every time — when it writes a review. The score and the pass are decided by the criteria; you can see and edit them ([The assignment's list of criteria](tasks.md#criteria)).
 
 What to do:
 
 - Put the guide in the same section as the assignment, with the "Methodological" role.
-- State requirements in terms of what can be seen in the submitted work: *the archive contains a report file*, *the script takes a file path*.
-- Upload the guide before running the Methodist, and then review the section description: the most important requirements for assignments of all types, including a project, should be in the assignment text and in the "Description" field.
-
-**Coming soon!** It is planned that the "Learning objectives (Навчальні цілі)", "Success criteria" and "Common mistakes" fields will become the basis of the list of criteria, so requirements written in these fields will make it into the review.
+- Make it a text — md, txt, docx, html — or give a link to a web page. The Mentor does not read PDFs, presentations, video, audio or code: they help only the Methodist.
+- Write everything mandatory in the assignment text. The guide explains its requirements but adds no new ones. If the guide and the assignment say different things, the assignment applies.
+- Write about what can be seen in the submitted work: *the archive contains a report file*, *the script takes a file path*.
+- Upload the guide and wait for the "Ready (Готово)" state before the first piece of work is submitted. The criteria are put together once, and a later change to the guide does not reach them — only the text of the reviews that follow.
+- Put the most important things first. The Mentor reads the first 30,000 characters — of all the text methodological materials of the section together, in the order they stand in. So put the guide for the assignments above the lecture script.
 
 What not to do:
 
-- **Do not put the guide in a different section from the assignment.** The Methodist reads full text only from the materials of the section itself, and from subsections it takes only brief summaries.
-- **Do not write requirements that cannot be seen in the submitted work** — *the student had to work it out alone*, *worked without hints*. The Methodist will not carry such a requirement over into the description and will say so in the "Methodist's observations (Спостереження методиста)" field.
-- **Do not expect separate requirements for each assignment of a section.** A section has one description, and all its assignments — say, basic and advanced level — share it. So in the guide, say which assignment a requirement applies to.
-- **Do not leave allowances only in the "Assessment approach (Підхід до оцінювання)" field.** The Mentor does not read this field yet and may send back work that the guide says to accept. Add the most important things — *this is not a mistake*, *accept with a reminder* — to the assignment text or to the section's "Description".
-- **Do not assume that a model solution in the guide will stay secret.** The Mentor does not read the guide, but the description is written from it, so the content of the solution may get into the description and show through in a review. Review the description.
-- **Do not make the guide too large.** The Methodist reads the section's methodological materials and assignments in full up to 200,000 characters (an ordinary lesson is 10–40 thousand); whatever does not fit, it sees only in brief.
+- **Do not put the guide in a different section from the assignment.** The Mentor takes it only from the section the assignment is in. The Methodist, too, reads full text only from the materials of the section itself, and from subsections it takes brief summaries.
+- **Do not write what cannot be seen in the submitted work** — *the student had to work it out alone*, *worked without hints*. The Mentor will not see it, and the Methodist will not carry it over into the description and will say so in the "Methodist's observations (Спостереження методиста)" field.
+- **Do not forget to name the assignment.** The guide is shared by all assignments of a section — say, basic and advanced level. Write which assignment a piece of advice is about, and the Mentor will take only what it needs.
+- **Do not leave allowances only in the "Assessment approach (Підхід до оцінювання)" field.** The Mentor does not read this field yet. Write *this is not a mistake*, *this has not been taught yet* in the guide.
+- **Do not put a ready-made solution in the guide.** The Mentor has a rule not to retell it to the student, but it is a program and can make a mistake. Put the solution in a separate code file — the Mentor does not read such a file — and check that the section description does not retell it.
+- **Do not make the guide too large.** The Mentor reads it during every review, so a longer guide makes a review slightly more expensive — for the student, or for you if you pay for the reviews. The Methodist reads the section's methodological materials and assignments in full up to 200,000 characters; whatever does not fit, it sees only in brief.
 
-If a section has no guide, the Methodist will formulate the requirements itself — from the assignment text and the educational materials. Check such a description especially carefully. How to edit the description fields — on the page [Section descriptions: the Methodist](methodist.md).
+If a section has no guide, the Mentor works from the assignment text and the section description, and the Methodist writes that description on its own — from the assignment and the educational materials. Check such a description especially carefully. How to edit the description fields — on the page [Section descriptions: the Methodist](methodist.md).
 
 ## Material states {#states}
 

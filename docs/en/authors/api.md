@@ -15,7 +15,7 @@ keywords:
   - refusal codes
   - course results
   - students and tasks
-last_updated: 2026-11-27
+last_updated: 2027-01-01
 ---
 
 # Tests and criteria via the API
@@ -372,15 +372,19 @@ draft and publish it.
 
 The system reviews students' work on a text assignment — a short assignment, an assignment or a
 project — against a list of criteria. The system puts the list together itself from the assignment's
-text, title and description, the section description and the core concepts of the section and the
-course. It does so once — after the first piece of work a student submits for review — and from then
-on every piece of work on this assignment is reviewed against the same list. You can correct it.
+text, title and description, the section's guide, its description and the core concepts of the
+section and the course. It does so once — after the first piece of work a student submits for review
+— and from then on every piece of work on this assignment is reviewed against the same list. You can
+correct it.
 
-The section description in the author app — the "Node description (Опис вузла)" window — gives the
-list the description of the assignment's section, and the core concepts (the "Core concepts (Основні
-концепти)" field) — those of the assignment's section and the course. If the list was put together
-when neither the section nor the course had a description, the system will put it together once more
-— after the first submission that arrives once a description has appeared — and only once.
+From the section description — in the author app it is the "Node description (Опис вузла)" window —
+the list takes the fields "Description", "Learning objectives", "Success criteria" and "Common
+mistakes" of the assignment's section, and the core concepts (the "Core concepts (Основні концепти)"
+field) — of the assignment's section and the course. The guide is the methodological materials of
+the same section: a text or a web page, up to 30,000 characters together
+([more](materials.md#methodical)). If the list was put together when neither the section nor the
+course had a description, the system will put it together once more — after the first submission
+that arrives once a description has appeared — and only once.
 
 Each criterion carries:
 
@@ -391,6 +395,7 @@ Each criterion carries:
 | `evidence` | the sign by which you can see it is done |
 | `weight` | weight: `must` — major, `should` — moderate, `may` — minor |
 | `check_method` | how to check: `model_verdict` — the system assesses the work by the criterion's text and sign; `mandatory_points` — the criterion is met when the work contains every mandatory point; `code_test` — a check by running code, only in a project |
+| `scope` | where it shows that the criterion is met: `place` — in one place of the work, `work` — across the whole work. In a criterion with mandatory points, each point has this field, not the criterion itself |
 | `soft_descent` | `true` — the check by running code is done by the system's assessment for now: the system cannot run code yet |
 | `concepts` | the core concepts the criterion concerns |
 | `mandatory_points` | mandatory points — for `mandatory_points`; each has its own tag: `c1.p1`, `c1.p2`, … |
@@ -500,7 +505,10 @@ curl -X PUT https://api.pythoncourse.me/api/v1/documents/$TASK_ID/criteria/overr
   `id`: the system gives it a tag after the largest one in the current list and in the system's list,
   and a new point — after the largest among the points of its criterion. A criterion that is not in
   the edit is removed from the list.
-- `soft_descent` is not sent — the system sets it.
+- `scope` is kept as you send it. If you do not send it, a criterion or point with its `id` keeps
+  its previous mark, and a new one has none.
+- `soft_descent`, `scope_by_author` and `whole_work_sign` are for reading only. You may send them
+  back with the criterion: the system ignores them.
 - Concepts — only from the `concepts` of reading.
 - Limits: up to 60 criteria; text and evidence — up to 600 characters; up to 10 mandatory points per
   criterion, a point — up to 300 characters; up to 10 concepts per criterion. Breaking a limit gives a

@@ -8,7 +8,7 @@ keywords:
   - authors
   - students
   - work review
-last_updated: 2026-12-27
+last_updated: 2027-01-01
 ---
 
 # Course Supporter
@@ -25,9 +25,9 @@ Packages and prices are on the [pricing page](https://pythoncourse.me/en/pricing
 
 You lay out your course the way you have it — videos, presentations, texts, assignments and tests. Then two assistants get to work; both are programs.
 
-**The Methodist** reads the materials and writes a description of each section: what it teaches, what the student has to show in their work, which mistakes are the most common. Along the way, it notes gaps and inconsistencies in the materials — from its own point of view; what to do about them is up to you. You can see the descriptions and edit them — put the emphasis on what you consider most important — because the Mentor works from them afterwards.
+**The Methodist** reads the materials and writes a description of each section: what it teaches, what the student has to show in their work, which mistakes are the most common. Along the way, it notes gaps and inconsistencies in the materials — from its own point of view; what to do about them is up to you. You can see the descriptions and edit them — put the emphasis on what you consider most important — because the Mentor uses them to put together the assignments' criteria.
 
-**The Mentor** automatically reviews submitted work in the context of your particular course: against the section descriptions and the assignment's criteria. This way, every piece of your students' work gets a detailed review with explanations, and you do not review each one by hand. You can directly influence how the Mentor assesses work: upload your own methodological materials, from which the Methodist writes the section descriptions, and edit the descriptions themselves — they act as the course's internal teaching guide, and the Mentor reviews by them. This is configuring a program, not grading by hand: no person takes part in grading.
+**The Mentor** automatically reviews submitted work in the context of your particular course: against the assignment's criteria and your guide. This way, every piece of your students' work gets a detailed review with explanations, and you do not review each one by hand. You influence how the Mentor reviews directly: put a guide in the section — the Mentor will read it itself — and edit the section description and the criteria themselves. This is configuring a program, not grading by hand: no person takes part in grading.
 
 How to prepare a course — in the [For authors](authors/index.md) section. The author app is at `panel.pythoncourse.me`; the access key for it is issued by the Course Supporter platform administrator: write to support@pythoncourse.me.
 

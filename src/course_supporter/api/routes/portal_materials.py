@@ -217,8 +217,9 @@ async def _media(material: AuthoredDocument, s3: S3Client) -> PortalMediaRespons
     # external link (YouTube/web) returned verbatim, never proxied through S3.
     key = s3.extract_key(material.source_url)
     if key is not None:
-        if material.source_type == "code":
-            # R3/R7 (task-code-materials): code is download-only — the
+        if material.source_type in (SourceType.CODE.value, SourceType.DATA.value):
+            # R3/R7 (task-code-materials): code is download-only, and so is a
+            # data file, whatever its extension — the
             # presigned URL is signed with an attachment disposition so
             # the browser never renders it in-page (single file and
             # archive alike). The filename rides the header when known;

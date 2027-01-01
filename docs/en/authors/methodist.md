@@ -9,18 +9,18 @@ keywords:
   - Generate description
   - Approve
   - running again
-last_updated: 2026-12-31
+last_updated: 2027-01-01
 ---
 
 # Section descriptions: the Methodist
 
-The Methodist is an assistant program of the Course Supporter platform. It reads the materials of each section of the course and writes its description: what the section teaches, what the student has to show in their homework, which mistakes are the most common. The Mentor reads these descriptions when it reviews work, so it is worth running the Methodist at the right time, reviewing the descriptions and correcting them where needed. Which assistant reads what — on the page [How the platform understands your course](how-it-works.md#who-reads).
+The Methodist is an assistant program of the Course Supporter platform. It reads the materials of each section of the course and writes its description: what the section teaches, what the student has to show in their homework, which mistakes are the most common. The Mentor uses these descriptions when it puts together the assignments' criteria. So it is worth running the Methodist in time, reviewing the descriptions and correcting them where needed. Which assistant reads what — on the page [How the platform understands your course](how-it-works.md#who-reads).
 
-This page describes how everything works as of November 2026. The platform is developing, and names or messages on the screen may change.
+This page describes how everything works as of January 2027. The platform is developing, and names or messages on the screen may change.
 
 ## When and how to run it {#when}
 
-Run the Methodist when all materials, assignments and tests have been uploaded to the course and all materials are in the "Ready (Готово)" state. The Methodist silently skips materials that are still being processed or have an error, and when they finish processing, the section description becomes outdated. The Methodist does not read tests at all. The Methodist's work also uses units from your package ([Costs and history](costs-history.md#what-you-pay)), so do not run it too early: to take changes into account, you will have to run it again, and that costs units too. And run it before you add students: the Mentor reviews work submitted before the Methodist against the assignment text alone, without the requirements from your guide.
+Run the Methodist when all materials, assignments and tests have been uploaded to the course and all materials are in the "Ready (Готово)" state. The Methodist silently skips materials that are still being processed or have an error, and when they finish processing, the section description becomes outdated. The Methodist does not read tests at all. The Methodist's work also uses units from your package ([Costs and history](costs-history.md#what-you-pay)), so do not run it too early: to take changes into account, you will have to run it again, and that costs units too. And run it before you compose the criteria: against criteria composed before the Methodist, the Mentor reviews work without the section description.
 
 Right-click the course card and choose "Generate description (Згенерувати опис)" (below the item's name it says "Layer 3 (Шар 3)"). Starting from the course card covers the whole course; starting from a section card — that section and everything below it.
 
@@ -57,22 +57,22 @@ Click the section card and, in the panel, press "View/edit the description (Пе
 | Field on the screen | What is in it | Does the Mentor read it | Can you edit it |
 |---|---|---|---|
 | "Title (Заголовок)" | a short name for what the section teaches | no | yes |
-| "Description (Опис)" | one paragraph: what the section covers and what the student does in it | goes into the list of criteria of all assignments | yes |
-| "Learning objectives (Навчальні цілі)" | what the student will be able to do after the section | no | yes |
+| "Description (Опис)" | one paragraph: what the section covers and what the student does in it | yes, when it puts together the criteria | yes |
+| "Learning objectives (Навчальні цілі)" | what the student will be able to do after the section | yes, when it puts together the criteria | yes |
 | "Knowledge (will know) (Знання (буде знати))" | facts, concepts, principles | no | yes |
 | "Skills (will be able to) (Навички (буде вміти))" | what the student can do in practice | no | yes |
-| "Success criteria (Критерії успіху)" | what the student has to show in the submitted work | no | yes |
+| "Success criteria (Критерії успіху)" | what the student has to show in the submitted work | yes, when it puts together the criteria | yes |
 | "Assessment approach (Підхід до оцінювання)" | how to assess: what to send back for rework, what to accept with a reminder, what not to count as a mistake | not yet | yes |
 | "Teaching approach (Підхід до викладання)" | how the section's materials teach | no | yes |
 | "Key activities (Ключові активності)" | what the student does in the section | no | yes |
-| "Common mistakes (Типові помилки)" | mistakes in the work — by signs visible in the work itself | no | yes |
-| "Core concepts (Основні концепти)", "Secondary concepts (Другорядні концепти)" | concepts gathered from the section's materials | no; but the core ones go into the list of criteria | no |
+| "Common mistakes (Типові помилки)" | mistakes in the work — by signs visible in the work itself | yes, when it puts together the criteria | yes |
+| "Core concepts (Основні концепти)", "Secondary concepts (Другорядні концепти)" | concepts gathered from the section's materials | the core ones — yes, when it puts together the criteria; the secondary ones — no | no |
 | "Enclosing context (Охоплюючий контекст)" | the section's place in the course | no | no |
 | "Methodist's observations (Спостереження методиста)" | the Methodist's notes for you | no | no |
 
 The words "Core concepts" and "Secondary concepts" on the screen mean the same as "concepts" on this page.
 
-**Coming soon!** It is planned that the "Learning objectives", "Success criteria" and "Common mistakes" fields will become the basis of the list of criteria, so requirements written in these fields will make it into the review.
+The description fields help the Mentor understand the assignment but add no new requirements. Write everything the student has to do in the assignment text.
 
 At the bottom of the window is the line "Documents: … (with subtree …) · characters: … (with subtree …)" («Документів: … (з піддеревом …) · символів: … (з піддеревом …)»): how many materials and characters of text the section has by itself and together with everything below it. The numbers are counted at the time of generation: only processed materials, without tests.
 
@@ -87,7 +87,7 @@ The platform considers a section to have assignments if it contains a processed 
 
 There are many descriptions; check them in this order.
 
-1. **Sections with assignments.** The Mentor reads their "Description" field — it goes into the list of criteria of every assignment. See whether these really are your requirements, whether there are requirements from other lessons, whether each point can be checked from the submitted work.
+1. **Sections with assignments.** The Mentor reads their descriptions. Check "Description", "Learning objectives", "Success criteria" and "Common mistakes": with them it puts together the criteria of every assignment. See whether these really are your requirements, whether there are requirements from other lessons, whether each point can be checked from the submitted work.
 2. **The course description** (the course card). Only the "Core concepts" field is taken from the course description. Here you should have the outcomes of the whole course, not the requirements of a single lesson.
 3. **"Methodist's observations"** in each section with an assignment: where the Methodist formulated requirements itself and what it did not carry over from your guide.
 4. **Intermediate sections** (blocks). The Mentor does not read their descriptions; edit them if you like.
@@ -113,7 +113,7 @@ At the top of the description window is the state — "Draft — not approved (�
 
 Important: "Accept generated" does not ask again and cannot be undone. All your edits of this description will be lost. Press this button only when you want to give up your own edits.
 
-Approval is a label for you, so that you do not get lost among the descriptions. The Mentor reads a description the same way whether it is approved or not. A saved edit of the "Description" field reaches the review only while the assignment's list of criteria has not been put together yet (see [below](#timing)).
+Approval is a label for you, so that you do not get lost among the descriptions. The Mentor reads a description the same way whether it is approved or not. For the criteria it takes "Description", "Learning objectives", "Success criteria" and "Common mistakes". A saved edit of these four fields reaches the review only while the assignment's list of criteria has not been put together yet (see [below](#timing)).
 
 After pressing "Approve" or "Accept generated", check that the top of the window says "Approved". If the app said nothing and the state did not change, press the button again or refresh the page.
 
@@ -121,9 +121,9 @@ The "Compare with the previous version (Порівняти з попереднь
 
 ## When an edit of the description reaches the review {#timing}
 
-The Mentor reviews work against the assignment's list of criteria — for assignments of all types, including a project. The list is put together separately for each assignment — from the text of the assignment itself, the section's "Description" field and the core concepts of the section and the course — when you press "Compose the list now (Скласти перелік зараз)" on the "Criteria (Критерії)" screen, and it is shared by all students. An edit of the "Description" field after that does not reach the list by itself. More — [Assignments](tasks.md#criteria). The other description fields do not affect the review.
+The Mentor reviews work against the assignment's list of criteria — for assignments of all types, including a project. The list is put together separately for each assignment — from the text of the assignment itself, the section's guide, four fields of the description ("Description", "Learning objectives", "Success criteria", "Common mistakes") and the core concepts of the section and the course — when you press "Compose the list now (Скласти перелік зараз)" on the "Criteria (Критерії)" screen, and it is shared by all students. An edit of the description after that does not reach the list by itself. More — [Assignments](tasks.md#criteria). The other description fields do not affect the review.
 
-The practical conclusion: get the "Description" field of a section with an assignment right before students — or you yourself, on behalf of a test student — start submitting work.
+So get these fields right before you compose the criteria.
 
 ## Running the Methodist again {#rerun}
 

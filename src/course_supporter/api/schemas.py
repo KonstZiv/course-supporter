@@ -287,6 +287,11 @@ class SubmissionPolicyEntry(BaseModel):
         description="Whether a submission must be an archive of the whole "
         "project; a loose file is refused with ``ARCHIVE_ONLY``."
     )
+    max_member_bytes: int = Field(
+        description="Cap in bytes of one file inside an archive, unpacked: an "
+        "archive with a larger one is refused whole. Files the server passes "
+        "over (in ``node_modules``, ``.venv`` and the like) are not measured."
+    )
 
 
 class SubmissionPolicyResponse(BaseModel):
@@ -1129,7 +1134,8 @@ class PresignedUrlRequest(BaseModel):
         description="MIME type of the file to upload.",
     )
     source_type: SourceType = Field(
-        description="Material type (video, presentation, text, web, audio, code).",
+        description="Material type (video, presentation, text, web, audio, code, "
+        "data).",
     )
     size_bytes: int | None = Field(
         default=None,
@@ -1687,7 +1693,8 @@ class ConfirmUploadRequest(BaseModel):
         description="S3 object key returned by upload-url endpoint.",
     )
     source_type: SourceType = Field(
-        description="Material type (video, presentation, text, web, audio, code).",
+        description="Material type (video, presentation, text, web, audio, code, "
+        "data).",
     )
     material_role: MaterialRole = Field(
         default=MaterialRole.EDUCATIONAL,
@@ -3791,6 +3798,18 @@ class PortalTaskBase(BaseModel):
     )
 
 
+class PortalMaterialFile(BaseModel):
+    """A data file of a task: what the student's program reads."""
+
+    id: uuid.UUID = Field(
+        description="Give it to GET /portal/materials/{id} for a download link."
+    )
+    label: str = Field(
+        description="The name its author gave the file, else its filename."
+    )
+    filename: str | None = Field(description="The name it is downloaded under.")
+
+
 class PortalMaterialItem(BaseModel):
     """One document in the course tree — a reading material or a task.
 
@@ -3821,7 +3840,10 @@ class PortalMaterialItem(BaseModel):
         "summary. A task: the paragraph its author started with «Коротко:», as "
         "plain text of at most 600 characters. Null without one.",
     )
-    source_type: str = Field(description="video / presentation / text / web / audio.")
+    source_type: str = Field(
+        description="video / presentation / text / web / audio / code / "
+        "test_object / data. A ``data`` step is a data file with no task before it."
+    )
     order: int = Field(description="0-based position among sibling documents.")
     task_type: str | None = Field(
         default=None,
@@ -3883,6 +3905,12 @@ class PortalMaterialItem(BaseModel):
         "/portal/materials/{id}. Always false for a test written in the system: "
         "that route does not give it, and ``overlay`` says where the student "
         "stands with it.",
+    )
+    files: list[PortalMaterialFile] = Field(
+        default_factory=list,
+        description="The data files of a task answered with a file, in their "
+        "order: those that stand after it, up to the next such task. They are "
+        "not steps themselves. Empty for every other document.",
     )
 
 

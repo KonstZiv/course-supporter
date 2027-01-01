@@ -928,6 +928,36 @@ async def test_c_the_openings_go_and_another_students_stay(
 # ── (г) the work stays ────────────────────────────────────────────────────
 
 
+async def test_d_what_the_doors_decided_of_a_work_stays(
+    session_factory: async_sessionmaker[AsyncSession],
+    s3_client: S3Client,
+    arq_redis: ArqRedis,
+    seeded: Seeded,
+) -> None:
+    """A copy taken at 0 names the earlier work with no foreign key: the
+    deletion goes its usual way, and the two rows still tell of each other."""
+    kept = (0, seeded.file_sub)
+    async with session_factory() as session:
+        await session.execute(
+            update(HomeworkSubmission)
+            .where(HomeworkSubmission.id == seeded.project_sub)
+            .values(price_cap_units=kept[0], copy_of_submission_id=kept[1])
+        )
+        await session.commit()
+
+    report = await _run(session_factory, s3_client, arq_redis, seeded)
+
+    assert not report.dry_run
+    async with session_factory() as session:
+        copy = await session.get(HomeworkSubmission, seeded.project_sub)
+        student = await session.get(Student, seeded.student_id)
+        assert await session.get(HomeworkSubmission, seeded.file_sub) is not None
+    assert copy is not None
+    assert (copy.price_cap_units, copy.copy_of_submission_id) == kept
+    assert student is not None
+    assert student.deleted_at is not None
+
+
 async def test_d_the_work_stays_and_the_personal_texts_go(
     session_factory: async_sessionmaker[AsyncSession],
     s3_client: S3Client,

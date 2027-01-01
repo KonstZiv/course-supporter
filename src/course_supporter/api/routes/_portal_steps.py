@@ -9,6 +9,8 @@ Interface:
     :class:`StepFacts` — one document's facts; ``None`` in a field means the
     server does not know, and the portal shows nothing.
     :func:`load_step_facts` — the facts of many documents by their ids.
+    :func:`steps_with_files` — the steps of one section, each task with its
+    data files.
 
 Reads:
     One query for each kind of fact, over the documents it applies to, whatever
@@ -24,7 +26,7 @@ task can hint at the answer.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Final
 
@@ -44,7 +46,7 @@ from course_supporter.homework.criteria_verdicts import (
 )
 from course_supporter.homework.task_brief import brief_of
 from course_supporter.homework.task_context import load_task_openings
-from course_supporter.models.source import SourceType
+from course_supporter.models.source import AssignmentType, SourceType
 from course_supporter.models.stored_read import problems_without_values
 from course_supporter.storage.job_repository import JobRepository
 from course_supporter.storage.orm import AuthoredDocument, TaskCriteriaOverride
@@ -121,6 +123,37 @@ async def load_step_facts(
             ),
         )
     return facts
+
+
+def steps_with_files(
+    documents: Iterable[AuthoredDocument],
+    *,
+    shown: Callable[[AuthoredDocument], bool],
+) -> list[tuple[AuthoredDocument, list[AuthoredDocument]]]:
+    """The steps of a section in their order, each task with its data files.
+
+    A data file belongs to the nearest task before it that is answered with a
+    file: a test is passed over. The link is made anew every time and stored
+    nowhere, so moving or deleting a task moves its files. It is made over the
+    documents not ``shown`` too: the files of a hidden task are hidden with it.
+    A data file with no task before it is a step, for its author to notice.
+    """
+    steps: list[tuple[AuthoredDocument, list[AuthoredDocument]]] = []
+    files: list[AuthoredDocument] | None = None
+    for document in sorted(
+        (d for d in documents if d.deleted_at is None),
+        key=lambda d: (d.order, d.created_at, d.id),
+    ):
+        if document.source_type == SourceType.DATA.value and files is not None:
+            if shown(document):
+                files.append(document)
+            continue
+        own: list[AuthoredDocument] = []
+        if document.task_type not in (None, AssignmentType.TEST.value):
+            files = own
+        if shown(document):
+            steps.append((document, own))
+    return steps
 
 
 def _pass_rule(

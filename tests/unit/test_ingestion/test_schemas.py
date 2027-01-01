@@ -37,6 +37,7 @@ class TestSourceType:
         assert SourceType.AUDIO == "audio"
         assert SourceType.CODE == "code"
         assert SourceType.TEST_OBJECT == "test_object"
+        assert SourceType.DATA == "data"
 
     def test_source_type_matches_orm_enum(self) -> None:
         """SourceType values match ORM source_type_enum — the list, in order.

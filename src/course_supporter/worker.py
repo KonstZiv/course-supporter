@@ -177,6 +177,11 @@ async def startup(ctx: WorkerCtx, *, max_jobs: int | None = None) -> None:
         s.database_url,
         pool_size=5,
         max_overflow=10,
+        # A database restart leaves the pool's idle connections dead. Asked
+        # before use, a dead one is replaced; not asked, it fails the job that
+        # got it before the job could record anything, and a student's
+        # submission stays ``received`` with nothing in the queue to run it.
+        pool_pre_ping=True,
     )
     session_factory = async_sessionmaker(
         engine,

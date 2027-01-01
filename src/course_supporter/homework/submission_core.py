@@ -59,6 +59,7 @@ from course_supporter.homework.student_text import (
     screened_student_text,
 )
 from course_supporter.homework.test_doors import check_test_answers, stored_answers
+from course_supporter.models.source import AssignmentType
 from course_supporter.security.exceptions import ErrorCategory, SecurityRejectedError
 from course_supporter.security.policies import HOMEWORK_POLICY
 from course_supporter.security.stage1 import archive_kind_for_filename
@@ -186,6 +187,14 @@ def _door_refusal(code: ErrorCategory, details: str) -> dict[str, str]:
     the code yet; it never carries a library message.
     """
     return {"code": code.value, "details": details}
+
+
+def max_upload_bytes_for(task_type: str | None) -> int:
+    """The size cap of a file sent to a task of this type: a project's own, or
+    the one of every other type (``None`` too: no such task)."""
+    if task_type == AssignmentType.PROJECT.value:
+        return PROJECT_SUBMISSION_MAX_UPLOAD_BYTES
+    return MAX_HOMEWORK_SIZE
 
 
 def _too_large_details(max_upload_bytes: int) -> str:
@@ -489,6 +498,8 @@ async def create_and_dispatch_submission(
     student_note: str | None = None,
     base_id: uuid.UUID | None = None,
     max_upload_bytes: int = MAX_HOMEWORK_SIZE,
+    price_cap_units: int | None = None,
+    copy_of_submission_id: uuid.UUID | None = None,
 ) -> SubmissionDispatch:
     """Upload to S3, create the submission + Job, then dispatch to ARQ.
 
@@ -512,6 +523,12 @@ async def create_and_dispatch_submission(
     :func:`project_preflight` for a project submission (``None`` otherwise); it
     is persisted at create-time. ``max_upload_bytes`` is the post-upload size
     cap (default 10 MB; 100 MB for a project), matched to the pre-upload gate.
+
+    ``price_cap_units`` is the price the portal's doors took the work at, kept
+    with the submission (``billing/charging.py``); ``None`` where no price was
+    the student's. ``copy_of_submission_id`` is the attempt whose review those
+    doors, taking the same work at 0, decided to give again
+    (:mod:`~course_supporter.homework.attempt_dedup`).
     """
     note = check_student_note(student_note)
     submission_id = uuid.uuid4()
@@ -565,6 +582,8 @@ async def create_and_dispatch_submission(
         response_language=response_language,
         student_note=note,
         base_id=base_id,
+        price_cap_units=price_cap_units,
+        copy_of_submission_id=copy_of_submission_id,
     )
 
 
@@ -667,6 +686,8 @@ async def _record_and_dispatch(
     response_language: str | None,
     student_note: str | None,
     base_id: uuid.UUID | None,
+    price_cap_units: int | None = None,
+    copy_of_submission_id: uuid.UUID | None = None,
 ) -> SubmissionDispatch:
     """The tail both submissions share, from the stored object to the dispatch.
 
@@ -727,6 +748,8 @@ async def _record_and_dispatch(
             student_note=student_note,
             delivery_mode=delivery_mode,
             base_id=base_id,
+            price_cap_units=price_cap_units,
+            copy_of_submission_id=copy_of_submission_id,
         )
 
         # Remember the language, but only when the student actually asked for

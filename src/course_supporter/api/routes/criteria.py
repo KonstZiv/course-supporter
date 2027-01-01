@@ -234,7 +234,8 @@ async def compose_criteria(
       composition nobody carries out any more — its claim is silent, its job is
       past its time (``claim_is_abandoned``, ``composition_is_lost``) — is not
       "being composed": the request closes it and queues a new one in its place,
-      unless it has come back meanwhile. The units in the reserve it left are
+      unless it has come back meanwhile. The units in the reserves such
+      compositions left — of this text of the task or of an earlier one — are
       the author's to spend on this request: they count as available.
     * Otherwise, if the author can pay for it, one composition is queued and
       the answer is **202** with
@@ -245,7 +246,9 @@ async def compose_criteria(
       below the price P gets **402** ``{"code": "insufficient_units",
       "details": {"price_units", "available_units", "missing_units"}}`` — the
       body of a submission's refusal — and nothing is queued. An author with
-      credit, or charging off, is not checked.
+      credit, or charging off, is not checked; nor is a list already paid for
+      that was never stored, its worker killed in between: nothing more is
+      charged for it.
     * P is also the most an author without credit is charged: the job keeps the
       price of this request and both the reserve and the charge stop at it,
       though the work may start later, at a higher one. It depends on the hour,
@@ -479,8 +482,9 @@ async def compose_section_criteria(
       queued. Pressed again, it queues nothing twice; with nothing to compose,
       ``queued`` is empty.
     * **402** ``insufficient_units`` when the author cannot cover the whole
-      sum: nothing is queued. Where a price is unknown, the sum of the others
-      is checked. An author with credit, or charging off, is not checked.
+      sum: nothing is queued. Where a price is unknown, or already paid, the
+      sum of the others is checked. An author with credit, or charging off, is
+      not checked.
     * **409** ``price_changed`` when ``shown_price_units`` — the sum the author
       saw — is below the present one, or the present one is unknown because one
       of the chosen tasks has no price (``price_units: null``): nothing is

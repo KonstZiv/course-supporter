@@ -34,9 +34,16 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from course_supporter.auth.context import TenantContext
 from course_supporter.billing import admin, charging, funds, ledger
+from course_supporter.billing.journal import BatchPosition
 from course_supporter.billing.kinds import MovementKind
+from course_supporter.cost_estimate.core import ActionKind
+from course_supporter.cost_estimate.shadow import preparation_key
 from course_supporter.homework import criteria_list_service
-from course_supporter.homework.criteria_edit_service import CriteriaEditService, Left
+from course_supporter.homework.criteria_edit_service import (
+    ComposeAction,
+    CriteriaEditService,
+    Left,
+)
 from course_supporter.homework.criteria_form import CriteriaComposition
 from course_supporter.homework.criteria_list_service import (
     CLAIM_SILENCE_LIMIT,
@@ -48,8 +55,12 @@ from course_supporter.homework.criteria_list_service import (
 )
 from course_supporter.llm.error_categories import LadderExhaustedError
 from course_supporter.service_logging import job_scope
+from course_supporter.storage.document_summary_repository import (
+    DocumentSummaryRepository,
+)
 from course_supporter.storage.job_repository import IN_FLIGHT_STATUSES, JobRepository
 from course_supporter.storage.orm import (
+    AuthoredDocument,
     BillingMovement,
     BillingReservation,
     ExternalServiceCall,
@@ -427,6 +438,425 @@ async def _lists(
         (row.state, row.deleted_at is None)
         for row in await one._lists(session_factory, task_id)
     ]
+
+
+async def _processed_anew(
+    client: Client, session_factory: Factory, task_id: uuid.UUID, *, new_text: bool
+) -> None:
+    """The author has the task processed again; its text comes out new, or the same."""
+    retried = await client[0].post(
+        f"/api/v1/documents/{task_id}/retry", params={"force": "true"}
+    )
+    assert retried.status_code == 200, retried.text
+    async with session_factory() as session:
+        before = (await session.get_one(AuthoredDocument, task_id)).content_hash
+        await session.execute(
+            update(Job)
+            .where(Job.subject_id == task_id, Job.status.in_(IN_FLIGHT_STATUSES))
+            .values(status="complete")
+        )
+        if new_text:
+            await DocumentSummaryRepository(session).create(
+                authored_document_id=task_id,
+                title="The task, read anew",
+                description=f"Another description than {before}.",
+                main_concepts=[],
+                secondary_concepts=[],
+                content_char_count=54,
+            )
+        await session.commit()
+    async with session_factory() as session:
+        after = (await session.get_one(AuthoredDocument, task_id)).content_hash
+    assert (before != after) is new_text
+
+
+async def _held_keys(session_factory: Factory, account: uuid.UUID) -> set[str]:
+    async with session_factory() as session:
+        return set(
+            await session.scalars(
+                select(BillingReservation.action_key).where(
+                    BillingReservation.account_id == account,
+                    BillingReservation.state == "active",
+                )
+            )
+        )
+
+
+class TestEveryReserveNobodyStandsBehind:
+    """M-75: of any version of the text, of a first list or of a new one."""
+
+    @_FIRST_AND_AGAIN
+    @pytest.mark.parametrize("new_text", [True, False], ids=["new_text", "same_text"])
+    @pytest.mark.parametrize("units", [_PRICE, 2 * _PRICE - 1, 2 * _PRICE])
+    async def test_the_task_was_processed_anew(
+        self,
+        client: Client,
+        world: World,
+        session_factory: Factory,
+        queue: MagicMock,
+        account: uuid.UUID,
+        units: int,
+        new_text: bool,
+        again: bool,
+    ) -> None:
+        task_id = world["text_task"]
+        await routes._units(session_factory, account, units)
+        await _ready_to_ask(session_factory, task_id, again=again)
+        await _ask(client, task_id, again=again)
+        await _lose(session_factory, queue, task_id)
+        [left] = await _held_keys(session_factory, account)
+        await _processed_anew(client, session_factory, task_id, new_text=new_text)
+        assert await _money(session_factory, account) == (units - _PRICE, 0, 1)
+
+        asked = await _ask(client, task_id, again=again)
+
+        assert asked.status_code == 202, asked.text
+        # Only a first list of the same text is charged by the same key.
+        taken_over = not again and not new_text
+        assert await _held_keys(session_factory, account) == (
+            {left} if taken_over else set()
+        )
+        await routes._run_the_work(
+            session_factory, queue, task_id, _Model(session_factory)
+        )
+        assert await _money(session_factory, account) == (units - _PRICE, _PRICE, 0)
+
+    async def test_lost_twice_on_two_versions(
+        self,
+        client: Client,
+        world: World,
+        session_factory: Factory,
+        queue: MagicMock,
+        account: uuid.UUID,
+    ) -> None:
+        task_id = world["text_task"]
+        await routes._units(session_factory, account, _PRICE)
+        await _ready_to_ask(session_factory, task_id, again=False)
+        for released in (0, 1):
+            asked = await _ask(client, task_id, again=False)
+            assert asked.status_code == 202, asked.text
+            await _lose(session_factory, queue, task_id)
+            assert await _reserves(session_factory, account) == (1, released)
+            await _processed_anew(client, session_factory, task_id, new_text=True)
+
+        asked = await _ask(client, task_id, again=False)
+
+        assert asked.status_code == 202, asked.text
+        await routes._run_the_work(
+            session_factory, queue, task_id, _Model(session_factory)
+        )
+        assert await _money(session_factory, account) == (0, _PRICE, 0)
+        assert await _reserves(session_factory, account) == (0, 2)
+
+    async def test_closed_the_moment_before_it_reserves(
+        self,
+        client: Client,
+        world: World,
+        session_factory: Factory,
+        queue: MagicMock,
+        account: uuid.UUID,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A closed job for a new list reserves by a key nobody will come back to:
+        the next request frees it, though another was composed in between."""
+        task_id = world["text_task"]
+        await routes._units(session_factory, account, 2 * _PRICE)
+        await _ready_to_ask(session_factory, task_id, again=True)
+        await _ask(client, task_id, again=True)
+        start = funds.preparation_started
+
+        async def asked_once_more(*args: Any, **kwargs: Any) -> Any:
+            monkeypatch.setattr(criteria_list_service, "preparation_started", start)
+            await _time_passes(session_factory, task_id)
+            assert (await _ask(client, task_id, again=True)).status_code == 202
+            return await start(*args, **kwargs)
+
+        monkeypatch.setattr(
+            criteria_list_service, "preparation_started", asked_once_more
+        )
+        await routes._run_the_work(
+            session_factory, queue, task_id, _Model(session_factory)
+        )
+        await routes._run_the_work(
+            session_factory, queue, task_id, _Model(session_factory)
+        )
+        assert await _money(session_factory, account) == (0, _PRICE, 1)
+
+        asked = await _ask(client, task_id, again=True)
+
+        assert asked.status_code == 202, asked.text
+        await routes._run_the_work(
+            session_factory, queue, task_id, _Model(session_factory)
+        )
+        assert await _money(session_factory, account) == (0, 2 * _PRICE, 0)
+
+    @_FIRST_AND_AGAIN
+    async def test_a_live_work_keeps_its_own(
+        self,
+        client: Client,
+        world: World,
+        session_factory: Factory,
+        queue: MagicMock,
+        account: uuid.UUID,
+        again: bool,
+    ) -> None:
+        """While its model answers, its units are nobody else's to count on."""
+        task_id = world["text_task"]
+        await routes._units(session_factory, account, 2 * _PRICE - 1)
+        await _ready_to_ask(session_factory, task_id, again=again)
+        await _ask(client, task_id, again=again)
+        seen: list[Any] = []
+
+        async def look() -> None:
+            seen.append(await _money(session_factory, account))
+            async with session_factory() as session:
+                seen.append(
+                    await CriteriaEditService(session).compose_asked(
+                        task_id, again=again
+                    )
+                )
+            seen.append(await section._get(client, world["node"]))
+
+        await routes._run_the_work(
+            session_factory, queue, task_id, _Model(session_factory, look)
+        )
+
+        money, ask, read = seen
+        assert money == (_PRICE - 1, 0, 1)
+        assert (ask.action, ask.left) == (ComposeAction.UNDER_WAY, Left())
+        assert read["available_units"] == _PRICE - 1
+        assert await _money(session_factory, account) == (_PRICE - 1, _PRICE, 0)
+
+    @pytest.mark.parametrize("new_text", [True, False], ids=["new_text", "same_text"])
+    async def test_units_that_would_expire_with_the_release_are_not_counted(
+        self,
+        client: Client,
+        world: World,
+        session_factory: Factory,
+        queue: MagicMock,
+        account: uuid.UUID,
+        monkeypatch: pytest.MonkeyPatch,
+        new_text: bool,
+    ) -> None:
+        """Their batch has expired since: only who takes the reserve over, as a
+        first list of the same text does, can still spend them."""
+        task_id = world["text_task"]
+        await routes._units(session_factory, account, _PRICE)
+        await _ready_to_ask(session_factory, task_id, again=False)
+        await _ask(client, task_id, again=False)
+        await _lose(session_factory, queue, task_id)
+        await _processed_anew(client, session_factory, task_id, new_text=new_text)
+        monkeypatch.setattr(BatchPosition, "valid", lambda position, now: False)
+
+        asked = await _ask(client, task_id, again=False)
+
+        if new_text:
+            assert asked.status_code == 402, asked.text
+            assert asked.json()["detail"]["details"]["available_units"] == 0
+            return
+        assert asked.status_code == 202, asked.text
+        await routes._run_the_work(
+            session_factory, queue, task_id, _Model(session_factory)
+        )
+        assert await _money(session_factory, account) == (0, _PRICE, 0)
+
+    async def test_another_preparation_of_the_task_keeps_its_own(
+        self,
+        client: Client,
+        world: World,
+        session_factory: Factory,
+        account: uuid.UUID,
+    ) -> None:
+        task_id = world["text_task"]
+        await routes._units(session_factory, account, 2 * _PRICE - 1)
+        await _ready_to_ask(session_factory, task_id, again=False)
+        key = preparation_key(task_id, "a-version", "key_explanation")
+        async with session_factory() as session:
+            await ledger.reserve(
+                session,
+                action_kind=ActionKind.TASK_PREPARATION,
+                action_key=key,
+                account_id=account,
+                units=_PRICE,
+            )
+            await session.commit()
+
+        asked = await _ask(client, task_id, again=False)
+
+        assert asked.status_code == 402, asked.text
+        assert asked.json()["detail"]["details"]["available_units"] == _PRICE - 1
+        assert await _held_keys(session_factory, account) == {key}
+
+
+class TestTheReadingPromisesNoMoreThanAButton:
+    """M-75: the units a lost composition left are for the button that replaces it."""
+
+    @pytest.mark.parametrize("lost_scope", ["missing", "changed"])
+    async def test_the_smaller_of_the_two_numbers(
+        self,
+        client: Client,
+        world: World,
+        session_factory: Factory,
+        queue: MagicMock,
+        account: uuid.UUID,
+        lost_scope: str,
+    ) -> None:
+        """One task without criteria, one outdated; the author has for one list."""
+        node_id, [missing, changed] = await section._section(
+            session_factory, world, tasks=2
+        )
+        await section._listed(session_factory, changed)
+        await _older_lists(session_factory, [changed])
+        await section._guide(session_factory, world, node_id)
+        read = await section._get(client, node_id)
+        price = read["changed"]["price_units"]
+        assert read["missing"] == read["changed"] == {"count": 1, "price_units": price}
+        await routes._units(session_factory, account, price)
+        lost_task = missing if lost_scope == "missing" else changed
+        other = "changed" if lost_scope == "missing" else "missing"
+        await _ask(client, lost_task, again=lost_scope == "changed", shown=price)
+        await _lose(session_factory, queue, lost_task)
+
+        read = await section._get(client, node_id)
+        refused = await section._post(client, node_id, other, shown_price_units=price)
+        asked = await section._post(
+            client, node_id, lost_scope, shown_price_units=price
+        )
+
+        assert read["available_units"] == 0
+        assert refused.status_code == 402, refused.text
+        assert refused.json()["detail"]["details"] == {
+            "price_units": price,
+            "available_units": 0,
+            "missing_units": price,
+        }
+        assert asked.status_code == 202, asked.text
+        assert asked.json()["queued"] == [str(lost_task)]
+
+    async def test_without_a_button_it_is_what_the_author_has(
+        self,
+        client: Client,
+        world: World,
+        session_factory: Factory,
+        queue: MagicMock,
+        account: uuid.UUID,
+    ) -> None:
+        """The list is not outdated: only the task's own button composes anew."""
+        node_id, [task_id] = await section._section(session_factory, world, tasks=1)
+        await section._listed(session_factory, task_id)
+        await _older_lists(session_factory, [task_id])
+        await routes._units(session_factory, account, 500)
+        await _ask(client, task_id, again=True, shown=500)
+        await _lose(session_factory, queue, task_id)
+        available = (await _money(session_factory, account))[0]
+        assert available < 500
+
+        read = await section._get(client, node_id)
+
+        assert read["missing"]["count"] == read["changed"]["count"] == 0
+        assert read["available_units"] == available
+
+
+class TestPaidForAndNotStored:
+    """M-75: the worker was killed between the charge and the list."""
+
+    @staticmethod
+    async def _killed_after_the_charge(
+        session_factory: Factory,
+        queue: MagicMock,
+        task_id: uuid.UUID,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        async def killed(*args: Any, **kwargs: Any) -> None:
+            raise asyncio.CancelledError
+
+        with monkeypatch.context() as patch:
+            patch.setattr(TaskCriteriaListRepository, "mark_ready", killed)
+            with pytest.raises(asyncio.CancelledError):
+                await routes._run_the_work(
+                    session_factory, queue, task_id, _Model(session_factory)
+                )
+        await _time_passes(session_factory, task_id)
+
+    async def test_the_button_works_with_no_units_left(
+        self,
+        client: Client,
+        world: World,
+        session_factory: Factory,
+        queue: MagicMock,
+        account: uuid.UUID,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        task_id = world["text_task"]
+        await routes._units(session_factory, account, _PRICE)
+        await _ready_to_ask(session_factory, task_id, again=False)
+        await _ask(client, task_id, again=False)
+        await self._killed_after_the_charge(
+            session_factory, queue, task_id, monkeypatch
+        )
+        assert await _money(session_factory, account) == (0, _PRICE, 0)
+        read = await client[0].get(f"/api/v1/documents/{task_id}/criteria")
+        assert read.json()["status"] == "not_composed"
+        assert read.json()["compose_price_units"] == _PRICE
+
+        dearer = await _ask(client, task_id, again=False, shown=_PRICE - 1)
+        asked = await _ask(client, task_id, again=False)
+
+        # The price on the button is a price as before, and is agreed to as before.
+        assert dearer.status_code == 409, dearer.text
+        assert asked.status_code == 202, asked.text
+        await routes._run_the_work(
+            session_factory, queue, task_id, _Model(session_factory)
+        )
+        assert await _money(session_factory, account) == (0, _PRICE, 0)
+        assert await _lists(session_factory, task_id) == [("ready", True)]
+
+        # A new list is an action of its own: what was paid is not paid for it.
+        anew = await _ask(client, task_id, again=True)
+        assert anew.status_code == 402, anew.text
+
+    async def test_in_a_section_only_the_others_are_asked_for(
+        self,
+        client: Client,
+        world: World,
+        session_factory: Factory,
+        queue: MagicMock,
+        account: uuid.UUID,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        node_id, [paid, other] = await section._section(session_factory, world, tasks=2)
+        price = (await section._get(client, node_id))["tasks"][0]["compose_price_units"]
+        await routes._units(session_factory, account, price)
+        await _ask(client, paid, again=False, shown=price)
+        await self._killed_after_the_charge(session_factory, queue, paid, monkeypatch)
+        left, charged, _ = await _money(session_factory, account)
+
+        refused = await section._post(
+            client, node_id, "missing", shown_price_units=2 * price
+        )
+        await routes._units(session_factory, account, price - left)
+        asked = await section._post(
+            client, node_id, "missing", shown_price_units=2 * price
+        )
+
+        assert refused.status_code == 402, refused.text
+        assert refused.json()["detail"]["details"] == {
+            "price_units": price,
+            "available_units": left,
+            "missing_units": price - left,
+        }
+        assert asked.status_code == 202, asked.text
+        assert asked.json()["price_units"] == 2 * price
+        assert asked.json()["queued"] == section._ids([paid, other])
+        for task_id in (paid, other):
+            await routes._run_the_work(
+                session_factory, queue, task_id, _Model(session_factory)
+            )
+        assert await _money(session_factory, account) == (
+            price - charged,
+            2 * charged,
+            0,
+        )
 
 
 class TestALostOneThatCameBack:

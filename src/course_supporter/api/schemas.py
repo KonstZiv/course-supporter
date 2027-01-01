@@ -1484,7 +1484,8 @@ class CriteriaViewResponse(BaseModel):
             "button and the most that is charged for a list asked for now "
             "(an author with credit is charged the fact) — priced also while "
             "the author's account is not charged; null when it cannot be "
-            "priced."
+            "priced. A list already paid for and never stored, its worker "
+            "killed in between, has no threshold: nothing more is charged."
         )
     )
     charging_enabled: bool = Field(
@@ -1547,7 +1548,8 @@ class SectionCompositions(BaseModel):
         description=(
             "The sum of the tasks' prices: the threshold of the button and the "
             "most that is charged for the lists asked for now; null when one "
-            "of them cannot be priced."
+            "of them cannot be priced. A task already paid for whose list was "
+            "never stored is not in the threshold."
         )
     )
 
@@ -1574,9 +1576,11 @@ class SectionCriteriaResponse(BaseModel):
     charging_enabled: bool
     available_units: int | None = Field(
         description=(
-            "What the author has, the units in the reserves of lost compositions "
-            "the two buttons would replace included; null while the account is "
-            "not charged."
+            "What the author has for either button. The units a lost composition "
+            "left in its reserve count only for the button that would replace it, "
+            "so where the two numbers differ this is the smaller one; a button "
+            "with nothing to compose has none. The exact number for a button is "
+            "in the body of its 402. Null while the account is not charged."
         )
     )
 

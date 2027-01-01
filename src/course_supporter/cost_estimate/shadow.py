@@ -90,6 +90,12 @@ def preparation_key(authored_document_id: uuid.UUID, version: str, kind: str) ->
     return f"{authored_document_id}:{version}:{kind}"
 
 
+def preparation_of(action_key: str) -> tuple[str, str]:
+    """The task's id and the kind that a :func:`preparation_key` is made of."""
+    authored_document_id, _, rest = action_key.partition(":")
+    return authored_document_id, rest.rpartition(":")[2]
+
+
 # ── What the estimate reads ──
 
 

@@ -8,8 +8,9 @@ Purpose:
     describes.
 
     The estimate row also gives the cap of the action's charge
-    (:func:`course_supporter.billing.charging.shown_price_units`). When the
-    row is not written, the charge is capped from the reserve instead
+    (:func:`course_supporter.billing.charging.shown_price_units`), unless the
+    caller that ends the action names its price. When the row is not written,
+    the charge is capped from the reserve instead
     (:func:`course_supporter.billing.charging.price_from_reserve`, WARNING
     ``billing_cap_from_reserve``).
 
@@ -154,9 +155,10 @@ async def record_estimate(
     ``cost_estimate_failed`` with the key, and swallowed.
 
     The estimate row also gives the cap of the action's charge
-    (:func:`course_supporter.billing.charging.shown_price_units`). A row that
-    fails to be written does not stop the action, and the charge is then
-    capped from the reserve
+    (:func:`course_supporter.billing.charging.shown_price_units`), unless the
+    caller that ends the action names its price. A row that fails to be
+    written does not stop the action, and the charge is then capped from the
+    reserve
     (:func:`course_supporter.billing.charging.price_from_reserve`, WARNING
     ``billing_cap_from_reserve``).
     """

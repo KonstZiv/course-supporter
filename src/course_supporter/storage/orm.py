@@ -4761,8 +4761,9 @@ class ActionCostEstimate(Base):
     """The expected cost of one action, written beside it before it runs (BIL-D).
 
     The row sets nothing of the price or the reserve; the end of the action reads
-    its ``p_units`` as the cap of the charge of a payer without credit
-    (``billing.charging.shown_price_units``, Б-5). The calibration report
+    its ``p_units`` as the cap of the charge of a payer without credit, unless
+    the caller names the price (``billing.charging.shown_price_units``, Б-5).
+    The calibration report
     (``scripts/cost_estimate_report.py``) compares it with the action's actual
     cost in ``external_service_calls``.
 

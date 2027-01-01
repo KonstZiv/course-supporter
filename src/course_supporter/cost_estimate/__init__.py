@@ -6,7 +6,7 @@ cost E is computed and written beside it (``action_cost_estimates``), so that
 the calibration report can compare it with the call register. The row sets
 nothing of the price or the reserve; the one thing read from it at the end of
 the action is its ``p_units``, the cap of the charge of a payer without credit
-(``billing.charging.shown_price_units``).
+unless the caller names the price (``billing.charging.shown_price_units``).
 
 * :mod:`.core` — pricing one step, units and their rounding.
 * :mod:`.platform_tariff` — the payer's tariff: a model's highest price at any

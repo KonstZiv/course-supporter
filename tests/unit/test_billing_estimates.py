@@ -1,12 +1,14 @@
-"""BIL-B4: the size of what a key's explanations are shown, one rule."""
+"""The price of a key's explanations: what it is counted on, and its ceiling."""
 
 from __future__ import annotations
 
 import json
 from datetime import date
+from decimal import Decimal
 
 import pytest
 
+from course_supporter.billing import charging
 from course_supporter.billing.estimates import key_explanation_task_chars
 
 
@@ -29,3 +31,20 @@ def test_the_worker_line_before_bil_b4(text: str, answers: object) -> None:
 def test_a_cyrillic_answer_counts_as_json_escapes_it() -> None:
     """A Cyrillic letter in the key is six characters of JSON, not one."""
     assert key_explanation_task_chars("", ["б"]) == len('["\\u0431"]') == 10
+
+
+@pytest.mark.parametrize(
+    ("e_usd", "price"),
+    [
+        ("0.05", 54),
+        ("0.0666", 72),
+        ("0.0667", 72),
+        ("0.08", 72),
+        ("0.1322904", 72),
+    ],
+)
+def test_the_explanations_cost_no_more_than_their_ceiling(
+    e_usd: str, price: int
+) -> None:
+    """The ceiling of the work, $0.08, is 72 units: more is never reserved."""
+    assert charging.key_explanation_price(Decimal(e_usd)) == price

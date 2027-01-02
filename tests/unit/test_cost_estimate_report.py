@@ -8,6 +8,8 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from course_supporter.cost_estimate.report import (
     CallRow,
     EstimateRow,
@@ -33,6 +35,7 @@ def _call(job: uuid.UUID, action: str, **kw: Any) -> CallRow:
         "unit_out": None,
         "unit_out_estimate": None,
         "call_started_at": AT,
+        "tariff_window": None,
     }
     return CallRow(**(base | kw))
 
@@ -118,7 +121,67 @@ class TestReport:
         assert report.calls == 2
         assert report.unknown_calls == 1
         assert report.unknown_share == Decimal("0.5")
-        assert report.fact_usd == Decimal("0.00264") + Decimal("0.001")
+        # Noon is off-peak: $0.00264 by the provider's price, twice that by ours.
+        assert report.real_cost_usd == Decimal("0.00264") + Decimal("0.001")
+        assert report.fact_usd == Decimal("0.00528") + Decimal("0.001")
+
+    @pytest.mark.parametrize(
+        ("written_in", "e_usd"),
+        [("peak", "0.04"), ("off_peak", "0.02")],
+        ids=["an_estimate_of_today", "an_estimate_written_by_the_hour"],
+    )
+    def test_estimate_and_fact_are_at_one_tariff(
+        self, written_in: str, e_usd: str
+    ) -> None:
+        """E = $0.04 at the platform's tariff, whichever window its row was
+        written in; the calls cost $0.03 by the hour and $0.045 by the tariff."""
+        registry = load_registry(Path("config/external_services.yaml"))
+        job = uuid.uuid4()
+        estimate = EstimateRow(
+            action_kind="processing",
+            action_key=str(job),
+            job_id=job,
+            e_usd=Decimal(e_usd) + Decimal("0.01"),
+            breakdown=[
+                {
+                    "step": "pass_2a_mapping",
+                    "model": "deepseek-v4-pro",
+                    "window": written_in,
+                    "cost_usd": e_usd,
+                },
+                {
+                    "step": "safety_check_authored",
+                    "model": "mistral-small-latest",
+                    "window": "flat",
+                    "cost_usd": "0.01",
+                },
+            ],
+            created_at=AT,
+        )
+        rows = [
+            _call(job, "pass_2a_mapping", cost_usd=Decimal(usd), tariff_window=window)
+            for usd, window in (("0.015", "off_peak"), ("0.005", "peak"))
+        ] + [
+            _call(
+                job,
+                "safety_check_authored",
+                model_id="mistral-small-latest",
+                cost_usd=Decimal("0.01"),
+                tariff_window="flat",
+            )
+        ]
+
+        report = compare(estimate, rows, models=registry.models)
+
+        assert report.e_usd == Decimal("0.05")
+        assert report.fact_usd == Decimal("0.045")
+        assert report.deviation_usd == Decimal("-0.005")
+        assert report.step_deviation == {
+            "pass_2a_mapping": Decimal("-0.005"),
+            "safety_check_authored": Decimal(0),
+        }
+        assert report.real_cost_usd == Decimal("0.03")
+        assert report.as_csv()["real_cost_usd"] == "0.030"
 
     def test_csv_row(self) -> None:
         job = uuid.uuid4()

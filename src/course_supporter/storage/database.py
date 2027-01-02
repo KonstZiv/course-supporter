@@ -15,6 +15,9 @@ engine = create_async_engine(
     echo=settings.is_dev,
     pool_size=5,
     max_overflow=10,
+    # A dead idle connection (the database restarted) is replaced, not handed to
+    # a request.
+    pool_pre_ping=True,
 )
 
 async_session = async_sessionmaker(

@@ -4,7 +4,7 @@ The student is promised: a review costs no more than the price shown. The price
 is counted three times — by the form, by the doors, by the run — and minutes or
 days pass between them. Here the doors are the real route, the journal is the
 real one, and the run is the ARQ task with the router doubled; between the
-steps the price grows: the author writes a guide, the model's peak hour comes.
+steps the price grows: the author writes a guide, the model gets dearer.
 
 * the doors: 409 ``price_changed`` when the price is above the one shown, and
   the price they took the work at, C, kept with the submission;
@@ -116,7 +116,7 @@ REVISION = "submission_price_cap"
 BELOW = "data_source_type"
 TABLE = "homework_submissions"
 COLUMNS = {"price_cap_units", "copy_of_submission_id"}
-CAP_FROM_RESERVE = "billing_review_cap_from_reserve"
+CAP_FROM_RESERVE = "billing_cap_from_reserve"
 
 
 # ── The world, the doors, the run ─────────────────────────────────────
@@ -310,13 +310,11 @@ def dear(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setitem(text_walk._PRICE, stage, DEAR_USD)
 
 
-def _in_the_peak_hour(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The evaluation's model gets a peak tariff, and the hour is a peak one.
+def _the_model_gets_dearer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The evaluation's model has a peak tariff from now on: twice the price.
 
-    No model of the shipped path has a tariff today; the estimate reads it for
-    any model that has one, as DeepSeek's do.
+    At any hour: the payer's price is the highest one a model has.
     """
-    peak = datetime(2026, 11, 18, 2, tzinfo=UTC)  # a working Wednesday, 10:00
     catalog = shadow.load_catalog()
     tariff = next(m.tariff for m in catalog.models.values() if m.tariff is not None)
     rung = model_stages(get_path_config())[CRITERIA_EVALUATION].ladder[0]
@@ -331,7 +329,6 @@ def _in_the_peak_hour(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     monkeypatch.setattr(estimates, "load_catalog", lambda: dearer)
     monkeypatch.setattr(hooks, "load_catalog", lambda: dearer)
-    monkeypatch.setattr(estimates, "_now", lambda at: at or peak)
 
 
 # ── The doors ─────────────────────────────────────────────────────────
@@ -532,19 +529,19 @@ class TestTheRun:
         assert moved[MovementKind.PLATFORM_COVERED.value] == held.fact_units - shown
         assert (await balance(session_factory, world.student)).available == 500 - shown
 
-    async def test_a_peak_hour_costs_the_student_nothing(
+    async def test_a_dearer_model_costs_the_student_nothing(
         self,
         session_factory: Sessions,
         world: World,  # noqa: F811
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """(2) The work was taken off the peak and is reviewed in it."""
+        """(2) The work was taken before the price rose and is reviewed after."""
         in_force = await _list_in_force(session_factory, world)
         shown = await _shown(world)
         await buy(session_factory, world.student, shown)
         taken = await _taken(world, shown=shown)
-        _in_the_peak_hour(monkeypatch)
+        _the_model_gets_dearer(monkeypatch)
         assert await _shown(world) > shown
 
         reviewed = await _walk(session_factory, in_force, tmp_path, taken)
@@ -674,13 +671,13 @@ class TestTheRun:
         assert held.units == moved[MovementKind.RESERVE.value] == shown
         assert moved[MovementKind.DEBIT.value] == shown
 
-    async def test_a_project_larger_than_the_typical_one_costs_the_typical_price(
+    async def test_a_project_dearer_than_its_price_costs_its_price(
         self,
         session_factory: Sessions,
         world: World,  # noqa: F811
     ) -> None:
-        """(10) The archive is not read for the price: what was shown is the
-        task's typical price, and the platform carries the difference."""
+        """(10) What was shown for this archive is the most its review costs,
+        and the platform carries the difference."""
         await _make_it_a_project(session_factory, world)
         await buy(session_factory, world.student, 2_000)
         archive = _zip({"main.py": b"print('hi')\n" * 4_000})

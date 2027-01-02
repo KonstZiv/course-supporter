@@ -27,7 +27,9 @@ What is recorded:
       — a boolean, :func:`~course_supporter.homework.path_config.in_test_mode`
       for the type. The daily activity report reads these two. The new path
       adds ``evaluator_version`` when it reviews the work
-      (:mod:`~course_supporter.homework.evaluator_version`); the dedup adds
+      (:mod:`~course_supporter.homework.evaluator_version`), and
+      ``paid_elsewhere`` when a continuation finds the work already paid for
+      (:mod:`~course_supporter.homework.attempt_dedup`); the dedup adds
       ``dedup_of`` and the source's ``evaluator_version`` when it repeats an
       earlier attempt's review; the evaluation stage adds ``memory`` on a
       repeated attempt of a text type when it decides whether to show the
@@ -41,14 +43,16 @@ Once:
     ``attempt_no IS NULL``). A submission the doors refused has no record: no
     work was read, and it is not an attempt either.
 
-Known limitation — submissions in flight together:
+Submissions in flight together:
     The number counts the attempts that HAD a review when the doors read the
-    work. Two submissions of one student at one task whose doors both run
-    before either is reviewed get the same number and the same previous
-    attempt. A lock does not change that: neither ledger write changes what
-    the other counts — the review that would is still running. Avoiding it
-    needs the doors to hold a second submission until the first is reviewed,
-    a change of the doors this commit does not make.
+    work, so two submissions of one student at one task must not be read side
+    by side: both would get the same number and the same previous attempt, and
+    the same work sent twice would be reviewed, and paid for, twice. The worker
+    does run several submissions at once, and keeps those of one student apart:
+    each run holds its student's turn from before the doors to its end
+    (:mod:`~course_supporter.homework.student_turn`), so the second submission
+    is read after the first one's review is complete. The ledger itself takes
+    no lock and relies on that.
 
 Failure:
     The record never fails a review: an error is logged and the review goes on

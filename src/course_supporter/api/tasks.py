@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -10,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Final, Protocol
 
 import anyio
 import structlog
+from arq import Retry
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -951,9 +953,52 @@ async def arq_process_homework(
     job_id: str,
     submission_id: str,
 ) -> None:
-    """ARQ task body: process a homework submission through the pipeline.
+    """ARQ task body: process a homework submission in its student's turn.
 
-    Wrapped by the L2 execution seam (:func:`through_seam`): the seam owns the
+    The worker runs several submissions at once; those of one student go one
+    after another (:mod:`~course_supporter.homework.student_turn`), and the
+    processing itself is :func:`_process_homework`, run with the turn held.
+
+    The run's term (``settings.homework_review_term_s``) starts here, so the
+    wait for the turn is a part of it, and the wait takes at most half. A turn
+    that did not come sends the job back to the queue (``arq.Retry``): the
+    student is not to blame for how long an earlier submission takes. The queue
+    gives a job ``worker_max_tries`` attempts, and a re-queue on the last of
+    them ends the job for good, so there the submission is failed with what it
+    holds given back — ``failed``, which the student can send again — and not
+    left ``received`` with nobody to run it.
+    """
+    from course_supporter.config import get_settings
+    from course_supporter.homework.path_runner import fail_before_the_run
+    from course_supporter.homework.student_turn import TurnNotTakenError, student_turn
+
+    settings = get_settings()
+    term_s = settings.homework_review_term_s
+    deadline = asyncio.get_running_loop().time() + term_s
+    session_factory: async_sessionmaker[AsyncSession] = ctx["session_factory"]
+    sid = uuid.UUID(submission_id)
+    try:
+        async with student_turn(session_factory, sid, wait_s=term_s / 2):
+            await _process_homework(ctx, job_id, submission_id, deadline=deadline)
+    except TurnNotTakenError as exc:
+        if int(ctx.get("job_try", 1)) < settings.worker_max_tries:
+            raise Retry(defer=settings.submission_path_retry_defer_s) from exc
+        await fail_before_the_run(session_factory, sid, exc)
+        raise
+
+
+async def _process_homework(
+    ctx: dict[str, Any],
+    job_id: str,
+    submission_id: str,
+    *,
+    deadline: float,
+) -> None:
+    """Process a homework submission through the pipeline.
+
+    The body of :func:`arq_process_homework`, which holds the student's turn
+    around it and is wrapped by the L2 execution seam (:func:`through_seam`):
+    the seam owns the
     ``Job.status`` lifecycle (active → complete on normal return / failed on
     raise) + the HomeworkSubmission liveness check (a soft-deleted submission →
     ``obsolete``, body skipped). The body owns ALL domain — the
@@ -979,6 +1024,9 @@ async def arq_process_homework(
         ctx: ARQ worker context (session_factory, stage_router, s3_client).
         job_id: Job UUID as string.
         submission_id: HomeworkSubmission UUID as string.
+        deadline: When the run's term ends, on the event loop's clock. Kept by
+            the new path, which serves every type; today's Mentor below has
+            only ARQ's own term.
     """
     from course_supporter.homework.attempt_ledger import record_attempt
     from course_supporter.homework.path_config import ServedBy
@@ -1038,7 +1086,7 @@ async def arq_process_homework(
     # answers True it has handled the submission itself, end to end.
     from course_supporter.homework.path_runner import run_new_path_if_switched
 
-    if await run_new_path_if_switched(ctx, jid, sid):
+    if await run_new_path_if_switched(ctx, jid, sid, deadline=deadline):
         log.info("homework_processing_done_on_new_path")
         return
     # --- today's Mentor, unchanged from here ---------------------------------

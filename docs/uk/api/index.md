@@ -9,7 +9,7 @@ keywords:
   - тест
   - вебхук
   - репліки
-last_updated: 2026-12-31
+last_updated: 2027-01-02
 ---
 
 # API
@@ -285,7 +285,7 @@ curl -X POST https://api.pythoncourse.me/api/v1/homework/submit-test \
 #### `price_changed` {#price_changed}
 
 **409.** Відколи студентові показали ціну, вона зросла: наприклад, автор доповнив методичку розділу
-або настала дорожча година моделі. У `details` — `price_units` (ціна зараз), `shown_price_units`
+або зросла ціна моделі. У `details` — `price_units` (ціна зараз), `shown_price_units`
 (надіслана) і `available_units` (доступно). Покажіть нову ціну; якщо студент згоден, надішліть ту саму
 роботу ще раз із новим числом у `shown_price_units`.
 

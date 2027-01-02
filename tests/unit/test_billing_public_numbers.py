@@ -335,7 +335,7 @@ class TestSmallestPackageReviewsClamping:
             (uuid.uuid4(), task_b, Decimal("0.15"), Decimal("0.10")),
         ]
         submission_rows = [(sid, tid) for sid, tid, _, _ in samples]
-        estimate_rows = [(sid, e_usd) for sid, _, _, e_usd in samples]
+        estimate_rows = [(sid, e_usd, []) for sid, _, _, e_usd in samples]
         facts_usd = {sid: f_usd for sid, _, f_usd, _ in samples}
 
         async def fake_review_facts_usd(

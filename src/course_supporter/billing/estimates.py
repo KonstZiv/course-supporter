@@ -5,8 +5,8 @@ every failure; charging needs the number itself. These functions call the
 same pure estimate functions (:mod:`course_supporter.cost_estimate.actions`)
 with the same catalog, ladders and settings, and return E — so a lost row
 changes neither the price nor the reserve (operator 2026-11-15, S6). It does
-change the cap of a review's charge, which the end reads from the row when
-there is one (:mod:`.charging`).
+change the cap of the charge, which the end reads from the row when there is
+one (:func:`.charging._charge_cap`).
 
 When the computation itself fails, a review says so — ``None``: its path's
 money ceiling stands for E (BIL-E2, 4a), with one WARNING

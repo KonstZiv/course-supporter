@@ -819,7 +819,7 @@ class TestWhyNotAgain:
     ) -> None:
         """The criteria were kept, so the edit alone is in force and the list is
         composed by a claim; saving the edit once more explains nothing away,
-        and a list a submission composes later does."""
+        and a list composed later does."""
         task_id = world["text_task"]
         await _composed(session_factory, task_id)
         await _new_text(session_factory, task_id, "2")

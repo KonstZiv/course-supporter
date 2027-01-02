@@ -711,8 +711,17 @@ def _extract_zip(
                         f"{ratio:.0f}x > limit {_COMPRESSION_RATIO_LIMIT}",
                     )
 
-            with zf.open(info, "r") as src:
-                content = _read_chunked(src, budget)
+            try:
+                with zf.open(info, "r") as src:
+                    content = _read_chunked(src, budget)
+            except zipfile.BadZipFile as exc:
+                # A directory that states fewer bytes than the entry has ends
+                # here: the read stops at the stated size, and the checksum is
+                # of the whole. Refused as any other lie about a size.
+                raise SecurityRejectedError(
+                    ErrorCategory.ARCHIVE_VIOLATION,
+                    f"zip entry {arcname!r} is not what its directory states",
+                ) from exc
 
             # Declared-vs-actual size mismatch.
             if info.file_size and len(content) != info.file_size:
@@ -1216,7 +1225,7 @@ def _yield_or_recurse(
     structural guards (in ``_extract_zip`` / ``_extract_tar_gz``) have
     already run and raise in both modes.
     """
-    nested_kind = _archive_kind_for_arcname(arcname)
+    nested_kind = archive_kind_for_arcname(arcname)
     if nested_kind is not None:
         if classify:
             # Never open a nested archive in classify mode: the
@@ -1312,7 +1321,7 @@ def _yield_or_recurse(
     yield ExtractedFile(arcname=arcname, content=content, depth=depth)
 
 
-def _archive_kind_for_arcname(arcname: str) -> str | None:
+def archive_kind_for_arcname(arcname: str) -> str | None:
     """Return ``"zip"`` / ``"tar.gz"`` if the arcname is recursable, else None.
 
     Compound suffix ``.tar.gz`` and the conventional ``.tgz`` alias

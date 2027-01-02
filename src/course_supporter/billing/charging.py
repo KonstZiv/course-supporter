@@ -42,12 +42,13 @@ The rules (operator 2026-10-30, 2026-11-04, 2026-11-11, 2026-11-15):
       (``homework_submissions.copy_of_submission_id``), the run gives it and
       never asks for funds (``homework/attempt_dedup.py``). So a C of 0 at the
       start is a defect: an ERROR ``billing_free_review_reached_funds``, and it
-      bounds nothing — no review is written for free. For a project C is
-      the task's typical price, its archive not being read for the price — or
-      0, as for any work, when the same archive is sent again. No C
-      (``NULL``) — no such bound: the author pays, a test, charging off, a
-      submission of the partner's API, one from before the column. This is
-      the one statement of the rule; the other modules refer to it.
+      bounds nothing — no review is written for free. For a project C
+      follows what its zip lists (:class:`.quotes.SentArchive`), is the price of
+      the largest review when nothing could be listed (a tar.gz), and is 0, as
+      for any work, when the same archive is sent again. No C (``NULL``) — no
+      such bound: the author pays, a test, charging off, a submission of the
+      partner's API, one from before the column. This is the one statement of
+      the rule; the other modules refer to it.
     * Start: a reserve of ``min(2E, the ceiling, C, available)`` units
       (:func:`reserve_for`; the ledger caps it by what is available, so it
       may be 0).

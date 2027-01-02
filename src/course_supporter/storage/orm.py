@@ -1993,7 +1993,8 @@ class HomeworkSubmission(SoftDeleteMixin, Base):
     # submission the doors refused. No review stage reads them; the new path's
     # dedup (homework/attempt_dedup.py, K3) matches on fingerprint and
     # task_version before the first stage, and adds ``dedup_of`` to the
-    # receipt of a submission whose review it repeated.
+    # receipt of a submission whose review it repeated (``paid_elsewhere`` — to
+    # that of a continued one whose work was paid for under another).
     attempt_no: Mapped[int | None] = mapped_column(
         Integer,
         comment="Attempt number (task 13): the student's earlier attempts at "

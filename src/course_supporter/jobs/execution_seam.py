@@ -49,7 +49,13 @@ Lifecycle a wrapped task goes through:
 * **Post-terminal callback** (optional, opaque) — invoked AFTER the terminal
   ``Job`` write commits, so "terminal-first" ordering is preserved for consumers
   that need it (ingest: the failed-Job write must commit before the dependent
-  cascade, or a stranded ``active`` blocks the single serial worker's queue).
+  cascade, or a stranded ``active`` blocks the materials' worker, which runs one job
+  at a time; the homework worker runs several).
+
+A job ARQ cancels — its term ended, or the worker is stopping — ends here with no
+terminal: ``CancelledError`` is no ``Exception``. A stopping worker's job is run
+again, so that is right; a body that must be failed when its term ends keeps a
+term of its own, shorter than ARQ's (``homework/path_runner.py``).
 """
 
 from __future__ import annotations

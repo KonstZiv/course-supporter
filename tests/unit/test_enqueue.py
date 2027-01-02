@@ -39,6 +39,10 @@ def _mock_job(job_id: uuid.UUID | None = None) -> MagicMock:
     return job
 
 
+def _turn(task_type: str) -> tuple[uuid.UUID, uuid.UUID, str]:
+    return uuid.uuid4(), uuid.uuid4(), task_type
+
+
 class TestHomeworkEnqueue:
     """create_homework_job + dispatch_homework (DD-3.2.6-A commit-then-dispatch).
 
@@ -86,8 +90,12 @@ class TestHomeworkEnqueue:
         job_id = uuid.uuid4()
         submission_id = uuid.uuid4()
 
-        with patch("course_supporter.enqueue.JobRepository") as job_cls:
+        with (
+            patch("course_supporter.enqueue.JobRepository") as job_cls,
+            patch("course_supporter.enqueue.HomeworkRepository") as hw_cls,
+        ):
             job_cls.return_value.set_arq_job_id = AsyncMock()
+            hw_cls.return_value.turn_of = AsyncMock(return_value=_turn("task"))
             await dispatch_homework(
                 redis=redis,
                 session=session,
@@ -110,8 +118,12 @@ class TestHomeworkEnqueue:
         redis.enqueue_job = AsyncMock(return_value=None)
         job_id = uuid.uuid4()
 
-        with patch("course_supporter.enqueue.JobRepository") as job_cls:
+        with (
+            patch("course_supporter.enqueue.JobRepository") as job_cls,
+            patch("course_supporter.enqueue.HomeworkRepository") as hw_cls,
+        ):
             job_cls.return_value.set_arq_job_id = AsyncMock()
+            hw_cls.return_value.turn_of = AsyncMock(return_value=_turn("task"))
             await dispatch_homework(
                 redis=redis,
                 session=session,

@@ -1,7 +1,8 @@
-"""Unit tests for old-path failure handling in ``arq_process_homework`` (DD-SP-DO)."""
+"""Unit tests for old-path failure handling of a homework run (DD-SP-DO)."""
 
 from __future__ import annotations
 
+import math
 import uuid
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -11,10 +12,9 @@ from pydantic import BaseModel, ValidationError
 from structlog.testing import capture_logs
 
 from course_supporter.api.routes._portal_shared import FAILED_REASON_CODE
-from course_supporter.api.tasks import arq_process_homework
+from course_supporter.api.tasks import _process_homework
 
 _MENTOR_MARKER = "MARKER-slova-mentora-7731"
-_BODY = arq_process_homework.__wrapped__  # type: ignore[attr-defined]
 
 
 class _M(BaseModel):
@@ -65,7 +65,9 @@ async def _run_old_path_raising(
         capture_logs() as logs,
         pytest.raises(type(exc)),
     ):
-        await _BODY(ctx, str(uuid.uuid4()), str(uuid.uuid4()))
+        await _process_homework(
+            ctx, str(uuid.uuid4()), str(uuid.uuid4()), deadline=math.inf
+        )
 
     return logs, hw_repo.update_status, notify
 

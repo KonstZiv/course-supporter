@@ -10,7 +10,7 @@ keywords:
   - starter archive
   - list of criteria
   - methodological guide
-last_updated: 2026-12-15
+last_updated: 2027-01-01
 ---
 
 # Assignments
@@ -46,15 +46,16 @@ The student submits a "Short assignment" and an "Assignment" in the same way: on
 
 ## How your requirements reach the Mentor {#requirements}
 
-The Mentor does not read methodological materials directly. For it to know your review requirements:
+Write everything the student has to do in the assignment text: both the student and the Mentor read it. Put your advice to the Mentor — what matters most, what is acceptable, what has not been taught yet — in the section's guide. The guide explains the assignment's requirements but adds no new ones: what is not in the assignment, the Mentor will not require.
 
-1. Put the review guide in the same section as the assignment, with the "Methodological" role.
-2. Run the Methodist ([Section descriptions: the Methodist](methodist.md)). It will read the guide and the assignment in full and carry the requirements over into the section description.
-3. Review the section description. The Mentor reads from it only the "Description (Опис)" field and the core concepts of the section and the course — for assignments of all types, including a project, — so requirements and allowances that matter for the review must be in the assignment text and in the "Description" field. As of November 2026, it does not read the "Assessment approach (Підхід до оцінювання)" field.
+1. Put the guide in the same section as the assignment, with the "Methodological" role. It has to be a text — md, txt, docx, html — or a web page: the Mentor does not read PDFs, presentations, video, audio or code.
+2. Wait until it is in the "Ready (Готово)" state.
+3. Run the Methodist ([Section descriptions: the Methodist](methodist.md)) and review the section description. When the Mentor puts together the criteria, it reads the fields "Description (Опис)", "Learning objectives (Навчальні цілі)", "Success criteria (Критерії успіху)" and "Common mistakes (Типові помилки)" and the core concepts of the section and the course. As of January 2027, it does not read the "Assessment approach (Підхід до оцінювання)" field.
+4. Only then invite students or submit work yourself on behalf of a test student.
 
-A guide the Methodist has not read, because you did not run it, will not be taken into account by the Mentor. The overall picture — who reads what — is shown on the page [How the platform understands your course](how-it-works.md#who-reads).
+The overall picture — who reads what — is shown on the page [How the platform understands your course](how-it-works.md#who-reads).
 
-A section has one description, so all assignments of a section — for example, basic and advanced level — share it: the Methodist marks in the description which assignment each point applies to. After the Methodist, check that the points are assigned to the right assignment. There is no separate field for a note on one assignment in the app. What to write in the guide, what not to do and what happens without it — in the subsection [Methodological material: your review requirements](materials.md#methodical).
+The guide and the description are shared by all assignments of a section — for example, basic and advanced level. So in the guide, say which assignment a piece of advice is about: the Mentor will take only what concerns the work it is reviewing. In the description, the Methodist marks the assignments — after it, check that the points are assigned to the right one. There is no separate field for a note on one assignment in the app. What to write in the guide and what not to do — in the subsection [Methodological material: your advice to the Mentor](materials.md#methodical).
 
 ## The project and the starter archive {#project}
 
@@ -78,13 +79,11 @@ If the starter archive could not be prepared, the app shows the cause as a techn
 
 ## The assignment's list of criteria {#criteria}
 
-The Mentor reviews work on an assignment against a list of criteria. The platform puts the list together itself — from the assignment text, the section's "Description" field and the core concepts of the section and the course.
+The Mentor reviews work on an assignment against a list of criteria. The platform puts the list together itself — from the assignment text, the section's guide, its description and the core concepts of the section and the course.
 
 It does so when the first piece of work arrives for the assignment — or earlier, if you press "Compose the list now (Скласти перелік зараз)" on the "Criteria (Критерії)" screen. Composing the list is paid for with units from your package, just as when a student’s first submission composes it. After that, all work on this assignment, from all students, is reviewed against the same list.
 
-Important: an edit of the section's "Description" field after the first piece of work is submitted no longer reaches the list. So get the "Description" of a section with an assignment right before students — or you yourself, on behalf of a test student — start submitting work. The Mentor does not read the other description fields (more — [How the platform understands your course](how-it-works.md#summary)).
-
-**Coming soon!** It is planned that the "Learning objectives", "Success criteria" and "Common mistakes" fields will become the basis of the list of criteria, so requirements written in these fields will make it into the review.
+Important: once the list has been put together, a change to the section description or the guide does not reach it. So get them right before students — or you yourself, on behalf of a test student — start submitting work. The Mentor will take a new guide into account only in the text of the reviews that follow. Which fields of the description it reads — on the page [How the platform understands your course](how-it-works.md#summary).
 
 The platform will put together a new list if the assignment itself changes — its text or type.
 
@@ -94,7 +93,7 @@ You can view and edit the list in the author app: in the node panel, next to the
 
 ## What the Mentor does with a piece of work {#review}
 
-As of November 2026, this is how work of the "Short assignment", "Assignment" and "Project" types is reviewed. More on review — on the page [How the platform understands your course](how-it-works.md#summary).
+As of January 2027, this is how work of the "Short assignment", "Assignment" and "Project" types is reviewed. More on review — on the page [How the platform understands your course](how-it-works.md#summary).
 
 First, the platform runs a security check on the work, and on the first submission it also checks whether the work looks like an attempt at this particular assignment. Then the Mentor assesses the work against each criterion of the list separately.
 
@@ -104,6 +103,6 @@ For each criterion that is not met, the review gives a comment in three parts: h
 
 A criterion is mandatory for passing only if you marked it as mandatory yourself. The weight "major" suggested by the automatic check affects only the score until you mark the criterion mandatory for passing: such a criterion is assessed, shown in the review and counts in the score, but does not block passing by itself — even when you saved the list, having only corrected something else in it. If your list has at least one criterion that you marked as mandatory yourself, the work is passed when every such criterion is met and the score is at least 70. A criterion can be marked on the "Criteria (Критерії)" screen: while editing, use the switch "Mandatory for passing (Обов'язковий для заліку)" next to a criterion with the weight "major (головний)"; or with API requests — details on the page [Tests and criteria via the API](api.md#criteria-pass).
 
-If a student submits the same work again for the same assignment, and the assignment, the list of criteria and the Mentor itself have not changed in the meantime, they get the review of their previous attempt — the platform does not review it again; the review starts with a note that the work has not changed. Units are not charged for such a repeated submission. The copy is given only in the same language: if the student asks for the review in another language, the same work is reviewed again, as a new one. When we update the Mentor (change its instructions, model or review rules), the same work is reviewed again, and the result may differ from the previous one. To see a new review on behalf of a test student, change the work.
+If a student submits the same work again for the same assignment, and the assignment, the list of criteria and the Mentor itself have not changed in the meantime, they get the review of their previous attempt — the platform does not review it again; the review starts with a note that the work has not changed. Units are not charged for such a repeated submission. The copy is given only in the same language: if the student asks for the review in another language, the same work is reviewed again, as a new one. The same work is also reviewed again if the student wrote to the Mentor about it under the previous review and has not had an answer yet. If you changed only the guide, the student gets the same review for the same work. When we update the Mentor (change its instructions, model or review rules), the same work is reviewed again, and the result may differ from the previous one. To see a new review on behalf of a test student, change the work.
 
 Next — [Tests](tests.md).

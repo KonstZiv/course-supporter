@@ -234,6 +234,9 @@ app.add_middleware(
     allow_credentials=settings.cors_allow_credentials,
     allow_methods=settings.cors_allowed_methods,
     allow_headers=settings.cors_allowed_headers,
+    # A browser hides every other header from the page's script: without this
+    # the portal cannot read how long a refusal by a rate limit lasts.
+    expose_headers=["Retry-After"],
 )
 
 

@@ -65,8 +65,8 @@ async def _reconcile_orphaned_in_flight_jobs(
       live ARQ key, so it is never reconciled — the same liveness rule that
       protects a running ``active`` job.
     * ``not_found`` / ``complete`` on every queue (or no ``arq_job_id``) → ARQ has
-      no live handle → transition the Job to ``failed`` so the single-worker queue
-      is unblocked and the stranded job becomes visible instead of a spinner.
+      no live handle → transition the Job to ``failed`` so the stranded job
+      becomes visible instead of a spinner.
       ONE exception (mentor-rebuild task 03): a homework job carrying a
       submission-path checkpoint is re-dispatched instead, because it can be
       continued from where it stopped rather than started again.
@@ -150,8 +150,11 @@ async def _reconcile_orphaned_in_flight_jobs(
             log.info("orphaned_in_flight_jobs_reconciled", count=reconciled)
 
 
-async def startup(ctx: WorkerCtx) -> None:
+async def startup(ctx: WorkerCtx, *, max_jobs: int | None = None) -> None:
     """Initialize worker resources on startup.
+
+    Both workers start here; ``max_jobs`` is the number of jobs the one that is
+    starting runs at once (the materials' worker's by default), for its log line.
 
     Creates an async engine, session factory, and StageRouter,
     storing them in the worker context for use by task functions.
@@ -174,6 +177,11 @@ async def startup(ctx: WorkerCtx) -> None:
         s.database_url,
         pool_size=5,
         max_overflow=10,
+        # A database restart leaves the pool's idle connections dead. Asked
+        # before use, a dead one is replaced; not asked, it fails the job that
+        # got it before the job could record anything, and a student's
+        # submission stays ``received`` with nothing in the queue to run it.
+        pool_pre_ping=True,
     )
     session_factory = async_sessionmaker(
         engine,
@@ -234,7 +242,16 @@ async def startup(ctx: WorkerCtx) -> None:
         except Exception:
             log.exception("frozen_revisions_sweep_failed")
 
-    log.info("worker_started", redis_url=s.redis_url, max_jobs=s.worker_max_jobs)
+    log.info(
+        "worker_started",
+        redis_url=s.redis_url,
+        max_jobs=s.worker_max_jobs if max_jobs is None else max_jobs,
+    )
+
+
+async def homework_startup(ctx: WorkerCtx) -> None:
+    """:func:`startup` of the homework worker."""
+    await startup(ctx, max_jobs=HomeworkWorkerSettings.max_jobs)
 
 
 async def shutdown(ctx: WorkerCtx) -> None:
@@ -302,6 +319,10 @@ class WorkerSettings:
 class HomeworkWorkerSettings:
     """ARQ worker settings for the homework queue.
 
+    Several submissions at once, those of one student one after another
+    (``homework.student_turn``), tests ahead of reviews
+    (``enqueue.dispatch_homework``).
+
     Run with::
 
         arq course_supporter.worker.HomeworkWorkerSettings
@@ -315,12 +336,12 @@ class HomeworkWorkerSettings:
     functions: ClassVar[list[Any]] = [
         arq_process_homework,
     ]
-    on_startup = startup
+    on_startup = homework_startup
     on_shutdown = shutdown
 
     queue_name: str = "homework"
-    max_jobs: int = _settings.worker_max_jobs
-    job_timeout: int = _settings.worker_job_timeout
+    max_jobs: int = _settings.homework_worker_max_jobs
+    job_timeout: int = _settings.homework_worker_job_timeout
     max_tries: int = _settings.worker_max_tries
 
     # DD-3.3c-I: mirror WorkerSettings — override ARQ's 24h default

@@ -10,8 +10,10 @@ Purpose:
     journal says which action they were held for.
 
 The threshold (``settings.billing_stale_reserve_hours``, 24 h by default) must
-exceed the longest an action may legitimately run: a job runs at most
-``worker_job_timeout`` (6 h) times ``worker_max_tries`` (3) = 18 h. It assumes
+exceed the longest an action may legitimately run: a job of the materials'
+worker runs at most ``worker_job_timeout`` (6 h) times ``worker_max_tries``
+(3) = 18 h; a submission, several of which the homework worker runs at once,
+at most ``homework_worker_job_timeout`` (1 h) times the same. It assumes
 — a requirement on BIL-E (operator 2026-11-06) — that a reserve is placed when
 the action starts, not when its job is queued.
 

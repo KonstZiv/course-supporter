@@ -698,8 +698,8 @@ class JobRepository:
 
         Global (not tenant-scoped) and soft-delete-aware. Consumed by the worker
         startup reconcile sweep (task 3.3c-B; L2 extends it to ``queued`` — F11):
-        a Job stranded in ``active`` (previous worker died mid-task) blocks the
-        single serial worker's queue, and a Job stranded in ``queued`` with no
+        a Job stranded in ``active`` (previous worker died mid-task) keeps its
+        subject in flight, and a Job stranded in ``queued`` with no
         live ARQ handle (e.g. a Redis flush) would otherwise sit invisible
         forever. The status set is derived from :data:`IN_FLIGHT_STATUSES`.
         """

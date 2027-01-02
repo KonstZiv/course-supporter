@@ -232,6 +232,11 @@ class PathCheckpoint(BaseModel):
                 return name
         return None
 
+    @property
+    def has_a_stage_done(self) -> bool:
+        """Whether any stage is behind the run — work it may have paid for."""
+        return StageState.DONE in self.stages.values()
+
     def to_jsonb(self) -> dict[str, Any]:
         """Serialize to a JSONB-compatible dict (enums / datetimes → str)."""
         return self.model_dump(mode="json")

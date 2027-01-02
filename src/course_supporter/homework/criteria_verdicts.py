@@ -152,7 +152,9 @@ The rules (``PRE-PLAN.md`` decisions 2, 3, 4, 7, 11; ``PRE-FLIGHT.md`` 9.4,
 * The state of a remark between attempts (task 12a; the product owner's
   decision of 2026-11-16: the code counts it from the verdicts, never the
   model). An item is compared, by its id, with its row on the student's
-  earlier attempt at the same version of the task; "credited" is the
+  earlier attempt on the same list (``homework/same_list.py``) — at the
+  same version of the task, or at an earlier one whose criteria the author
+  kept; "credited" is the
   score's own rule — met, or unconfirmed (:func:`is_credited`). Not
   credited now: "new" when there is nothing to compare with or the earlier
   attempt had no such item, "open" when it was not credited then either,
@@ -164,7 +166,7 @@ The rules (``PRE-PLAN.md`` decisions 2, 3, 4, 7, 11; ``PRE-FLIGHT.md`` 9.4,
   the rung of the criterion's row on the earlier attempt (1 when that row
   has none, written before the rung) + 1 + R, at most :data:`MAX_HINT_RUNG`;
   "broken" — the highest rung the criterion reached on the earlier attempts
-  at the same version of the task against the same list, at least 1; credited
+  against the same list, at least 1; credited
   ("fixed", or no state) — none; and none for a "may" the work does not have
   (:func:`is_optional_unmet`), which gets no remark to be concrete about,
   whatever its state. R is 1 when, after the earlier attempt's
@@ -206,6 +208,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from course_supporter.criteria_kinds import (
     CriteriaLayer,
+    ListAddress,
     RepeatReason,
     SafeguardDecline,
     VerdictItemKind,
@@ -220,6 +223,7 @@ from course_supporter.homework.criteria_form import (
     model_scope,
 )
 from course_supporter.homework.criteria_list_service import CriteriaInForce
+from course_supporter.homework.same_list import address_of
 from course_supporter.homework.work_blocks import (
     Block,
     WorkBlocks,
@@ -271,7 +275,10 @@ quote that is a whole line of the work is found (:meth:`SubmittedWork.find`).
 # під однією назвою, «Виправлено» бере слова спроби, де зауваження  # noqa: RUF003
 # з'явилося, речення розмовника у відповіді одне  # noqa: RUF003
 # (задача М-64, 2026-12-28)  # noqa: RUF003
-VERDICT_RULES_VERSION: Final[int] = 16
+# пам'ять спроб триває, коли автор лишив ті самі критерії: переліки
+# порівнюються за змістом, не лише за адресою
+# (рішення власника 2026-12-31, задача М-71)  # noqa: RUF003
+VERDICT_RULES_VERSION: Final[int] = 17
 """The version of the code that shapes a review's content (task 13).
 
 Raise it on ANY change of code that changes what a review says: the verdicts
@@ -1399,10 +1406,7 @@ def _earlier_met(
     before = earlier.get(item_id)
     if before is None or before.verdict != VerdictValue.MET or before.quote is None:
         return None
-    if (
-        before.criteria_layer != criteria.layer
-        or before.criteria_source_id != criteria.source_id
-    ):
+    if address_of(before) not in criteria.addresses:
         return None
     return before
 
@@ -1440,8 +1444,7 @@ def _kept_by_safeguard(
     if (
         row.verdict != VerdictValue.MET
         or row.quote is None
-        or row.criteria_layer != criteria.layer
-        or row.criteria_source_id != criteria.source_id
+        or address_of(row) not in criteria.addresses
     ):
         return SafeguardDecline.NO_ORIGIN
     if work.is_from_base(row.quote):
@@ -1792,7 +1795,7 @@ def remark_states(
     in the list it was judged against and nowhere else (task 08, decision 21:
     identifiers are stable within one list, not across lists), so ``earlier``
     holds the rows of the earlier attempt that were judged against THIS list
-    (:func:`with_remark_states` picks them by the list's address); an item
+    (:func:`with_remark_states` picks them by the list); an item
     the list did not have then is new (Z-5, 2026-12-19).
 
     A "may" the work does not have is outside the score and gets no remark
@@ -1804,7 +1807,7 @@ def remark_states(
         earlier: By item id, whether the earlier attempt credited it
             (:func:`credited_items`); ``None`` when there is nothing to
             compare with — a first attempt, or none earlier at the same
-            version of the task.
+            version of the task or on the same list.
         rows: The submission's verdict rows, criteria and points alike.
 
     Returns:
@@ -1856,8 +1859,7 @@ def with_remark_states(
     records: Sequence[VerdictRecord],
     earlier: Iterable[EarlierRow] | None,
     *,
-    criteria_layer: CriteriaLayer,
-    criteria_source_id: uuid.UUID,
+    lists: Collection[ListAddress],
 ) -> tuple[VerdictRecord, ...]:
     """The records to store, each with its remark's state (task 12a).
 
@@ -1868,29 +1870,23 @@ def with_remark_states(
     same settled records against the same earlier rows give the same states,
     so a stage run again writes them again as they were.
 
-    Only the earlier rows judged against the SAME list count: the same layer
-    and the same row, the address a verdict names its criterion by. A list
-    composed anew for the model under the same version of the task, or the
-    author's edit, is another list whose ``c1`` need not be the earlier ``c1``;
-    against it every item the earlier attempt had is as good as absent, and
-    what it does not credit is new (Z-5, 2026-12-19).
+    Only the earlier rows judged against the SAME list count
+    (``homework/same_list.py``). A list composed anew for the model, or the
+    author's edit that changes a criterion, is another list whose ``c1`` need
+    not be the earlier ``c1``; against it every item the earlier attempt had is
+    as good as absent, and what it does not credit is new (Z-5, 2026-12-19).
 
     Args:
         records: The settled records (:func:`settle_verdicts`).
         earlier: The earlier attempt's rows; ``None`` when there is nothing
             to compare with.
-        criteria_layer: The list the records were judged against — its layer…
-        criteria_source_id: …and its row: the list's address.
+        lists: The addresses that are the list the records were judged
+            against (``CriteriaInForce.addresses``).
     """
     on_this_list = (
         None
         if earlier is None
-        else [
-            row
-            for row in earlier
-            if row.criteria_layer == criteria_layer
-            and row.criteria_source_id == criteria_source_id
-        ]
+        else [row for row in earlier if address_of(row) in lists]
     )
     states = remark_states(
         None if on_this_list is None else credited_items(on_this_list), records
@@ -1977,7 +1973,7 @@ def hint_rung(
             from; ``None`` — that row has none (written before the rung), read
             as 1.
         highest: The highest rung it reached on the earlier attempts at the
-            same version of the task against the same list — what "broken"
+            task against the same list — what "broken"
             continues from; ``None`` — none, read as 1.
         replied: The student wrote a reply on the topic under its remark
             after the earlier attempt's review (:func:`replied_on_topic`).
@@ -2032,7 +2028,7 @@ def with_hint_rungs(
             (``SubmissionVerdictRepository.earlier_attempt``) — the attempt
             the states were counted against; ``None`` when there is none.
         highest: By criterion id, the highest rung of the earlier attempts at
-            the same version against the same list
+            the task against the same list
             (``SubmissionVerdictRepository.highest_hint_rungs``).
         replies: The comments written under the remarks of the earlier
             attempt's review after it and before this attempt; only those on

@@ -161,7 +161,11 @@ from course_supporter.homework.earlier_review import (
     read_earlier_review,
     read_work_changes,
 )
-from course_supporter.homework.judged_list import judged_layer, read_judged_list
+from course_supporter.homework.judged_list import (
+    judged_layer,
+    lists_as_judged,
+    read_judged_list,
+)
 from course_supporter.homework.path_stages import (
     REVIEW_EXPLANATION,
     REVIEW_EXPLANATION_WITH_REPLIES,
@@ -522,7 +526,11 @@ async def explanation_input(
             example_limits=example_limits(len(criteria)),
             previous_remarks=previous_remarks(
                 rows,
-                await read_earlier_review(session, submission),
+                await read_earlier_review(
+                    session,
+                    submission,
+                    lists=await lists_as_judged(session, submission, rows),
+                ),
                 language=code,
                 replied=replied,
             ),

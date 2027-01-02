@@ -1340,8 +1340,7 @@ class TestTheRemarkMadeBefore:
             records=with_remark_states(
                 _RECORDS,
                 earlier.rows,
-                criteria_layer=CriteriaLayer.AUTHOR,
-                criteria_source_id=source_id,
+                lists={(CriteriaLayer.AUTHOR, source_id)},
             ),
         )
         router = _Router(_answer())
@@ -2062,8 +2061,7 @@ class TestAReadOfTheEarlierWorkThatFailsInTheDatabase:
             db_session,
             second,
             current=DoorReading(text="", files=_SECOND_WORK),
-            criteria_layer=CriteriaLayer.AUTHOR,
-            criteria_source_id=source_id,
+            lists={(CriteriaLayer.AUTHOR, source_id)},
             judged=["c1"],
             source=_BreaksTheTransaction(),
             rewritten_share=0.5,

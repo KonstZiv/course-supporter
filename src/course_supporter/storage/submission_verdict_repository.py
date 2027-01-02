@@ -37,13 +37,24 @@ from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import delete, exists, func, select, true, tuple_
+from sqlalchemy import (
+    ColumnElement,
+    and_,
+    delete,
+    exists,
+    func,
+    or_,
+    select,
+    true,
+    tuple_,
+)
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from course_supporter.criteria_kinds import (
     CriteriaLayer,
+    ListAddress,
     RepeatReason,
     SafeguardDecline,
     VerdictItemKind,
@@ -112,7 +123,8 @@ class VerdictRecord:
             criterion derived from its points, or when the call's row was not
             written. For the database alone, as ``first_model_verdict``.
         remark_state: Where the item's remark stands since the student's
-            earlier attempt at the same version of the task (task 12a,
+            earlier attempt at the same version of the task, or at an earlier
+            one whose criteria the author kept (task 12a,
             ``homework/criteria_verdicts.py``, ``with_remark_states``);
             ``None`` — no state. The review's builder lays its remarks out by
             it.
@@ -169,10 +181,50 @@ class EarlierAttempt:
     Attributes:
         submission_id: The earlier attempt's submission.
         rows: Its verdict rows, in the order they were written.
+        task_version: The version of the task it was read against; the replies
+            to its remarks are kept under it.
     """
 
     submission_id: uuid.UUID
     rows: tuple[SubmissionCriterionVerdict, ...]
+    task_version: str | None
+
+
+def _on(lists: Collection[ListAddress]) -> ColumnElement[bool]:
+    """The verdict rows judged against one of ``lists``."""
+    return tuple_(
+        SubmissionCriterionVerdict.criteria_layer,
+        SubmissionCriterionVerdict.criteria_source_id,
+    ).in_([(layer.value, source_id) for layer, source_id in lists])
+
+
+type _Submission = type[HomeworkSubmission]
+
+
+def _versions_known(current: _Submission, earlier: _Submission) -> ColumnElement[bool]:
+    """Both were read against a recorded version: an unknown one is no match."""
+    return and_(current.task_version.is_not(None), earlier.task_version.is_not(None))
+
+
+def _comparable(
+    current: _Submission, earlier: _Submission, lists: Collection[ListAddress]
+) -> ColumnElement[bool]:
+    """The same version of the task, or the same criteria under another one."""
+    # NULL on either side matches nothing: an unknown version.
+    same_version = earlier.task_version == current.task_version
+    if not lists:
+        return same_version
+    return or_(
+        same_version,
+        and_(
+            _versions_known(current, earlier),
+            exists().where(
+                SubmissionCriterionVerdict.tenant_id == earlier.tenant_id,
+                SubmissionCriterionVerdict.submission_id == earlier.id,
+                _on(lists),
+            ),
+        ),
+    )
 
 
 class SubmissionVerdictRepository:
@@ -237,19 +289,21 @@ class SubmissionVerdictRepository:
         *,
         tenant_id: uuid.UUID,
         submission_id: uuid.UUID,
-        criteria_layer: CriteriaLayer,
-        criteria_source_id: uuid.UUID,
+        lists: Collection[ListAddress],
     ) -> dict[str, SubmissionCriterionVerdict]:
         """The last earlier verdict on each item of the same list, by item id.
 
         What the resubmission safeguard compares a new verdict with
         (``PRE-FLIGHT.md`` 9.8, ratified 2026-10-01): for every item judged
         against this very list, the verdict of the LATEST earlier submission of
-        the same student on the same task that has one. A list is matched by
-        its address, never by content — identifiers are stable within one list
-        only (task 08, decision 21). A soft-deleted submission does not count;
-        "earlier" is by creation time, then by id, so submissions that share a
-        timestamp still have an order.
+        the same student on the same task that has one. A soft-deleted
+        submission does not count; "earlier" is by creation time, then by id,
+        so submissions that share a timestamp still have an order.
+
+        Args:
+            lists: The addresses that are this list
+                (``homework/same_list.py``, ``same_lists``): identifiers are
+                stable within one list only (task 08, decision 21).
         """
         current = aliased(HomeworkSubmission)
         earlier = aliased(HomeworkSubmission)
@@ -259,8 +313,7 @@ class SubmissionVerdictRepository:
             .join(current, current.id == submission_id)
             .where(
                 SubmissionCriterionVerdict.tenant_id == tenant_id,
-                SubmissionCriterionVerdict.criteria_layer == criteria_layer.value,
-                SubmissionCriterionVerdict.criteria_source_id == criteria_source_id,
+                _on(lists),
                 current.tenant_id == tenant_id,
                 earlier.tenant_id == tenant_id,
                 earlier.student_id == current.student_id,
@@ -284,8 +337,7 @@ class SubmissionVerdictRepository:
         *,
         tenant_id: uuid.UUID,
         submission_id: uuid.UUID,
-        criteria_layer: CriteriaLayer,
-        criteria_source_id: uuid.UUID,
+        lists: Collection[ListAddress],
         item_ids: Collection[str],
     ) -> dict[str, SubmissionCriterionVerdict]:
         """Where the safeguard may keep each item's "met" from (task 13b).
@@ -296,10 +348,11 @@ class SubmissionVerdictRepository:
         "met" and that the safeguard did not keep (``safeguard_fired``
         false). A row the safeguard kept is never an origin, however recent:
         so a kept "met" does not keep the next one by itself. The rest as
-        :meth:`previous_verdicts`: the list by its address, a soft-deleted
-        submission not counted, "earlier" by creation time, then by id.
+        :meth:`previous_verdicts`: a soft-deleted submission not counted,
+        "earlier" by creation time, then by id.
 
         Args:
+            lists: As for :meth:`previous_verdicts`.
             item_ids: The items asked about; an item without an origin is not
                 in the result.
         """
@@ -313,8 +366,7 @@ class SubmissionVerdictRepository:
             .join(current, current.id == submission_id)
             .where(
                 SubmissionCriterionVerdict.tenant_id == tenant_id,
-                SubmissionCriterionVerdict.criteria_layer == criteria_layer.value,
-                SubmissionCriterionVerdict.criteria_source_id == criteria_source_id,
+                _on(lists),
                 SubmissionCriterionVerdict.item_id.in_(sorted(item_ids)),
                 SubmissionCriterionVerdict.verdict == VerdictValue.MET.value,
                 SubmissionCriterionVerdict.safeguard_fired.is_(False),
@@ -341,56 +393,61 @@ class SubmissionVerdictRepository:
         *,
         tenant_id: uuid.UUID,
         submission_id: uuid.UUID,
+        lists: Collection[ListAddress] = (),
         same_version: bool = True,
     ) -> EarlierAttempt | None:
         """The attempt the submission's remarks are compared with (task 12a).
 
         The LATEST earlier attempt of the same student at the same task — a
         live submission that got a review (``ATTEMPT_STATUSES``, the attempt
-        ledger's own notion) — at the same ``task_version``, that has verdict
-        rows. So a copy of an unchanged work's review (``dedup_of``), which has
-        none, is passed over for the attempt it repeated, and so is a review
+        ledger's own notion) — that has verdict rows, at the same
+        ``task_version`` or, at another one, judged against one of ``lists``:
+        the author corrected the task's text and kept its criteria (M-71). So a
+        copy of an unchanged work's review (``dedup_of``), which has no rows,
+        is passed over for the attempt it repeated, and so is a review
         by today's Mentor; a submission still in flight is not an attempt,
         whatever rows it already has. "Earlier" is by creation time, then by
         id, as :meth:`previous_verdicts` orders.
 
-        ``same_version=False`` drops the version alone: the attempt the
+        ``same_version=False`` drops that condition: the attempt the
         evaluation of a repeated attempt is shown (task 13, K4;
         ``homework/earlier_review.py``, ``read_attempt_memory``), which says
         itself whether the task changed since.
 
-        The criteria list is not part of the key, as it is for the safeguard:
-        any attempt of the version is returned, whatever list it was judged
+        At the same version the criteria list is not part of the key, as it is
+        for the safeguard: any attempt is returned, whatever list it was judged
         against, and every row carries the address of its list
         (``criteria_layer``, ``criteria_source_id``). An item id names an item
         of ONE list — a list composed anew for the model, or the author's
         edit, starts at ``c1`` again — so a caller matches the rows by the
-        address AND the id (``criteria_verdicts.with_remark_states``,
+        list (``homework/same_list.py``) AND the id
+        (``criteria_verdicts.with_remark_states``,
         ``earlier_review.previous_remarks``), as :meth:`previous_verdicts`
         does; the first attempt after a change of the list starts its states
         from zero (Z-5, 2026-12-19).
 
+        Args:
+            lists: The addresses that are the list in force now
+                (``same_lists``); ``()`` — the version alone.
+
         Returns:
             The attempt and its rows; ``None`` when there is nothing to
-            compare with — a first attempt, none at this version of the task,
-            or a submission whose version was never recorded (before the
+            compare with — a first attempt, none at this version of the task or
+            on this list, or a submission whose version was never recorded (before the
             ledger, or the doors refused): an unknown version is never the
             same.
         """
         current = aliased(HomeworkSubmission)
         earlier = aliased(HomeworkSubmission)
         stmt = (
-            select(earlier.id)
+            select(earlier.id, earlier.task_version)
             .join(current, current.id == submission_id)
             .where(
                 current.tenant_id == tenant_id,
                 earlier.tenant_id == tenant_id,
                 earlier.student_id == current.student_id,
                 earlier.authored_document_id == current.authored_document_id,
-                # NULL on either side matches nothing: an unknown version.
-                earlier.task_version == current.task_version
-                if same_version
-                else true(),
+                _comparable(current, earlier, lists) if same_version else true(),
                 earlier.status.in_(ATTEMPT_STATUSES),
                 earlier.deleted_at.is_(None),
                 tuple_(earlier.created_at, earlier.id)
@@ -403,21 +460,22 @@ class SubmissionVerdictRepository:
             .order_by(earlier.created_at.desc(), earlier.id.desc())
             .limit(1)
         )
-        earlier_id = await self._session.scalar(stmt)
-        if earlier_id is None:
+        found = (await self._session.execute(stmt)).one_or_none()
+        if found is None:
             return None
         rows = await self.list_for_submission(
-            tenant_id=tenant_id, submission_id=earlier_id
+            tenant_id=tenant_id, submission_id=found.id
         )
-        return EarlierAttempt(submission_id=earlier_id, rows=tuple(rows))
+        return EarlierAttempt(
+            submission_id=found.id, rows=tuple(rows), task_version=found.task_version
+        )
 
     async def run_starts(
         self,
         *,
         tenant_id: uuid.UUID,
         submission_id: uuid.UUID,
-        criteria_layer: CriteriaLayer,
-        criteria_source_id: uuid.UUID,
+        lists: Collection[ListAddress],
         item_ids: Collection[str],
     ) -> dict[str, SubmissionCriterionVerdict]:
         """Each item's row on the latest earlier attempt where it was not "open".
@@ -426,15 +484,16 @@ class SubmissionVerdictRepository:
         "not met" may have begun: its state there is "new" or "broken", or
         none on a row written before the states. The row may as well be a
         credited one — the caller tells which. The attempts are
-        :meth:`earlier_attempt`'s — the same student, task and task version, a
-        live submission that got a review, "earlier" by creation time, then by
-        id — and the rows those judged against THIS list. One query, whatever
+        :meth:`earlier_attempt`'s — the same student and task, a live
+        submission that got a review, "earlier" by creation time, then by id —
+        and the rows those judged against THIS list. One query, whatever
         the number of attempts.
 
         A soft-deleted submission is looked at and not returned: an item whose
         row found is on one has no entry, rather than the row of an older run.
 
         Args:
+            lists: As for :meth:`previous_verdicts`.
             item_ids: The items asked about.
         """
         if not item_ids:
@@ -447,8 +506,7 @@ class SubmissionVerdictRepository:
             .join(current, current.id == submission_id)
             .where(
                 SubmissionCriterionVerdict.tenant_id == tenant_id,
-                SubmissionCriterionVerdict.criteria_layer == criteria_layer.value,
-                SubmissionCriterionVerdict.criteria_source_id == criteria_source_id,
+                _on(lists),
                 SubmissionCriterionVerdict.item_id.in_(sorted(item_ids)),
                 SubmissionCriterionVerdict.remark_state.is_distinct_from(
                     RemarkState.OPEN.value
@@ -457,8 +515,7 @@ class SubmissionVerdictRepository:
                 earlier.tenant_id == tenant_id,
                 earlier.student_id == current.student_id,
                 earlier.authored_document_id == current.authored_document_id,
-                # NULL on either side matches nothing: an unknown version.
-                earlier.task_version == current.task_version,
+                _versions_known(current, earlier),
                 earlier.status.in_(ATTEMPT_STATUSES),
                 tuple_(earlier.created_at, earlier.id)
                 < tuple_(current.created_at, current.id),
@@ -529,20 +586,18 @@ class SubmissionVerdictRepository:
         *,
         tenant_id: uuid.UUID,
         submission_id: uuid.UUID,
-        criteria_layer: CriteriaLayer,
-        criteria_source_id: uuid.UUID,
+        lists: Collection[ListAddress],
     ) -> dict[str, int]:
         """The highest rung each item reached on the earlier attempts (task 12b).
 
         What a "broken" remark continues from
         (``homework/criteria_verdicts.py``, ``hint_rung``): over every EARLIER
-        attempt of the same student at the same task and the same
-        ``task_version`` — a live submission that got a review
-        (``ATTEMPT_STATUSES``), as :meth:`earlier_attempt` reads one — the
-        highest ``hint_rung`` of its rows judged against THIS list, by item
-        id. A list is matched by its address, as for :meth:`previous_verdicts`;
-        an unknown version is never the same. An item with no rung on any such
-        row is not here.
+        attempt of the same student at the same task — a live submission that
+        got a review (``ATTEMPT_STATUSES``), as :meth:`earlier_attempt` reads
+        one — the highest ``hint_rung`` of its rows judged against THIS list,
+        by item id (``lists`` — as for :meth:`previous_verdicts`). An unknown
+        version of the task counts for nothing. An item with no rung on any
+        such row is not here.
         """
         current = aliased(HomeworkSubmission)
         earlier = aliased(HomeworkSubmission)
@@ -555,15 +610,13 @@ class SubmissionVerdictRepository:
             .join(current, current.id == submission_id)
             .where(
                 SubmissionCriterionVerdict.tenant_id == tenant_id,
-                SubmissionCriterionVerdict.criteria_layer == criteria_layer.value,
-                SubmissionCriterionVerdict.criteria_source_id == criteria_source_id,
+                _on(lists),
                 SubmissionCriterionVerdict.hint_rung.is_not(None),
                 current.tenant_id == tenant_id,
                 earlier.tenant_id == tenant_id,
                 earlier.student_id == current.student_id,
                 earlier.authored_document_id == current.authored_document_id,
-                # NULL on either side matches nothing: an unknown version.
-                earlier.task_version == current.task_version,
+                _versions_known(current, earlier),
                 earlier.status.in_(ATTEMPT_STATUSES),
                 earlier.deleted_at.is_(None),
                 tuple_(earlier.created_at, earlier.id)

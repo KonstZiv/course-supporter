@@ -1152,11 +1152,10 @@ class TestTheRungOfEachHint:
     """Task 12b: the stage writes each criterion's hint rung with its state.
 
     Read against the earlier attempt's rows (an open remark climbs from its
-    rung), the highest rung of the earlier attempts at the same version
-    against the same list (a broken one comes back on it), and the student's
-    replies under the earlier attempt's review — on the topic only. A point,
-    a credited criterion and c3 — a "may" the work lacks, which gets no remark
-    — get none.
+    rung), the highest rung of the earlier attempts against the same list (a
+    broken one comes back on it), and the student's replies under the earlier
+    attempt's review — on the topic only. A point, a credited criterion and
+    c3 — a "may" the work lacks, which gets no remark — get none.
     """
 
     @pytest.fixture()
@@ -1314,12 +1313,13 @@ class TestTheRungOfEachHint:
         assert rungs["c1"] == open_attempts
         assert (await _rows(db_session, broken))["c1"].remark_state == "broken"
 
-    @pytest.mark.parametrize("other", ["list", "version"])
-    async def test_broken_reads_the_rungs_of_the_same_list_and_version(
-        self, db_session: AsyncSession, people: _People, other: str
+    @pytest.mark.parametrize(("other", "rung"), [("list", 1), ("version", 2)])
+    async def test_broken_reads_the_rungs_of_the_same_list(
+        self, db_session: AsyncSession, people: _People, other: str, rung: int
     ) -> None:
         """c1 reached the second rung on list A at v1; it was credited, then
-        broken, against list B — or at v2: no rung of its there, so the first."""
+        broken, against list B: no rung of its there, so the first. At v2 of
+        the task on the same list it goes on from the second (M-71)."""
         for _ in range(2):
             _, reached = await self._attempt(db_session, people, _ALL_OPEN)
         assert reached["c1"] == 2
@@ -1334,7 +1334,7 @@ class TestTheRungOfEachHint:
         )
 
         assert (await _rows(db_session, broken))["c1"].remark_state == "broken"
-        assert rungs["c1"] == 1
+        assert rungs["c1"] == rung
 
 
 class TestAListComposedAnewIsAnotherList:

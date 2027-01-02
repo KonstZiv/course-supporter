@@ -71,7 +71,8 @@ The order of the remarks:
 
 The sections of the remarks (task 12a, K2):
     Each remark goes to the section of its criterion's state since the
-    student's earlier attempt at the same version of the task
+    student's earlier attempt at the same version of the task, or at an
+    earlier one whose criteria the author kept
     (:func:`~course_supporter.homework.criteria_verdicts.remark_states`):
     "new", or no state — ``new_remarks``; "open" — ``open``; "broken" —
     ``broken``. A criterion "fixed" is in ``fixed``, worded by its own remark
@@ -158,6 +159,7 @@ from course_supporter.homework.explanation_read import read_stored_explanation
 from course_supporter.homework.judged_list import (
     judged_author_musts,
     judged_layer,
+    lists_as_judged,
     read_judged_list,
 )
 from course_supporter.homework.result_builders import (
@@ -537,7 +539,9 @@ async def _fixed_words(
     """
     if RemarkState.FIXED not in states.values():
         return None
-    earlier = await read_earlier_review(session, submission)
+    earlier = await read_earlier_review(
+        session, submission, lists=await lists_as_judged(session, submission, rows)
+    )
     remarks: dict[str, CriterionRemark] = {}
     if earlier is not None:
         remarks.update(earlier.remarks)

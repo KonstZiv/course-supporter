@@ -31,7 +31,8 @@ Steps:
        more, alone, each with its reason, of the rung that answered
        (``PRE-FLIGHT.md`` 9.5 (a); widened 2026-10-02).
     4. The verdicts are settled — the resubmission safeguard reads the latest
-       earlier verdicts of the same list and, for the items it may keep, the
+       earlier verdicts of the same list (``same_list.py``: another row with
+       the same criteria is the same list) and, for the items it may keep, the
        origin of each and that submission's work (task 13b; "The safeguard's
        origin" below) — and written, each with its
        remark's state since the student's earlier attempt (task 12a) and, on
@@ -81,10 +82,10 @@ The hint's rung (task 12b):
     (:func:`~course_supporter.homework.criteria_verdicts.with_hint_rungs`),
     counted here, beside the remark's state, from three reads: the earlier
     attempt's rows (the same ``earlier_attempt`` the states are counted
-    against), the highest rung of the earlier attempts at the same version
-    against the same list (``highest_hint_rungs``, read only when a remark is
-    "broken"), and the comments under the remarks of the earlier attempt's
-    review and of its copies since (``reviews_of_attempt``, the store's
+    against), the highest rung of the earlier attempts against the same list
+    (``highest_hint_rungs``, read only when a remark is "broken"), and the
+    comments under the remarks of the earlier attempt's review and of its copies
+    since (``reviews_of_attempt``, the store's
     ``thread``; read only when a remark is "open"). The topics of the replies
     are known here: the reply screen judges them in the doors, before every
     stage (``homework/reply_screen.py``); a reply it could not judge has none
@@ -201,6 +202,7 @@ from course_supporter.homework.path_stages import (
 )
 from course_supporter.homework.remark_comments import ThreadScope
 from course_supporter.homework.reply_source import default_reply_source
+from course_supporter.homework.same_list import same_lists
 from course_supporter.homework.student_replies import replies_for_evaluation
 from course_supporter.homework.task_context import load_task_context
 from course_supporter.homework.text_budget import project_path_budget_chars
@@ -297,6 +299,16 @@ async def evaluate_criteria(
         log.info("criteria_evaluation_awaiting_criteria")
         return StageOutcome.freezes(FreezeReason.CRITERIA_UNAVAILABLE)
     await _continue_the_waiting(context, log=log)
+    # Everything read of the earlier attempts below goes by this list,
+    # whatever row of it they were judged against.
+    listed = replace(
+        listed,
+        same_as=await same_lists(
+            context.session,
+            submission.authored_document_id,
+            (listed.layer, listed.source_id),
+        ),
+    )
 
     if not context.work:
         msg = (
@@ -357,8 +369,7 @@ async def evaluate_criteria(
     earlier = await verdicts.previous_verdicts(
         tenant_id=submission.tenant_id,
         submission_id=submission.id,
-        criteria_layer=listed.layer,
-        criteria_source_id=listed.source_id,
+        lists=listed.addresses,
     )
     origins = await _safeguard_origins(
         context,
@@ -381,13 +392,14 @@ async def evaluate_criteria(
     # The state of each remark since the earlier attempt (task 12a), written
     # with the rows: counted anew whenever the stage writes them.
     attempt = await verdicts.earlier_attempt(
-        tenant_id=submission.tenant_id, submission_id=submission.id
+        tenant_id=submission.tenant_id,
+        submission_id=submission.id,
+        lists=listed.addresses,
     )
     records = with_remark_states(
         records,
         attempt.rows if attempt is not None else None,
-        criteria_layer=listed.layer,
-        criteria_source_id=listed.source_id,
+        lists=listed.addresses,
     )
     records = await _with_hint_rungs(context, verdicts, listed, records, attempt)
     await verdicts.replace_for_submission(
@@ -429,8 +441,7 @@ async def _safeguard_origins(
     rows = await verdicts.origin_verdicts(
         tenant_id=submission.tenant_id,
         submission_id=submission.id,
-        criteria_layer=listed.layer,
-        criteria_source_id=listed.source_id,
+        lists=listed.addresses,
         item_ids=wanted,
     )
     source = context.earlier_work
@@ -505,15 +516,14 @@ async def _with_hint_rungs(
         await verdicts.highest_hint_rungs(
             tenant_id=submission.tenant_id,
             submission_id=submission.id,
-            criteria_layer=listed.layer,
-            criteria_source_id=listed.source_id,
+            lists=listed.addresses,
         )
         if RemarkState.BROKEN in states.values()
         else {}
     )
     still_open = {item for item, state in states.items() if state is RemarkState.OPEN}
     replies: Sequence[CommentRecord] = ()
-    if attempt is not None and still_open and submission.task_version is not None:
+    if attempt is not None and still_open and attempt.task_version is not None:
         reviews = await verdicts.reviews_of_attempt(
             tenant_id=submission.tenant_id,
             submission_id=submission.id,
@@ -526,7 +536,10 @@ async def _with_hint_rungs(
                 tenant_id=submission.tenant_id,
                 student_id=submission.student_id,
                 authored_document_id=submission.authored_document_id,
-                task_version=submission.task_version,
+                # Where the replies to its remarks are: its version, not ours. One
+                # of an earlier version counts only if it was judged there: the
+                # doors read the replies of the version in force alone.
+                task_version=attempt.task_version,
             ),
             [
                 record.item_id
@@ -646,8 +659,7 @@ async def _memory_shown(
         context.session,
         context.submission,
         current=current,
-        criteria_layer=listed.layer,
-        criteria_source_id=listed.source_id,
+        lists=listed.addresses,
         judged=judged,
         source=context.earlier_work,
         rewritten_share=settings.rewritten_share,

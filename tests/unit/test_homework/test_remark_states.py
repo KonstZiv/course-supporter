@@ -209,8 +209,7 @@ def _stored(
     return with_remark_states(
         settled,
         earlier,  # type: ignore[arg-type]
-        criteria_layer=CriteriaLayer.MODEL,
-        criteria_source_id=_LIST,
+        lists={(CriteriaLayer.MODEL, _LIST)},
     )
 
 

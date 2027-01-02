@@ -318,8 +318,7 @@ def memory_of(
     return attempt_memory(
         list_then,
         rows,
-        criteria_layer=_LAYER,
-        criteria_source_id=list_now,
+        lists={(_LAYER, list_now)},
         judged=list(pair.second["items"]),
         task_changed=pair.task_changed,
         earlier_work=reading_of(pair.first),

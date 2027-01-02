@@ -2834,7 +2834,8 @@ class SubmissionCriterionVerdict(Base):
 
     **The state of the remark** (task 12a): ``remark_state`` says how the
     item's remark stands against the same item in the student's previous
-    completed attempt at the same version of the task (:class:`RemarkState`):
+    completed attempt at the same version of the task, or at an earlier one
+    whose criteria the author kept (:class:`RemarkState`):
     credited or not, then and now — credited as the score counts it, "met" or
     "not met" with ``quote_not_found`` (unconfirmed). That rule is the code's
     alone (``homework/criteria_verdicts.py``): the database holds the state's

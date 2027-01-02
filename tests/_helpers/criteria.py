@@ -38,7 +38,12 @@ CRITERIA: Final[list[dict[str, Any]]] = criteria_to_document(
 """The stored form of the one criterion of the list."""
 
 
-async def give_criteria(session: AsyncSession, task: AuthoredDocument) -> uuid.UUID:
+async def give_criteria(
+    session: AsyncSession,
+    task: AuthoredDocument,
+    *,
+    criteria: list[dict[str, Any]] = CRITERIA,
+) -> uuid.UUID:
     """Store a ready list for the task's present version; returns its id.
 
     A task the fixture left without a content hash gets one: a list belongs to a
@@ -54,7 +59,7 @@ async def give_criteria(session: AsyncSession, task: AuthoredDocument) -> uuid.U
         source_task_type=task.task_type,
         state=CriteriaListState.READY.value,
         form_version=CRITERIA_FORM_VERSION,
-        criteria=CRITERIA,
+        criteria=criteria,
         contradictions=[],
         concepts_in_input=False,
         dropped_concept_count=0,

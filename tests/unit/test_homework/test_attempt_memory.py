@@ -145,8 +145,7 @@ def _memory(
     return attempt_memory(
         _EARLIER,
         rows,
-        criteria_layer=layer,
-        criteria_source_id=source_id,
+        lists={(layer, source_id)},
         judged=_JUDGED,
         task_changed=task_changed,
         earlier_work=None if before is None else _reading(before),
@@ -347,7 +346,7 @@ class _Repository:
         same_version: bool = True,
     ) -> EarlierAttempt:
         type(self).asked.append(same_version)
-        return EarlierAttempt(submission_id=_EARLIER, rows=_ROWS)  # type: ignore[arg-type]
+        return EarlierAttempt(submission_id=_EARLIER, rows=_ROWS, task_version="v")  # type: ignore[arg-type]
 
 
 class _Unreadable:
@@ -386,8 +385,7 @@ async def _read(
         session or _Session(earlier),  # type: ignore[arg-type]
         _submission(current_version),
         current=_reading(_MARKER + "\n" + _AFTER),
-        criteria_layer=_LAYER,
-        criteria_source_id=_LIST,
+        lists={(_LAYER, _LIST)},
         judged=_JUDGED,
         source=source,
         rewritten_share=1.0,
@@ -804,8 +802,9 @@ class TestTheSetting:
         2026-11-23, 21:42). 12 (DD-SP-DQ, 2026-11-27), 13 (the safeguard
         by the blocks of the work, task 13b, 2026-12-07), 14 (the author's
         mark read as set, task 13b, step 3, 2026-12-09), 15 (the wider net
-        of the whole work, xm6, 2026-12-25) and 16 (the kind of a reply is the
-        model's, M-61, 2026-12-28) leave them as they are."""
+        of the whole work, xm6, 2026-12-25), 16 (the kind of a reply is the
+        model's, M-61, 2026-12-28) and 17 (the criteria the author kept are the
+        same list, M-71, 2026-12-31) leave them as they are."""
         config = load_path_config(_REPO_ROOT / "config" / "submission_paths.yaml")
         settings = config.attempt_memory
 
@@ -814,7 +813,7 @@ class TestTheSetting:
             settings.rewritten_share,
             settings.diff_context_lines,
             settings.max_growth,
-        ) == (16, 0.5, 1, 0.33)
+        ) == (17, 0.5, 1, 0.33)
 
 
 # ── One line of context ──

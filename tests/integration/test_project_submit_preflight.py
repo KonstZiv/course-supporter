@@ -38,11 +38,13 @@ from course_supporter.storage.orm import (
     HomeworkSubmission,
     Job,
     Student,
+    TaskCriteriaList,
     Tenant,
 )
 from course_supporter.storage.project_base_repository import ProjectBaseRepository
 from course_supporter.storage.s3 import S3Client
 from tests._helpers.course_node_factory import make_root_course_node
+from tests._helpers.criteria import give_criteria
 
 pytestmark = pytest.mark.requires_db
 
@@ -84,6 +86,7 @@ async def submit_env(
                     status="ready",
                 )
             )
+            await give_criteria(session, doc)
         await session.commit()
         ids = {
             "tenant_id": tenant.id,
@@ -262,6 +265,32 @@ class TestPreflightRejects:
         assert resp.status_code == 409
         assert resp.json()["detail"]["code"] == "BASE_NOT_READY"
         s3_mock.upload_smart.assert_not_awaited()
+        assert await _submission_count(session_factory, doc_id) == 0
+
+    async def test_a_project_without_criteria_is_refused_before_its_base(
+        self,
+        _wire: AsyncMock,
+        submit_env: dict[str, uuid.UUID],
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        """The student is told what the author has to do first (M-71)."""
+        doc_id = submit_env["project_doc_id"]
+        await _seed_base(session_factory, doc_id, ready=False)
+        async with session_factory() as session:
+            await session.execute(
+                delete(TaskCriteriaList).where(
+                    TaskCriteriaList.authored_document_id == doc_id
+                )
+            )
+            await session.commit()
+        async with _client() as client:
+            resp = await client.post(
+                "/api/v1/homework/submit",
+                data=_form(submit_env, doc_id),
+                files={"file": ("proj.zip", _zip_bytes(), "application/zip")},
+            )
+        assert resp.status_code == 409
+        assert resp.json()["detail"]["code"] == "criteria_not_ready"
         assert await _submission_count(session_factory, doc_id) == 0
 
     async def test_missing_echo_422(

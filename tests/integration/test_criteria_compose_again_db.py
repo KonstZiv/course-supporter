@@ -32,6 +32,7 @@ from course_supporter.homework.criteria_form import CriteriaComposition
 from course_supporter.homework.criteria_list_service import (
     CriteriaInForce,
     CriteriaListService,
+    StoredCriteria,
 )
 from course_supporter.homework.criteria_verdicts import score_percent
 from course_supporter.jobs.job_type import JobType
@@ -818,7 +819,7 @@ class TestWhyNotAgain:
     ) -> None:
         """The criteria were kept, so the edit alone is in force and the list is
         composed by a claim; saving the edit once more explains nothing away,
-        and a list a submission composes later does."""
+        and a list composed later does."""
         task_id = world["text_task"]
         await _composed(session_factory, task_id)
         await _new_text(session_factory, task_id, "2")
@@ -1351,7 +1352,7 @@ class TestTheStudentMeanwhile:
                     session,
                     stage._Router(stage._answer(verdict)),
                     submission,
-                    source=CriteriaListService(session_factory, routes._Composer()),  # type: ignore[arg-type]
+                    source=StoredCriteria(session_factory),  # type: ignore[arg-type]
                 )
                 submission.status = "delivered"
                 await session.commit()

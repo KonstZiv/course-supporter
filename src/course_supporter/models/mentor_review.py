@@ -134,9 +134,10 @@ class ReviewResult(BaseModel):
     criteria_unavailable: str | None = Field(
         default=None,
         description=(
-            "Why this review had no criteria list — a reason code of the "
-            "criteria-list service (task_not_ready, composition_failed, "
-            "wait_exhausted); null when the list in force was used. Stored with "
+            "Why this review had no criteria list: not_composed; of a review "
+            "made while a review composed the list itself (before M-71) — "
+            "task_not_ready, composition_failed or wait_exhausted. Null when the "
+            "list in force was used. Stored with "
             "the review so a review graded without criteria can be told apart "
             "(mentor-rebuild task 08, section 9, decision 7)."
         ),

@@ -49,6 +49,7 @@ from course_supporter.storage.orm import (
 )
 from course_supporter.storage.student_repository import StudentRepository
 from tests._helpers.course_node_factory import make_root_course_node
+from tests._helpers.criteria import give_criteria
 
 pytestmark = pytest.mark.requires_db
 
@@ -344,6 +345,7 @@ async def file_task(
                 status="ready",
             )
         )
+        await give_criteria(session, document)
         await session.commit()
         task_id = document.id
 

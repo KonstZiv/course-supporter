@@ -152,7 +152,7 @@ def _criteria_in_force() -> Iterator[None]:
     source = e2e._ListSource()
     source.appears()
     with patch(
-        "course_supporter.homework.criteria_evaluation.build_criteria_list_service",
+        "course_supporter.homework.criteria_evaluation.StoredCriteria",
         return_value=source,
     ):
         yield

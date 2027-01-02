@@ -15,7 +15,7 @@ last_updated: 2027-01-01
 
 # How the platform understands your course
 
-The Course Supporter platform does not read your course the way a student does. It turns the materials into text and builds section descriptions from it. When the Mentor reviews work, it relies on these descriptions and on your guide. Once you know which assistant reads what and when, it becomes clear what to upload as an educational material and what as a methodological one, and why the guide and the section description are worth getting right before the first piece of work is submitted.
+The Course Supporter platform does not read your course the way a student does. It turns the materials into text and builds section descriptions from it. When the Mentor reviews work, it relies on these descriptions and on your guide. Once you know which assistant reads what and when, it becomes clear what to upload as an educational material and what as a methodological one, and why the guide and the section description are worth getting right before the criteria are composed.
 
 ## Who reads what {#who-reads}
 
@@ -55,8 +55,8 @@ The section description is written by the Methodist from the section's materials
 
 As of January 2027, the Mentor assesses work of the "Short assignment", "Assignment" and "Project" types against the list of criteria, as described below and on the [Assignments](tasks.md#review) page. What to write in the description fields and how to edit them — on the page [Section descriptions: the Methodist](methodist.md).
 
-**The assignment's list of criteria** is put together separately for each assignment — from the text of the assignment itself, the section's guide, four fields of its description and the core concepts of the section and the course — with the first submitted piece of work, and it is shared by all students. A change to the description or the guide after that no longer reaches the list. More — [Assignments](tasks.md#criteria).
+**The assignment's list of criteria** is put together separately for each assignment — from the text of the assignment itself, the section's guide, four fields of its description and the core concepts of the section and the course — when you press "Compose criteria (Скласти критерії)", and it is shared by all students. Until there is a list, the assignment takes no work. A change to the description or the guide after that does not reach the list by itself. More — [Assignments](tasks.md#criteria).
 
 And one more rule worth knowing before you run the Methodist for the first time. A material or test added after the run marks the section description as outdated: the label "materials changed (матеріали змінились)" appears on the section card. Running the Methodist again rewrites only such sections, but in them it erases your edits and removes the approval. The change goes upwards: a material added to a lesson makes the descriptions of the lesson, the block above it and the whole course outdated.
 
-Hence the two rules that [The author's path, step by step](index.md#steps) starts with: first all materials and tests, then the Methodist, then editing the descriptions; and get the guide and the description of a section with an assignment right before the first piece of work is submitted.
+Hence the two rules that [The author's path, step by step](index.md#steps) starts with: first all materials and tests, then the Methodist, then editing the descriptions; and get the guide and the description of a section with an assignment right before you compose the criteria.

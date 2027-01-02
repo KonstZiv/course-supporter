@@ -30,6 +30,7 @@ from course_supporter.enqueue import enqueue_criteria_composition
 from course_supporter.homework.criteria_list_service import CriteriaListService
 from course_supporter.jobs.job_type import JobType
 from course_supporter.llm.error_categories import LadderExhaustedError, LadderStop
+from course_supporter.security.exceptions import ErrorCategory
 from course_supporter.storage.orm import (
     AuthoredDocument,
     BillingMovement,
@@ -166,6 +167,7 @@ async def _failed_again(
                 subject_type="authored_document",
                 subject_id=task_id,
                 status="failed",
+                error_category=ErrorCategory.PIPELINE_FAILURE.value,
                 input_params={
                     "again": True,
                     "content_hash": task.content_hash,
@@ -233,7 +235,7 @@ class TestTheReading:
                     "author_edit": False,
                     "composing_again": False,
                     "again_reason_code": None,
-                    "submissions_closed": False,
+                    "submissions_closed": True,
                     "compose_price_units": price,
                 }
             ],
@@ -633,6 +635,43 @@ class TestTheButton:
         ]
         assert body["composing"] == 0
         assert body["missing"]["count"] == 1
+
+
+class TestWhereARepeatDoesNotHelp:
+    """The section's button would fail for them each time; the list still shows them."""
+
+    async def test_such_a_task_is_left_to_its_own_button(
+        self, client: Client, world: World, session_factory: Factory
+    ) -> None:
+        node_id, tasks = await _section(session_factory, world, tasks=4)
+        price = (await _get(client, node_id))["tasks"][0]["compose_price_units"]
+        ended = {
+            tasks[0]: "output_ceiling: cut",
+            tasks[1]: "error: KeyError",
+            tasks[2]: "exhausted: busy",
+        }
+        for task_id, reason in ended.items():
+            async with session_factory() as session:
+                task = await session.get_one(AuthoredDocument, task_id)
+            await routes._failed_attempt(
+                session_factory, task_id, reason, content_hash=task.content_hash or ""
+            )
+
+        body = await _get(client, node_id)
+        pressed = await _press(client, node_id, "missing")
+        own = await client[0].post(routes._compose_path(tasks[0]))
+
+        assert [(row["status"], row["reason_code"]) for row in body["tasks"]] == [
+            ("not_composed", "limit_reached"),
+            ("not_composed", "composition_error"),
+            ("not_composed", "models_unavailable"),
+            ("awaiting_first_submission", None),
+        ]
+        assert body["missing"] == {"count": 2, "price_units": 2 * price}
+        assert (pressed["queued"], pressed["skipped"]) == (_ids(tasks[2:]), [])
+        assert pressed["price_units"] == 2 * price
+        assert own.status_code == 202, own.text
+        assert own.json()["status"] == "composing"
 
 
 class TestTheThreshold:

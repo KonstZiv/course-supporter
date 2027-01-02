@@ -38,7 +38,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from httpx import Response
-from sqlalchemy import create_engine, inspect, select, update
+from sqlalchemy import create_engine, delete, inspect, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from structlog.testing import capture_logs
 
@@ -71,6 +71,7 @@ from course_supporter.storage.orm import (
     AuthoredDocument,
     HomeworkSubmission,
     Job,
+    TaskCriteriaList,
 )
 from course_supporter.storage.task_criteria_list_repository import (
     TaskCriteriaListRepository,
@@ -207,6 +208,12 @@ async def _list_in_force(session_factory: Sessions, world: World) -> CriteriaInF
         task = await session.get(AuthoredDocument, world.task_id)
         assert task is not None
         assert task.content_hash is not None
+        # In place of the one the world's task has: this one is the walk's.
+        await session.execute(
+            delete(TaskCriteriaList).where(
+                TaskCriteriaList.authored_document_id == task.id
+            )
+        )
         lists = TaskCriteriaListRepository(session)
         claimed = await lists.claim(
             authored_document_id=task.id,
@@ -1106,6 +1113,12 @@ async def _make_it_a_project(session_factory: Sessions, world: World) -> None:  
             update(AuthoredDocument)
             .where(AuthoredDocument.id == world.task_id)
             .values(task_type="project")
+        )
+        # Its criteria, of this kind: without them it takes no works (M-71).
+        await session.execute(
+            update(TaskCriteriaList)
+            .where(TaskCriteriaList.authored_document_id == world.task_id)
+            .values(source_task_type="project")
         )
         await session.commit()
 

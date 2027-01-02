@@ -38,6 +38,7 @@ from course_supporter.api.url_validation import validate_webhook_url
 from course_supporter.auth.context import TenantContext
 from course_supporter.auth.registry import AuthScope
 from course_supporter.auth.scopes import require_scope
+from course_supporter.homework.criteria_door import refuse_without_criteria
 from course_supporter.homework.submission_core import (
     MAX_HOMEWORK_SIZE,
     PROJECT_SUBMISSION_MAX_UPLOAD_BYTES,
@@ -232,6 +233,11 @@ async def submit_homework(
     # 12) — once tests are on the new path. Before the upload, so a refused
     # file stores nothing; on today's Mentor a file stays a test's form. ---
     refuse_a_file_for_a_test(task_doc)
+
+    # --- A task without criteria takes no works (M-71). The last question
+    # about the task, and before anything of the work is checked, stored or
+    # charged. ---
+    await refuse_without_criteria(session, task_doc)
 
     # --- Project preflight (KD18 P3): archive-only + echo-match → base_id, ALL
     # before any S3 upload so a rejection never orphans a file. Only runs for a

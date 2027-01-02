@@ -76,8 +76,7 @@ from course_supporter.homework.course_links import FoundCourseLinks
 from course_supporter.homework.criteria_form import Criterion, criteria_to_document
 from course_supporter.homework.criteria_list_service import (
     CriteriaInForce,
-    CriteriaUnavailable,
-    UnavailableReason,
+    StoredCriteria,
 )
 from course_supporter.homework.path_config import (
     ModelStage,
@@ -379,18 +378,12 @@ class _ListSource:
 
     def __init__(self, in_force: CriteriaInForce | None) -> None:
         self._in_force = in_force
-        self.answer: CriteriaInForce | CriteriaUnavailable = (
-            in_force
-            if in_force is not None
-            else CriteriaUnavailable(UnavailableReason.COMPOSITION_FAILED)
-        )
+        self.answer = in_force
 
     def appears(self, in_force: CriteriaInForce) -> None:
         self.answer = in_force
 
-    async def get_or_compose(
-        self, authored_document_id: uuid.UUID
-    ) -> CriteriaInForce | CriteriaUnavailable:
+    async def in_force(self, authored_document_id: uuid.UUID) -> CriteriaInForce | None:
         return self.answer
 
 
@@ -656,7 +649,7 @@ async def _run(
             return_value=port or _PortDouble(),
         ),
         patch(
-            "course_supporter.homework.criteria_evaluation.build_criteria_list_service",
+            "course_supporter.homework.criteria_evaluation.StoredCriteria",
             return_value=source,
         ),
         patch("course_supporter.homework.webhook.deliver_webhook", new=webhook),
@@ -1393,6 +1386,46 @@ class TestFixedIsWordedByTheAttemptThatRaisedTheRemark:
 class TestASubmissionWithoutAListWaitsForOne:
     """Lock 6 through the body: held without a paid evaluation, then one review."""
 
+    async def test_no_submission_asks_the_model_for_a_list(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        world: dict[str, Any],
+        tmp_path: Path,
+    ) -> None:
+        """M-71: the production source of criteria, and every model call counted.
+
+        The stored list is of another version, so the first work finds none and
+        waits; once the text is back at it, the second is reviewed by it.
+        """
+        source: Any = StoredCriteria(session_factory)
+
+        async def handed_in() -> tuple[list[str], str]:
+            router = _RouterDouble(session_factory)
+            submission_id, job_id = await _submit(session_factory, world)
+            await _run(
+                session_factory,
+                router,
+                source,
+                _webhook(),
+                tmp_path,
+                submission_id=submission_id,
+                job_id=job_id,
+            )
+            submission = await _submission(session_factory, submission_id)
+            return router.calls, submission.status
+
+        assert await handed_in() == ([SAFETY, ATTEMPT_CLASSIFIER], "awaiting_criteria")
+
+        async with session_factory() as session:
+            task = await session.get_one(AuthoredDocument, world["doc_id"])
+            task.content_hash = "h" * 64
+            await session.commit()
+
+        assert await handed_in() == (
+            [SAFETY, ATTEMPT_CLASSIFIER, CRITERIA_EVALUATION, REVIEW_EXPLANATION],
+            "delivered",
+        )
+
     async def test_held_then_one_continuation_and_one_review(
         self,
         session_factory: async_sessionmaker[AsyncSession],
@@ -1424,6 +1457,11 @@ class TestASubmissionWithoutAListWaitsForOne:
         assert webhook.await_args_list == []
 
         source.appears(world["in_force"])
+        async with session_factory() as session:
+            # The world's stored list is of this version: the text is back at it.
+            task = await session.get_one(AuthoredDocument, world["doc_id"])
+            task.content_hash = "h" * 64
+            await session.commit()
 
         async def entry() -> int:
             async with session_factory() as session:
@@ -1719,7 +1757,7 @@ class TestAnExplanationThatDoesNotReadLeavesNoWordsBehind:
                 return_value=_PortDouble(),
             ),
             patch(
-                "course_supporter.homework.criteria_evaluation.build_criteria_list_service",
+                "course_supporter.homework.criteria_evaluation.StoredCriteria",
                 return_value=_ListSource(world["in_force"]),
             ),
             patch("course_supporter.homework.webhook.deliver_webhook", new=_webhook()),

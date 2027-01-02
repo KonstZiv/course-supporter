@@ -7,8 +7,8 @@ double, and it writes the register row a paid call would have written, under
 the job the seam put in context — so what is charged is a real sum over a real
 row.
 
-* The charge is ``task_preparation`` on the tenant's account, by the very key
-  a submission's composition uses.
+* The charge is ``task_preparation`` on the tenant's account, by the key of the
+  task's version and kind.
 * Funds that cannot pay (a ceiling) are not an error of the work: the list row
   says so and the job ends ``complete``.
 * A defect in composing fails the job and records the list's failure.
@@ -449,6 +449,34 @@ class TestTheWork:
         assert reading.status is CriteriaStatus.NOT_COMPOSED
         assert reading.reason_code is reason
 
+    async def test_a_call_cut_off_at_the_time_limit_charges_nothing(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        world: dict[str, Any],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The model never answered: its reserve goes back at once (M-71)."""
+
+        class _Hangs(_PaidComposer):
+            async def compose(self, **kwargs: Any) -> CriteriaComposition:
+                await asyncio.Event().wait()
+                raise AssertionError
+
+        monkeypatch.setattr(
+            "course_supporter.workers.criteria_compose.COMPOSITION_TIME_LIMIT",
+            timedelta(seconds=1),
+        )
+        await _buy(session_factory, world)
+        job = await _ask(session_factory, world, price_units=TWO_E)
+
+        done = await _run(session_factory, job, world, _Hangs(session_factory))
+
+        assert done.status == "complete"
+        moved = await _moved(session_factory, world)
+        assert moved["reserve"] == moved[MovementKind.RESERVE_RELEASE.value] > 0
+        assert MovementKind.DEBIT.value not in moved
+        assert await _available(session_factory, world) == 500
+
     async def test_a_defect_fails_the_job_and_records_the_failure_of_the_list(
         self,
         session_factory: async_sessionmaker[AsyncSession],
@@ -495,7 +523,7 @@ class TestTheWork:
 class TestNoThresholdOnTheWork:
     """The threshold is the route's, the author's own action; the work has none."""
 
-    async def test_a_composition_a_submission_starts_goes_on_at_zero(
+    async def test_a_composition_without_a_price_goes_on_at_zero(
         self,
         session_factory: async_sessionmaker[AsyncSession],
         world: dict[str, Any],
@@ -503,8 +531,7 @@ class TestNoThresholdOnTheWork:
         """As before DD-SP-DR: the platform covers what the author's units cannot."""
         composer = _PaidComposer(session_factory)
         service = CriteriaListService(session_factory, composer, shadow_estimate=True)
-        # The seam sets the job in context for the work; a submission's job is
-        # the evaluation stage's, and a job row stands in for it here.
+        # The seam sets the job in context for the work; here, the test does.
         job = await _ask(session_factory, world)
         with job_scope(job.id):
             outcome = await service.get_or_compose(world["task"])
@@ -621,42 +648,35 @@ class TestThePriceShownIsTheMostCharged:
         assert MovementKind.PLATFORM_COVERED.value not in moved
         assert await _available(session_factory, world) == 500 - FACT_UNITS
 
-    async def test_a_submission_was_shown_no_price_and_reserves_as_before(
+    async def test_a_work_without_a_price_reserves_as_before(
         self,
         session_factory: async_sessionmaker[AsyncSession],
         world: dict[str, Any],
     ) -> None:
+        """Queued before the price was kept with it, or one not priced then."""
         await _buy(session_factory, world)
-        service = CriteriaListService(
-            session_factory, _PaidComposer(session_factory), shadow_estimate=True
-        )
-        # A job row stands in for the evaluation stage's, a price and all.
-        job = await _ask(session_factory, world, price_units=20)
-        with job_scope(job.id):
-            outcome = await service.get_or_compose(world["task"])
+        job = await _ask(session_factory, world)
 
-        assert isinstance(outcome, CriteriaInForce)
+        done = await _run(session_factory, job, world, _PaidComposer(session_factory))
+
+        assert (done.result_data or {})["state"] == "ready"
         moved = await _moved(session_factory, world)
         assert moved["reserve"] == TWO_E
         assert moved[MovementKind.DEBIT.value] == FACT_UNITS
 
-    async def test_a_submissions_composition_costs_no_more_than_its_estimate(
+    async def test_a_work_without_a_price_costs_no_more_than_its_estimate(
         self,
         session_factory: async_sessionmaker[AsyncSession],
         world: dict[str, Any],
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """Nobody pressed a button: the price is the one the start recorded."""
+        """No price came with it: the cap is the one the start recorded."""
         monkeypatch.setattr(funds, "preparation_e_usd", estimates.preparation_e_usd)
         await _buy(session_factory, world)
-        service = CriteriaListService(
-            session_factory,
-            _PaidComposer(session_factory, cost="0.20"),  # 180 units
-            shadow_estimate=True,
-        )
+        composer = _PaidComposer(session_factory, cost="0.20")  # 180 units
         job = await _ask(session_factory, world)
-        with job_scope(job.id):
-            await service.get_or_compose(world["task"])
+
+        await _run(session_factory, job, world, composer)
 
         async with session_factory() as session:
             price = await session.scalar(
@@ -779,22 +799,23 @@ class TestTheReserveOfALostWork:
         assert MovementKind.PLATFORM_COVERED.value not in moved
         assert await _available(session_factory, world) == 500 - self.COST_UNITS
 
-    async def test_the_reserve_of_a_submissions_lost_composition_is_no_more(
+    async def test_the_reserve_of_a_lost_work_without_a_price_is_no_more(
         self,
         session_factory: async_sessionmaker[AsyncSession],
         world: dict[str, Any],
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """A submission was shown no price and reserved 2E; the author, who
-        pressed after it was gone, was."""
+        """No price came with the lost work and it reserved 2E; the press after
+        it was shown one."""
         _the_models_are(monkeypatch, _CHEAP)
         job = await _ask(session_factory, world)
-        with job_scope(job.id), pytest.raises(asyncio.CancelledError):
-            await CriteriaListService(
+        with pytest.raises(asyncio.CancelledError):
+            await _run(
                 session_factory,
+                job,
+                world,
                 _PaidComposer(session_factory, error=asyncio.CancelledError()),
-                shadow_estimate=True,
-            ).get_or_compose(world["task"])
+            )
         async with session_factory() as session:
             await session.execute(
                 update(Job).where(Job.id == job.id).values(status="failed")

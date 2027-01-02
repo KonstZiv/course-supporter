@@ -59,6 +59,7 @@ from course_supporter.homework.criteria_form import (
 )
 from course_supporter.homework.criteria_list_service import (
     CLAIM_SILENCE_LIMIT,
+    CriteriaComposer,
     CriteriaListService,
 )
 from course_supporter.homework.criteria_verdicts import item_scopes
@@ -74,6 +75,7 @@ from course_supporter.storage.database import get_session
 from course_supporter.storage.document_summary_repository import (
     DocumentSummaryRepository,
 )
+from course_supporter.storage.job_repository import IN_FLIGHT_STATUSES
 from course_supporter.storage.orm import (
     AuthoredDocument,
     CourseNode,
@@ -179,51 +181,34 @@ _COURSE_CONCEPTS = [*_NODE_CONCEPTS, *_ROOT_CONCEPTS]
 # The very sentence of decision 1, not the module's constant: a changed text
 # must turn this red rather than travel along.
 _AWAITING_MESSAGE = (
-    "Перелік критеріїв буде складено після першої подачі роботи студентом на "
-    "перевірку, після цього його можна поправити. Ви можете скласти його й "
-    "зараз, не чекаючи першої подачі."
+    "Критеріїв цього завдання ще немає, тож студенти поки не можуть здавати роботи. "
+    "Коли завдання готове, складіть, будь ласка, критерії — потім їх можна поправити."
 )
-# The sentences of task 09b, written out here for the same reason.
+_TEXT_CHANGED_MESSAGE = (
+    "Ви змінили текст завдання, тож критерії треба оновити. Доти студенти не можуть "
+    "здавати роботи. Якщо зміна дрібна, можна лишити ті самі критерії."
+)
 _COMPOSING_MESSAGE = (
-    "Перелік критеріїв складається зараз. Роботи студентів, що чекають на нього, "
-    "буде перевірено, щойно він буде готовий; після цього перелік можна поправити."
+    "Складаємо критерії. Зазвичай це 2–3 хвилини; сторінку можна закрити."
 )
-# Approved verbatim by the operator and vision-side (2026-10-02).
+_ASK_US = (
+    "Скласти критерії не вдалося, і повтор тут не допоможе. Напишіть нам, будь ласка, "
+    "— розберемося."
+)
+# The operator's words of M-71 (2026-12-31), verbatim.
 _ADVICE: dict[CriteriaReasonCode, str] = {
     CriteriaReasonCode.TASK_NOT_PROCESSED: (
-        "Перелік критеріїв ще не складено: обробку тексту завдання не завершено. Якщо "
-        "обробка ще триває — дочекайтеся її завершення; якщо вона завершилася з "
-        "помилкою — запустіть її знову. Після цього перелік складеться автоматично, "
-        "щойно хтось зі студентів подасть роботу на це завдання, і тоді ж буде "
-        "перевірено роботи, що чекають. Якщо нових робіт найближчим часом не буде — "
-        "зверніться до адміністратора системи, і він запустить повторну спробу."
+        "Завдання ще не оброблено, тож скласти критерії поки не можна. Зазирніть, "
+        "будь ласка, трохи згодом. Якщо обробка завершилася з помилкою, запустіть її "
+        "ще раз."
     ),
     CriteriaReasonCode.MODELS_UNAVAILABLE: (
-        "Перелік критеріїв не вдалося скласти: сервіс, що його складає, був тимчасово "
-        "недоступний. Від вас нічого не потрібно: повторна спроба відбудеться "
-        "автоматично, щойно хтось зі студентів подасть роботу на це завдання, і тоді ж "
-        "буде перевірено роботи, що чекають. Якщо нових робіт найближчим часом не буде "
-        "або стан не зміниться — зверніться до адміністратора системи."
+        "Скласти критерії не вдалося: сервіс тимчасово недоступний. Спробуйте, будь "
+        "ласка, ще раз трохи згодом."
     ),
-    CriteriaReasonCode.LIMIT_REACHED: (
-        "Перелік критеріїв не вдалося скласти: завдання завелике для обмежень, що "
-        "зараз діють у системі. Зверніться до адміністратора системи: після зміни "
-        "обмежень він запустить повторну спробу, і тоді ж буде перевірено роботи, що "
-        "чекають. Не правте заради цього текст завдання: правка створить нову версію "
-        "завдання й не допоможе роботам, що вже чекають."
-    ),
-    CriteriaReasonCode.COMPOSITION_ERROR: (
-        "Перелік критеріїв не вдалося скласти через внутрішню помилку системи. "
-        "Зверніться до адміністратора системи: після виправлення він запустить "
-        "повторну спробу, і тоді ж буде перевірено роботи, що чекають."
-    ),
-    CriteriaReasonCode.NOT_ATTEMPTED: (
-        "Перелік критеріїв для поточної версії завдання ще не складався, а роботи "
-        "студентів уже чекають на нього. Він складеться автоматично, щойно хтось зі "
-        "студентів подасть роботу на це завдання, і тоді ж буде перевірено роботи, що "
-        "чекають. Якщо нових робіт найближчим часом не буде — зверніться до "
-        "адміністратора системи, і він запустить повторну спробу."
-    ),
+    CriteriaReasonCode.LIMIT_REACHED: _ASK_US,
+    CriteriaReasonCode.COMPOSITION_ERROR: _ASK_US,
+    CriteriaReasonCode.NOT_ATTEMPTED: _AWAITING_MESSAGE,
 }
 
 
@@ -468,7 +453,7 @@ class TestAwaitingTheFirstSubmission:
         client: tuple[AsyncClient, Callable[[TenantContext], None]],
         world: dict[str, uuid.UUID],
     ) -> None:
-        """200, not 404: no route composes a list — a submission does."""
+        """200, not 404: nothing composes a list until the author asks."""
         ac, _ = client
         resp = await ac.get(_read(world["text_task"]))
 
@@ -484,6 +469,7 @@ class TestAwaitingTheFirstSubmission:
             "contradictions": [],
             "concepts": _COURSE_CONCEPTS,
             **_AUTHORS_FIELDS,
+            "submissions_closed": True,
         }
 
     async def test_a_list_being_composed_is_said_to_be_composed(
@@ -492,7 +478,7 @@ class TestAwaitingTheFirstSubmission:
         world: dict[str, uuid.UUID],
         session_factory: async_sessionmaker[AsyncSession],
     ) -> None:
-        """Not "after the first submission": one has come, and it is composing."""
+        """Not "there are none yet": they are on the way."""
         async with session_factory() as session:
             claim = await TaskCriteriaListRepository(session).claim(
                 authored_document_id=world["text_task"],
@@ -1757,11 +1743,22 @@ async def _run_the_work(
     session_factory: async_sessionmaker[AsyncSession],
     queue: MagicMock,
     task_id: uuid.UUID,
-    composer: _Composer,
+    composer: CriteriaComposer,
 ) -> Job:
     """The queued composition job, run by the real task body and the real seam."""
     jobs = await _composition_jobs(session_factory, task_id)
-    [job] = [job for job in jobs if job.status == "queued"]
+    [job] = [job for job in jobs if job.status in IN_FLIGHT_STATUSES]
+    return await _run_the_job(session_factory, queue, job.id, task_id, composer)
+
+
+async def _run_the_job(
+    session_factory: async_sessionmaker[AsyncSession],
+    queue: MagicMock,
+    job_id: uuid.UUID,
+    task_id: uuid.UUID,
+    composer: CriteriaComposer,
+) -> Job:
+    """The same for one job by its id, whatever its state."""
     ctx = {
         "session_factory": session_factory,
         "stage_router": MagicMock(),
@@ -1778,9 +1775,9 @@ async def _run_the_work(
         "course_supporter.workers.criteria_compose.build_criteria_list_service",
         build,
     ):
-        await arq_compose_criteria(ctx, str(job.id), str(task_id))
+        await arq_compose_criteria(ctx, str(job_id), str(task_id))
     async with session_factory() as session:
-        done = await session.get(Job, job.id)
+        done = await session.get(Job, job_id)
     assert done is not None
     return done
 
@@ -1795,9 +1792,7 @@ class TestTheAuthorMayComposeNow:
         body = (await ac.get(_read(world["text_task"]))).json()
 
         assert body["message"] == AWAITING_FIRST_SUBMISSION_MESSAGE
-        assert body["message"].endswith(
-            "Ви можете скласти його й зараз, не чекаючи першої подачі."
-        )
+        assert "складіть, будь ласка, критерії" in body["message"]
 
     async def test_a_request_queues_one_job_and_the_answer_is_composing(
         self,

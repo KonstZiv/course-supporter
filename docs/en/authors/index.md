@@ -38,14 +38,15 @@ Which assistant reads what and how the platform processes materials — on the p
 5. Add assignments and tests: [Assignments](tasks.md), [Tests](tests.md).
 6. When everything is uploaded, run the Methodist for the whole course — [Section descriptions: the Methodist](methodist.md#when).
 7. Review the section descriptions, correct what is needed and approve them — [same page](methodist.md#edit).
-8. Add students and enrol them in the course — [Students and enrolment](students.md).
-9. Keep an eye on your units and costs — the "Units (Юніти)" and "Costs (Витрати)" pages in the app; details — [Costs and history](costs-history.md).
+8. Compose the criteria of the assignments — with the "Compose for all (Скласти для всіх)" button, for the whole course or for a section. Without criteria, students cannot submit work: [Assignments](tasks.md#criteria).
+9. Add students and enrol them in the course — [Students and enrolment](students.md).
+10. Keep an eye on your units and costs — the "Units (Юніти)" and "Costs (Витрати)" pages in the app; details — [Costs and history](costs-history.md).
 
 Two rules of order will save you time and money.
 
 **First all materials and tests, then the Methodist, then editing the descriptions.** A material or test added after the Methodist marks the section description as outdated, and running the Methodist again overwrites your edits in that section. The Methodist does not read the tests themselves, but a new test also makes the description outdated.
 
-**Get the guide and the description of a section with an assignment right before the first piece of work is submitted.** The assignment's list of criteria is put together with the first submitted piece of work, or earlier — with the "Compose the list now (Скласти перелік зараз)" button on the "Criteria (Критерії)" screen — and a later change to the description or the guide no longer reaches it.
+**Get the guide and the description of a section with an assignment right, and then compose the criteria.** Students can submit work once you have composed the assignment's list of criteria — with the "Compose criteria (Скласти критерії)" button on the "Criteria (Критерії)" screen. A later change to the description or the guide does not reach a composed list by itself.
 
 ## Pages in this section {#pages}
 

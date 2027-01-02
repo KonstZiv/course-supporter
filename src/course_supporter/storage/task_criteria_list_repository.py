@@ -30,6 +30,7 @@ from typing import Any
 from sqlalchemy import String, and_, cast, exists, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from course_supporter.criteria_list_state import CriteriaListState
 from course_supporter.storage.orm import AuthoredDocument, TaskCriteriaList
@@ -83,8 +84,37 @@ class TaskCriteriaListRepository:
         rows = (await self._session.execute(stmt)).scalars()
         return {row.authored_document_id: row for row in rows}
 
+    async def live_heads(
+        self, authored_document_ids: Collection[uuid.UUID]
+    ) -> dict[uuid.UUID, TaskCriteriaList]:
+        """The live rows of the tasks without their criteria, by task: one query.
+
+        For a whole course at once: of each row only what says whether it is in
+        force (``criteria_list_service.has_list_in_force``) is loaded.
+        """
+        if not authored_document_ids:
+            return {}
+        rows = await self._session.scalars(
+            select(TaskCriteriaList)
+            .options(
+                load_only(
+                    TaskCriteriaList.authored_document_id,
+                    TaskCriteriaList.source_content_hash,
+                    TaskCriteriaList.source_task_type,
+                    TaskCriteriaList.state,
+                    TaskCriteriaList.deleted_at,
+                    raiseload=True,
+                )
+            )
+            .where(
+                TaskCriteriaList.authored_document_id.in_(authored_document_ids),
+                TaskCriteriaList.deleted_at.is_(None),
+            )
+        )
+        return {row.authored_document_id: row for row in rows}
+
     async def get_by_id(self, list_id: uuid.UUID) -> TaskCriteriaList | None:
-        """Return one row whatever its state — what a waiting submission re-reads."""
+        """Return one row whatever its state — what a waiting composition re-reads."""
         stmt = (
             select(TaskCriteriaList)
             .where(TaskCriteriaList.id == list_id)
@@ -139,7 +169,7 @@ class TaskCriteriaListRepository:
         """Insert a ``pending`` claim for one task version.
 
         Returns None when the task already has a live row — another
-        submission's claim or a ready list. The insert carries
+        composition's claim or a ready list. The insert carries
         ``ON CONFLICT DO NOTHING``, so losing that race returns None instead of
         raising ``IntegrityError``, which would poison the caller's
         transaction. A stale live row must be released first
@@ -177,7 +207,7 @@ class TaskCriteriaListRepository:
         """Soft-delete this row if it is still live; True when it was.
 
         Conditional on the row id, not on "whatever is live for the task": two
-        submissions that both found the same stale list must not release each
+        compositions that both found the same stale list must not release each
         other's fresh claim. The loser finds the row already released, gets
         False, and its :meth:`claim` then meets the winner's claim.
 
@@ -209,7 +239,7 @@ class TaskCriteriaListRepository:
         """Take over an abandoned claim, unless somebody else has since.
 
         Renews ``claimed_at`` only while it still equals the value the caller
-        saw when it judged the claim abandoned, so of two submissions that
+        saw when it judged the claim abandoned, so of two compositions that
         judged the same claim abandoned exactly one takes it over. Whether a
         claim is abandoned — how long its claimer has been silent — is the
         service's judgement, not this method's.
@@ -406,7 +436,7 @@ class TaskCriteriaListRepository:
 
         ``failed`` and the soft delete land in one update: a failed row is
         never live (``ck_task_criteria_lists_failed_is_history``), so it frees
-        the task for the next submission's claim. Conditional on the claim, as
+        the task for the next composition's claim. Conditional on the claim, as
         :meth:`mark_ready` is.
 
         Args:

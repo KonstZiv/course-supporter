@@ -123,7 +123,7 @@ def _wired(session_factory: Factory, world: dict[str, Any]) -> Iterator[None]:
             return_value=funds.LedgerFundsPort(session_factory),
         ),
         patch(
-            "course_supporter.homework.criteria_evaluation.build_criteria_list_service",
+            "course_supporter.homework.criteria_evaluation.StoredCriteria",
             return_value=_ListSource(world["in_force"]),
         ),
         patch("course_supporter.homework.webhook.deliver_webhook", new=_webhook()),

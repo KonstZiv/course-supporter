@@ -106,7 +106,7 @@ What to do:
 - Make it a text — md, txt, docx, html — or give a link to a web page. The Mentor does not read PDFs, presentations, video, audio or code: they help only the Methodist.
 - Write everything mandatory in the assignment text. The guide explains its requirements but adds no new ones. If the guide and the assignment say different things, the assignment applies.
 - Write about what can be seen in the submitted work: *the archive contains a report file*, *the script takes a file path*.
-- Upload the guide and wait for the "Ready (Готово)" state before the first piece of work is submitted. The criteria are put together once, and a later change to the guide does not reach them — only the text of the reviews that follow.
+- Upload the guide and wait for the "Ready (Готово)" state before you compose the criteria. A composed list does not change by itself, and a later change to the guide does not reach it — only the text of the reviews that follow.
 - Put the most important things first. The Mentor reads the first 30,000 characters — of all the text methodological materials of the section together, in the order they stand in. So put the guide for the assignments above the lecture script.
 
 What not to do:

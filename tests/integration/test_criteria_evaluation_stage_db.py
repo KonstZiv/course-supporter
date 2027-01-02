@@ -62,8 +62,6 @@ from course_supporter.homework.criteria_evaluation import (
 from course_supporter.homework.criteria_form import Criterion
 from course_supporter.homework.criteria_list_service import (
     CriteriaInForce,
-    CriteriaUnavailable,
-    UnavailableReason,
 )
 from course_supporter.homework.criteria_verdicts import (
     MAX_QUOTE_CHARS,
@@ -184,13 +182,11 @@ _ALL_STAND = _answer(_met("c1", _C1_QUOTE), _met("c2.p1", _P1_QUOTE), _not_met("
 class _Source:
     """The criteria source double: answers what the test says, counts asks."""
 
-    def __init__(self, answer: CriteriaInForce | CriteriaUnavailable) -> None:
+    def __init__(self, answer: CriteriaInForce | None) -> None:
         self._answer = answer
         self.asked: list[uuid.UUID] = []
 
-    async def get_or_compose(
-        self, authored_document_id: uuid.UUID
-    ) -> CriteriaInForce | CriteriaUnavailable:
+    async def in_force(self, authored_document_id: uuid.UUID) -> CriteriaInForce | None:
         self.asked.append(authored_document_id)
         return self._answer
 
@@ -1400,15 +1396,11 @@ class TestAListComposedAnewIsAnotherList:
 class TestWithoutAList:
     """Lock 6: no list — the revision is held, and nothing is asked."""
 
-    @pytest.mark.parametrize("reason", list(UnavailableReason))
     async def test_the_stage_freezes_without_a_call(
-        self,
-        db_session: AsyncSession,
-        submission: HomeworkSubmission,
-        reason: UnavailableReason,
+        self, db_session: AsyncSession, submission: HomeworkSubmission
     ) -> None:
         router = _Router()
-        source = _Source(CriteriaUnavailable(reason))
+        source = _Source(None)
 
         outcome = await _evaluate(db_session, router, submission, source=source)
 
@@ -1467,7 +1459,7 @@ class TestTheWaitingRevisionsAreContinued:
     async def test_no_list_continues_nothing(
         self, db_session: AsyncSession, submission: HomeworkSubmission
     ) -> None:
-        source = _Source(CriteriaUnavailable(UnavailableReason.COMPOSITION_FAILED))
+        source = _Source(None)
         with patch(self._RESUME, new=AsyncMock()) as resume:
             outcome = await self._evaluate_with_a_queue(db_session, submission, source)
 

@@ -217,6 +217,20 @@ in UTF-8, or it has hidden, control or text direction characters. Ask the studen
 and send it again. If a file inside an archive has such a name, the submission is accepted, and the
 check refuses it later and names that file: it is the one to rename, not the archive.
 
+## An assignment without criteria {#criteria-not-ready}
+
+The Mentor reviews work on a short assignment, an assignment or a project against criteria, and the
+author of the assignment has them composed. While there are none, or the author has just changed the
+assignment's text, a file submission (`POST /api/v1/homework/submit`) is refused. Nothing from the
+refused submission is saved, and nothing is charged.
+
+#### `criteria_not_ready` {#criteria_not_ready}
+
+**409** `{"code": "criteria_not_ready", "details": {}}`. The assignment takes no work for now. Tell
+the student that they can submit the work a little later, and the author that the assignment's
+criteria have to be composed (see [Put the list together](../authors/api.md#criteria-compose)). Then
+send the work again.
+
 ## A student's comment {#student-note}
 
 To a file submission (`POST /api/v1/homework/submit`, the `student_note` form field) and to answers to

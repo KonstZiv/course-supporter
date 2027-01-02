@@ -559,7 +559,7 @@ async def enqueue_criteria_composition(
 ) -> Job:
     """Create the Job that composes a task's criteria list and enqueue it.
 
-    DD-SP-DR: the author asks for the list before any student's submission does.
+    DD-SP-DR, M-71: only the author asks for the list.
     Helper-owns-commit (QQ5, as the siblings above): the durable Job row is
     committed BEFORE the ARQ dispatch, so a hot worker never reads a Job the
     database has not seen.
@@ -584,6 +584,10 @@ async def enqueue_criteria_composition(
     * ``content_hash`` and ``task_type`` — the version of the task the request
       was made for, so that the reading tells the failure of this version's
       request from that of an earlier text's.
+
+    What the caller has written in ``session`` is committed with the new job: so a
+    composition nobody carries out any more gives its place to this one
+    (``CriteriaEditService.close_lost``).
 
     Raises:
         sqlalchemy.exc.IntegrityError: another job of this task is in flight.

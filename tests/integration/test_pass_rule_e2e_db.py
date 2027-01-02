@@ -52,10 +52,7 @@ from course_supporter.homework.criteria_form import (
     criteria_to_document,
 )
 from course_supporter.homework.criteria_list_service import (
-    CriteriaInForce,
-    CriteriaUnavailable,
-    UnavailableReason,
-    load_in_force,
+    StoredCriteria,
 )
 from course_supporter.homework.criteria_verdicts import is_passed, score_percent
 from course_supporter.homework.judged_list import judged_author_musts, judged_layer
@@ -155,28 +152,6 @@ def _explanation(*, passed: bool) -> str:
         },
         ensure_ascii=False,
     )
-
-
-class _InForce:
-    """The criteria source: the list in force, read for real; no composing.
-
-    :func:`load_in_force` is the choice the criteria service makes over the
-    task's rows — the author's live edit for this version, else the model's
-    ready list. The service's own composing on a miss is the one thing left
-    out: the model's list is seeded ready.
-    """
-
-    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
-        self._session_factory = session_factory
-
-    async def get_or_compose(
-        self, authored_document_id: uuid.UUID
-    ) -> CriteriaInForce | CriteriaUnavailable:
-        async with self._session_factory() as session:
-            in_force = await load_in_force(session, authored_document_id)
-        if in_force is None:
-            return CriteriaUnavailable(UnavailableReason.COMPOSITION_FAILED)
-        return in_force
 
 
 @pytest.fixture()
@@ -329,7 +304,7 @@ async def _walk(
         await _run(
             session_factory,
             router,
-            _InForce(session_factory),  # type: ignore[arg-type]
+            StoredCriteria(session_factory),  # type: ignore[arg-type]
             webhook,
             tmp_path,
             submission_id=submission_id,

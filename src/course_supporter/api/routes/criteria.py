@@ -2,9 +2,9 @@
 
 Read the list — the model's, the author's edit, the one in force and the
 contradictions the model found — replace the edit whole, reset it, ask for the
-list to be composed before any student's submission does it or composed again
-(M-67), and keep the criteria of the task's earlier text; and the same reading
-and the same composition for a whole section at once. The author panel's
+list to be composed, or composed again (M-67), and keep the criteria of the
+task's earlier text; and the same reading and the same composition for a whole
+section at once. The author panel's
 criteria screen (course-supporter-ui, ``CriteriaEditorPage``) calls these same
 routes; an author may also use an HTTP client.
 
@@ -14,10 +14,9 @@ what lives here is HTTP: who may knock (``PrepDep`` — the author's scope, and
 only it), whose task it is, and how a refusal becomes a status code.
 
 The compose route composes nothing itself: it queues one ``criteria_composition``
-job, whose worker (``workers/criteria_compose.py``) calls the same
-``CriteriaListService`` a student's first submission calls, so the rules and the
-charge (``task_preparation``) are one. The author may use it or not; without it
-the first submission composes the list, as before.
+job, whose worker is ``workers/criteria_compose.py``. Nothing else composes a
+list, and until there is one the task takes no students' works (M-71,
+``homework/criteria_door.py``).
 
 A write that leaves a list in force puts back in the queue the students' works
 of the task that wait for one (task 09b, ``PRE-FLIGHT.md`` 9.2, entry 2) —
@@ -188,13 +187,11 @@ async def get_criteria(
     """The criteria of the task's current version: each layer apart.
 
     A task whose list is not composed yet answers **200**, not 404: this route
-    composes nothing. The list is composed by the first submission of a
-    student's work (``TASK.md`` section 9, decision 1) or by the author's
-    ``POST …/criteria/compose``, whichever asks first. The status says why
-    there is none —
-    ``awaiting_first_submission``, ``composing`` or ``not_composed`` with its
-    ``reason_code`` — beside how many works wait and a message saying what the
-    author can do (task 09b). Reading writes nothing.
+    composes nothing; the author's ``POST …/criteria/compose`` does, and until
+    then the task takes no works (``submissions_closed``). The status says why
+    there is none — ``awaiting_first_submission``, ``composing`` or
+    ``not_composed`` with its ``reason_code`` — beside how many works wait and
+    a message saying what the author can do (task 09b). Reading writes nothing.
     """
     await _require_tenant_task(session, document_id, tenant.tenant_id)
     try:
@@ -219,11 +216,10 @@ async def compose_criteria(
     ] = False,
     shown_price_units: ShownPrice = None,
 ) -> CriteriaViewResponse:
-    """Compose the task's criteria list now, before any student's submission does.
+    """Compose the task's criteria list: the only way one is composed (M-71).
 
-    The author may use this; without it the first submission composes the list.
-    The work is the same one — one composition per task version, charged to the
-    tenant as ``task_preparation`` — only earlier.
+    One composition per task version, charged to the tenant as
+    ``task_preparation``.
 
     * A list is in force: **200** with the body the reading returns; nothing is
       queued.
@@ -233,12 +229,14 @@ async def compose_criteria(
       one is stored, and stays if none is. The author's edit is not touched:
       it stays in force, and the new list is behind it until the edit is
       reset. Without a list in force ``again`` changes nothing.
-    * One is being composed already — by a submission, or by an earlier request
-      of this one: **202** with the current reading (``status = "composing"``);
-      nothing is queued. A claim whose claimer has been silent so long that a
-      submission would take it over (``claim_is_abandoned``, the service's own
-      rule) is not "being composed": the request queues the work, which takes
-      the claim over by the same road a submission does.
+    * One is being composed already, by an earlier request: **202** with the
+      current reading (``status = "composing"``); nothing is queued. A
+      composition nobody carries out any more — its claim is silent, its job is
+      past its time (``claim_is_abandoned``, ``composition_is_lost``) — is not
+      "being composed": the request closes it and queues a new one in its place,
+      unless it has come back meanwhile. The units in the reserves such
+      compositions left — of this text of the task or of an earlier one — are
+      the author's to spend on this request: they count as available.
     * Otherwise, if the author can pay for it, one composition is queued and
       the answer is **202** with
       ``status = "composing"``. It is truthful at once, not after the worker
@@ -248,8 +246,9 @@ async def compose_criteria(
       below the price P gets **402** ``{"code": "insufficient_units",
       "details": {"price_units", "available_units", "missing_units"}}`` — the
       body of a submission's refusal — and nothing is queued. An author with
-      credit, or charging off, is not checked. The composition a student's
-      submission starts has no threshold, as before.
+      credit, or charging off, is not checked; nor is a list already paid for
+      that was never stored, its worker killed in between: nothing more is
+      charged for it.
     * P is also the most an author without credit is charged: the job keeps the
       price of this request and both the reserve and the charge stop at it,
       though the work may start later, at a higher one. It changes with what
@@ -286,12 +285,16 @@ async def compose_criteria(
         raise _task_busy(document_id)
     try:
         await service.require_units_to_compose(
-            document_id, ask.view, shown_price_units=shown_price_units
+            document_id, ask, shown_price_units=shown_price_units
         )
     except UnitsRefusedError as exc:
         raise HTTPException(status_code=402, detail=exc.detail_body()) from exc
     except PriceChangedError as exc:
         raise HTTPException(status_code=409, detail=exc.detail_body()) from exc
+    if not await service.close_lost(document_id, ask.left):
+        # The composition taken for lost has come back: it is the one under way.
+        await session.rollback()
+        return _response(await service.read(document_id))
     try:
         await enqueue_criteria_composition(
             redis=arq,
@@ -480,8 +483,9 @@ async def compose_section_criteria(
       queued. Pressed again, it queues nothing twice; with nothing to compose,
       ``queued`` is empty.
     * **402** ``insufficient_units`` when the author cannot cover the whole
-      sum: nothing is queued. Where a price is unknown, the sum of the others
-      is checked. An author with credit, or charging off, is not checked.
+      sum: nothing is queued. Where a price is unknown, or already paid, the
+      sum of the others is checked. An author with credit, or charging off, is
+      not checked.
     * **409** ``price_changed`` when ``shown_price_units`` — the sum the author
       saw — is below the present one, or the present one is unknown because one
       of the chosen tasks has no price (``price_units: null``): nothing is
@@ -510,6 +514,11 @@ async def compose_section_criteria(
     wanted = [(task.document.id, task) for task in chosen]
     queued: dict[uuid.UUID, SectionTask] = {}
     for document_id, task in wanted:
+        if not await service.close_lost(document_id, task.left):
+            # The composition taken for lost has come back.
+            await session.rollback()
+            skipped[document_id] = SkipReason.COMPOSING
+            continue
         try:
             await enqueue_criteria_composition(
                 redis=arq,

@@ -27,8 +27,6 @@ from course_supporter.criteria_kinds import CriteriaLayer
 from course_supporter.homework.criteria_form import Criterion
 from course_supporter.homework.criteria_list_service import (
     CriteriaInForce,
-    CriteriaUnavailable,
-    UnavailableReason,
 )
 from course_supporter.homework.review_config import get_mentor_review_config
 from course_supporter.homework.review_graph import MentorReviewService
@@ -44,21 +42,14 @@ from course_supporter.storage.orm import (
 pytestmark = pytest.mark.requires_db
 
 
-_NO_LIST = CriteriaUnavailable(UnavailableReason.TASK_NOT_READY)
-
-
 class _FakeCriteria:
-    """Stands in for CriteriaListService — a fixed list in force, or none."""
+    """Stands in for StoredCriteria — a fixed list in force, or none."""
 
-    def __init__(
-        self, listed: CriteriaInForce | CriteriaUnavailable = _NO_LIST
-    ) -> None:
+    def __init__(self, listed: CriteriaInForce | None = None) -> None:
         self.listed = listed
         self.last_id: uuid.UUID | None = None
 
-    async def get_or_compose(
-        self, authored_document_id: uuid.UUID
-    ) -> CriteriaInForce | CriteriaUnavailable:
+    async def in_force(self, authored_document_id: uuid.UUID) -> CriteriaInForce | None:
         self.last_id = authored_document_id
         return self.listed
 
@@ -146,7 +137,7 @@ def _service(
     return MentorReviewService(
         session=session,
         agent=agent,  # type: ignore[arg-type]
-        criteria_service=criteria,  # type: ignore[arg-type]
+        criteria_source=criteria,  # type: ignore[arg-type]
         config=get_mentor_review_config(),
     )
 
@@ -195,7 +186,7 @@ class TestAssembly:
         # No criteria available -> 1A got an empty list and the result says
         # why; degrade, no crash (task 08, decision 7).
         assert agent.calls["node_course"]["criteria"] == []
-        assert output.review_result.criteria_unavailable == "task_not_ready"
+        assert output.review_result.criteria_unavailable == "not_composed"
 
     async def test_the_list_in_force_reaches_1a_as_weighted_pairs(
         self,

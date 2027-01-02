@@ -235,7 +235,7 @@ class _Replies:
 class _Criteria:
     """The criteria source double: the list in force, always."""
 
-    async def get_or_compose(self, authored_document_id: uuid.UUID) -> CriteriaInForce:
+    async def in_force(self, authored_document_id: uuid.UUID) -> CriteriaInForce:
         return CriteriaInForce(
             criteria=_CRITERIA, layer=CriteriaLayer.MODEL, source_id=uuid.uuid4()
         )

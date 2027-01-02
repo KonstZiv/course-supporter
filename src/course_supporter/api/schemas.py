@@ -1398,8 +1398,8 @@ class CriteriaViewResponse(BaseModel):
     status: CriteriaStatus = Field(
         description=(
             "``ready`` — a list is in force; ``awaiting_first_submission`` — none "
-            "yet, and no student's work waits for one: it is composed after the "
-            "first submission; ``composing`` — one is being composed now; "
+            "yet, and no student's work waits for one: it is composed when the "
+            "author asks; ``composing`` — one is being composed now; "
             "``not_composed`` — none, though works wait for one or the last "
             "attempt failed: ``reason_code`` says why."
         )
@@ -1490,7 +1490,8 @@ class CriteriaViewResponse(BaseModel):
             "button and the most that is charged for a list asked for now "
             "(an author with credit is charged the fact) — priced also while "
             "the author's account is not charged; null when it cannot be "
-            "priced."
+            "priced. A list already paid for and never stored, its worker "
+            "killed in between, has no threshold: nothing more is charged."
         )
     )
     charging_enabled: bool = Field(
@@ -1553,7 +1554,8 @@ class SectionCompositions(BaseModel):
         description=(
             "The sum of the tasks' prices: the threshold of the button and the "
             "most that is charged for the lists asked for now; null when one "
-            "of them cannot be priced."
+            "of them cannot be priced. A task already paid for whose list was "
+            "never stored is not in the threshold."
         )
     )
 
@@ -1563,7 +1565,11 @@ class SectionCriteriaResponse(BaseModel):
 
     tasks: list[SectionTaskCriteria]
     missing: SectionCompositions = Field(
-        description="Tasks without criteria that can be composed now."
+        description=(
+            "Tasks without criteria that can be composed now; not those whose "
+            "last attempt ended in a way a repeat does not help "
+            "(``limit_reached``, ``composition_error``)."
+        )
     )
     changed: SectionCompositions = Field(
         description=(
@@ -1575,7 +1581,13 @@ class SectionCriteriaResponse(BaseModel):
     composing: int = Field(ge=0, description="Lists being composed now.")
     charging_enabled: bool
     available_units: int | None = Field(
-        description="What the author has; null while the account is not charged."
+        description=(
+            "What the author has for either button. The units a lost composition "
+            "left in its reserve count only for the button that would replace it, "
+            "so where the two numbers differ this is the smaller one; a button "
+            "with nothing to compose has none. The exact number for a button is "
+            "in the body of its 402. Null while the account is not charged."
+        )
     )
 
 
@@ -3865,6 +3877,12 @@ class PortalMaterialItem(BaseModel):
         description="The score that passes this task, whole percent. A test: the "
         "pass mark of its latest published version, null when its author set "
         "none. Null for a material.",
+    )
+    accepts_submissions: bool = Field(
+        default=True,
+        description="False when the task takes no works yet, because its author has "
+        "not had its criteria composed: show no form, and say so — a submission is "
+        "refused with 409 ``criteria_not_ready``. True for every other document.",
     )
     has_required_criteria: bool = Field(
         default=False,

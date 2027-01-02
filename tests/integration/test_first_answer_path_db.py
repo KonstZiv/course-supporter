@@ -165,7 +165,7 @@ async def _run(
             return_value=_PortDouble(),
         ),
         patch(
-            "course_supporter.homework.criteria_evaluation.build_criteria_list_service",
+            "course_supporter.homework.criteria_evaluation.StoredCriteria",
             return_value=source,
         ),
         patch("course_supporter.homework.webhook.deliver_webhook", new=_webhook()),

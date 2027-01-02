@@ -322,7 +322,7 @@ def _body_doubles(world: dict[str, Any]) -> Iterator[None]:
             return_value=_PortDouble(),
         ),
         patch(
-            "course_supporter.homework.criteria_evaluation.build_criteria_list_service",
+            "course_supporter.homework.criteria_evaluation.StoredCriteria",
             return_value=_ListSource(world["in_force"]),
         ),
         patch(

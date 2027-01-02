@@ -10,7 +10,7 @@ are works that started while an estimate was priced by the hour — off-peak, at
 half the price — and ended after the platform's tariff came.
 
 The same rule through the real work: the Methodist's job
-(``test_billing_node_summary_db``) and a composition a submission starts
+(``test_billing_node_summary_db``) and a composition whose job has no price
 (``test_criteria_compose_worker_db``).
 
 Requires ``docker compose up -d``; run with ``--run-db``.

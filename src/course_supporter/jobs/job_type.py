@@ -76,8 +76,8 @@ class JobType(StrEnum):
     # in-flight idempotency index keys on the subject. Added to both DB CHECKs
     # by task_reference_key.
     KEY_EXPLANATION = "key_explanation"
-    # DD-SP-DR: the author's own request to compose a task's criteria list
-    # before the first submission does. Subject = the task (authored_document);
+    # DD-SP-DR: the author's own request to compose a task's criteria list —
+    # since M-71 the only way one is composed. Subject = the task (authored_document);
     # added to both DB CHECKs by criteria_composition_jobtype.
     CRITERIA_COMPOSITION = "criteria_composition"
     # Task 13b, step 1: the administrator's marking of a stored criteria list

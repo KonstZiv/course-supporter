@@ -96,7 +96,7 @@ Below messages that advise "write to us", and on the "Help (Довідка)" pag
 
 After you press it, the address and the buttons "Copy the address (Скопіювати адресу)" and "Copy the email text (Скопіювати текст листа)" appear below the button: you need them if your mail program did not open — then write the email yourself, pasting the copied text. On the "Help" page, the address and these buttons are visible straight away.
 
-Messages about an assignment's list of criteria sometimes contain the words "contact the system administrator" («зверніться до адміністратора системи») — it is the same platform administrator. There is no button next to these messages, so write to the address yourself.
+If a message about an assignment's criteria asks you to write to us («Напишіть нам, будь ласка, — розберемося.»), write to the same address of the platform administrator.
 
 ### What to add to the email {#contact-letter}
 

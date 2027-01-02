@@ -297,7 +297,7 @@ async def _walk(
             return_value=port or _PortDouble(),
         ),
         patch(
-            "course_supporter.homework.criteria_evaluation.build_criteria_list_service",
+            "course_supporter.homework.criteria_evaluation.StoredCriteria",
             return_value=source,
         ),
         patch(
@@ -590,8 +590,7 @@ class TestLockAEndToEnd:
                     return_value=port,
                 ),
                 patch(
-                    "course_supporter.homework.criteria_evaluation"
-                    ".build_criteria_list_service",
+                    "course_supporter.homework.criteria_evaluation.StoredCriteria",
                     return_value=_ListSource(task_world["in_force"]),
                 ),
                 patch("course_supporter.homework.webhook.deliver_webhook", new=webhook),
@@ -710,8 +709,7 @@ class TestLockBFundsPort:
                 return_value=port,
             ),
             patch(
-                "course_supporter.homework.criteria_evaluation."
-                "build_criteria_list_service",
+                "course_supporter.homework.criteria_evaluation.StoredCriteria",
                 return_value=_ListSource(task_world["in_force"]),
             ),
             patch("course_supporter.homework.webhook.deliver_webhook", new=_webhook()),

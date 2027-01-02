@@ -4,6 +4,7 @@ language: en
 role: reference
 error_codes:
   - TEST_ANSWERS_REQUIRED
+  - criteria_not_ready
   - TEST_FORM_UNAVAILABLE
   - NOT_A_TEST_TASK
   - TEST_VERSION_CHANGED
@@ -66,7 +67,7 @@ keywords:
   - comment
   - criteria
   - replies
-last_updated: 2026-12-30
+last_updated: 2026-12-31
 ---
 
 # Error codes
@@ -93,6 +94,12 @@ is saved.
 | [`TEST_VERSION_CHANGED`](../api/index.md#TEST_VERSION_CHANGED) | 409 | the test changed while the student was answering | read the test again and answer the new version |
 | [`TEST_NOT_READY`](../api/index.md#TEST_NOT_READY) | 409 | **not issued for tests created in the system**: a published version always has correct answers | if the platform already handles the code — try later |
 | [`ANSWERS_DO_NOT_MATCH_TEST`](../api/index.md#ANSWERS_DO_NOT_MATCH_TEST) | 422 | a question or option is named that the test does not have | compare the answers with the reading of the test and send the labels exactly as the structure route showed them |
+
+## Submitting work as a file
+
+| code | status | reason | what to do |
+|---|---|---|---|
+| [`criteria_not_ready`](../api/index.md#criteria_not_ready) | 409 | the author has not composed the assignment's criteria yet, or has just changed its text | tell the student that they can submit the work a little later, and the author to compose the criteria |
 
 ## A student's comment on a submission
 

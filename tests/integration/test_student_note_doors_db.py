@@ -61,6 +61,7 @@ from course_supporter.storage.orm import (
 )
 from course_supporter.storage.test_object_repository import TestObjectRepository
 from tests._helpers.course_node_factory import make_root_course_node
+from tests._helpers.criteria import give_criteria
 
 pytestmark = pytest.mark.requires_db
 
@@ -115,7 +116,7 @@ async def _file_task(session: AsyncSession, node: CourseNode) -> AuthoredDocumen
             status="ready",
         )
     )
-    await session.flush()
+    await give_criteria(session, document)
     return document
 
 

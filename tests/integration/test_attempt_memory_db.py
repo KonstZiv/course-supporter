@@ -331,7 +331,7 @@ async def _run(
             return_value=_PortDouble(),
         ),
         patch(
-            "course_supporter.homework.criteria_evaluation.build_criteria_list_service",
+            "course_supporter.homework.criteria_evaluation.StoredCriteria",
             return_value=source,
         ),
         patch("course_supporter.homework.webhook.deliver_webhook", new=_webhook()),
@@ -574,10 +574,10 @@ class _Criteria:
     """The criteria source double: one list in force, at a fixed address."""
 
     def __init__(self, in_force: CriteriaInForce) -> None:
-        self.in_force = in_force
+        self._listed = in_force
 
-    async def get_or_compose(self, authored_document_id: uuid.UUID) -> CriteriaInForce:
-        return self.in_force
+    async def in_force(self, authored_document_id: uuid.UUID) -> CriteriaInForce:
+        return self._listed
 
 
 @pytest.fixture()

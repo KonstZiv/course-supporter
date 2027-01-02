@@ -174,6 +174,19 @@ def no_own_feedback() -> Iterator[None]:
         yield
 
 
+@pytest.fixture(autouse=True)
+def task_has_criteria() -> Iterator[None]:
+    """Every task of this module has its criteria (M-71).
+
+    The session is a mock and holds no list to find; the door itself is tested
+    on a database (``test_submissions_need_criteria_db.py``).
+    """
+    with patch(
+        "course_supporter.homework.criteria_door.has_list_in_force", return_value=True
+    ):
+        yield
+
+
 @pytest.fixture()
 def mock_session() -> AsyncMock:
     session = AsyncMock()

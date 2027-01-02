@@ -20,7 +20,7 @@ This page describes how everything works as of January 2027. The platform is dev
 
 ## When and how to run it {#when}
 
-Run the Methodist when all materials, assignments and tests have been uploaded to the course and all materials are in the "Ready (Готово)" state. The Methodist silently skips materials that are still being processed or have an error, and when they finish processing, the section description becomes outdated. The Methodist does not read tests at all. The Methodist's work also uses units from your package ([Costs and history](costs-history.md#what-you-pay)), so do not run it too early: to take changes into account, you will have to run it again, and that costs units too. And run it before you add students: the Mentor reviews work submitted before the Methodist against the assignment text and the guide, but without the section description.
+Run the Methodist when all materials, assignments and tests have been uploaded to the course and all materials are in the "Ready (Готово)" state. The Methodist silently skips materials that are still being processed or have an error, and when they finish processing, the section description becomes outdated. The Methodist does not read tests at all. The Methodist's work also uses units from your package ([Costs and history](costs-history.md#what-you-pay)), so do not run it too early: to take changes into account, you will have to run it again, and that costs units too. And run it before you compose the criteria: against criteria composed before the Methodist, the Mentor reviews work without the section description.
 
 Right-click the course card and choose "Generate description (Згенерувати опис)" (below the item's name it says "Layer 3 (Шар 3)"). Starting from the course card covers the whole course; starting from a section card — that section and everything below it.
 
@@ -121,9 +121,9 @@ The "Compare with the previous version (Порівняти з попереднь
 
 ## When an edit of the description reaches the review {#timing}
 
-The Mentor reviews work against the assignment's list of criteria — for assignments of all types, including a project. The list is put together separately for each assignment — from the text of the assignment itself, the section's guide, four fields of the description ("Description", "Learning objectives", "Success criteria", "Common mistakes") and the core concepts of the section and the course — with the first submitted piece of work, and it is shared by all students. An edit of the description after that no longer reaches the list. More — [Assignments](tasks.md#criteria). The other description fields do not affect the review.
+The Mentor reviews work against the assignment's list of criteria — for assignments of all types, including a project. The list is put together separately for each assignment — from the text of the assignment itself, the section's guide, four fields of the description ("Description", "Learning objectives", "Success criteria", "Common mistakes") and the core concepts of the section and the course — when you press "Compose criteria (Скласти критерії)" on the "Criteria (Критерії)" screen, and it is shared by all students. An edit of the description after that does not reach the list by itself. More — [Assignments](tasks.md#criteria). The other description fields do not affect the review.
 
-So get these fields right before students — or you yourself, on behalf of a test student — start submitting work.
+So get these fields right before you compose the criteria.
 
 ## Running the Methodist again {#rerun}
 
@@ -135,7 +135,7 @@ In a rewritten section:
 - the approval is removed, and the description is a "Draft" again;
 - the previous version remains only for comparison; it cannot be restored.
 
-If students have already submitted work for an assignment of this section, the new description does not reach the review by itself: the assignment's list of criteria has already been put together. It is updated when the assignment itself changes; otherwise, correct the list on the "Criteria (Критерії)" screen ([Assignments](tasks.md#criteria)).
+If the assignment's list of criteria has already been composed, the new description does not reach the review by itself. Compose the list again or correct it on the "Criteria (Критерії)" screen ([Assignments](tasks.md#criteria)).
 
 The change goes upwards. If you added a material to a lesson, the descriptions of the lesson, the block above it and the whole course become outdated — and all three will be rewritten. Your edits in the lesson description do not get into the descriptions of the block and the course: those are written from what the Methodist wrote.
 

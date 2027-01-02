@@ -7,12 +7,13 @@ Purpose:
     of BIL-D: a row that fails to be written does not stop the action it
     describes.
 
-    The review's estimate row also gives a cap of its charge, beside the price
-    the doors took the work at (:mod:`course_supporter.billing.charging`). When its
-    row is not written, the charge is capped by the price the doors took the
-    work at, else from the reserve
+    The estimate row also gives a cap of the action's charge
+    (:func:`course_supporter.billing.charging.shown_price_units`), unless the
+    caller that ends the action names its price. When the row is not written,
+    a student's review is charged at most the price the doors took the work
+    at, and any other action is capped from the reserve
     (:func:`course_supporter.billing.charging.price_from_reserve`, WARNING
-    ``billing_review_cap_from_reserve``).
+    ``billing_cap_from_reserve``).
 
 The rule, in code:
     * the computation and the write run inside one ``try``; any exception —
@@ -154,12 +155,12 @@ async def record_estimate(
     one, no session factory is known, or something failed — logged as
     ``cost_estimate_failed`` with the key, and swallowed.
 
-    The review's estimate row also gives a cap of its charge, beside the price
-    the doors took the work at (:mod:`course_supporter.billing.charging`). A row that
-    fails to be written does not stop the action, and the charge is then
-    capped by the price the doors took the work at, else from the reserve
+    The estimate row also gives a cap of the action's charge, as the module's
+    docstring says. A row that fails to be written does not stop the action,
+    and the charge is then capped without it: for a student's review by the
+    price the doors took the work at, else from the reserve
     (:func:`course_supporter.billing.charging.price_from_reserve`, WARNING
-    ``billing_review_cap_from_reserve``).
+    ``billing_cap_from_reserve``).
     """
     log = logger.bind(action_key=action_key)
     try:

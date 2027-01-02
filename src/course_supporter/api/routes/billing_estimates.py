@@ -71,6 +71,7 @@ from course_supporter.api.schemas import (
 )
 from course_supporter.auth.context import StudentContext, TenantContext
 from course_supporter.auth.scopes import require_scope
+from course_supporter.billing import charging
 from course_supporter.billing.estimates import (
     key_explanation_task_chars,
     node_summary_e_usd,
@@ -81,6 +82,7 @@ from course_supporter.billing.kinds import ActionKind
 from course_supporter.billing.quotes import (
     Quote,
     SentArchive,
+    author_price_quote,
     author_quote,
     review_quote,
 )
@@ -629,22 +631,25 @@ async def estimate_key_explanation(
     Priced on what the worker will show the model for the version the author
     asks for now (:func:`_key_explanation_input`), by the worker's own rule
     (:func:`~course_supporter.billing.estimates.key_explanation_task_chars`):
-    the price shown is the E the worker reserves.
+    the E of the price is the E the worker reserves for. The price is no more
+    than can be charged (:func:`~.charging.key_explanation_price`), and the
+    start needs the same.
     """
     task = await session.get(AuthoredDocument, document_id)
     if task is None or task.deleted_at is not None:
         raise HTTPException(status_code=404, detail=_NOT_FOUND)
     root_id = await _course_root_of_node(session, tenant.tenant_id, task.course_node_id)
     text, answers = await _key_explanation_input(session, task)
-    quote = await author_quote(
+    e_usd = preparation_e_usd(
+        kind="key_explanation",
+        task_chars=key_explanation_task_chars(text, answers),
+    )
+    quote = await author_price_quote(
         session,
         action_kind=ActionKind.TASK_PREPARATION,
         tenant_id=tenant.tenant_id,
         course_node_id=root_id,
-        e_usd=preparation_e_usd(
-            kind="key_explanation",
-            task_chars=key_explanation_task_chars(text, answers),
-        ),
+        price_units=None if e_usd is None else charging.key_explanation_price(e_usd),
     )
     return _author_response(quote)
 

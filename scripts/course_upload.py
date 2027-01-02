@@ -917,11 +917,11 @@ class Work:
             units, usd = units + found.units, usd + found.usd
             seconds += found.video_sec
             note = " (публікація тесту окремо)" if material.is_test else ""
-            cost = f"орієнтовна собівартість ${found.usd:.3f}"
+            cost = f"≈ ${found.usd:.3f} за тарифом платформи"
             self.say(f"{head}: {found.units} юнітів, {cost}{note}")
         self.say(
             f"Разом нових: {len(new)}; {units} юнітів, "
-            f"орієнтовна собівартість ${usd:.2f}; "
+            f"≈ ${usd:.2f} за тарифом платформи; "
             f"не ввійшло в суму матеріалів: {unpriced}"
         )
         if seconds:

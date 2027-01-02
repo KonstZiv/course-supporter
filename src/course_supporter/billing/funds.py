@@ -379,7 +379,7 @@ class LedgerFundsPort:
                 session,
                 action_kind=ActionKind.TASK_PREPARATION,
                 payer=payer,
-                price_units=charging.price_of(e_usd),
+                price_units=charging.key_explanation_price(context.expected_usd),
                 own_action=not context.requested_by_submission,
                 lock=True,
             )
@@ -403,7 +403,7 @@ class LedgerFundsPort:
         actual_usd: float,
         outcome: SubmissionOutcome = SubmissionOutcome.COMPLETED,
     ) -> None:
-        """Settle the work's fact, or release everything when it failed."""
+        """Settle the work's fact, at most its price, or release it when it failed."""
         key = self._version_key(context)
         async with self._session_factory() as session:
             if outcome is SubmissionOutcome.FAILED:
@@ -420,6 +420,9 @@ class LedgerFundsPort:
                     tenant_id=context.tenant_id,
                     course_node_id=task.course_root_id if task is not None else None,
                     student_id=None,
+                    agreed_price_units=charging.key_explanation_price(
+                        context.expected_usd
+                    ),
                 )
             await session.commit()
 
@@ -732,10 +735,11 @@ async def preparation_started(
     ``price_cap_units`` — the price the author agreed to when they asked for
     the work (M-67): the reserve is then ``min(2E, that price, available)``,
     and the end charges an author without credit no more than it, even if the
-    work starts hours later, in the models' peak hours. The end needs it apart
+    models' prices rose before the work started. The end needs it apart
     from the reserve: a start that finds the reserve of an earlier one, lost
-    before its end, keeps that reserve, however high. None — nobody was shown
-    a price: a preparation a submission started.
+    before its end, keeps that reserve, however high. None — nobody pressed a
+    button: a preparation a submission started, charged at most the price of
+    its estimate row (``charging._charge_cap``).
     """
     if not charging.charging_possible():
         return None

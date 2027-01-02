@@ -150,9 +150,20 @@ Once:
     commits them with ``reviewing``. A run re-entered after that commit — the
     worker died before the delivery — finds ``dedup_of`` in the receipt and is
     told the number without anything being copied again; the body goes on to
-    the delivery. A revision continued from a checkpoint is past this point:
-    the body asks only on a run with no checkpoint, before the funds port was
-    ever asked for it.
+    the delivery.
+
+A revision that is continued (one charge for the same work):
+    A revision held for units, or left by a worker that died, may find that the
+    same work was reviewed for pay while it waited. With no stage behind it, it
+    is asked about as on a first run, before the funds question, and a reserve
+    it already holds goes back with the copy. With stages behind it, its review
+    is finished — what they found is its own, and a copy would throw it away —
+    and the body asks :func:`note_paid_elsewhere` before the end: the same rule,
+    so a reply that waits, a new version or another language is a paid review
+    here too. What it finds is kept in the receipt
+    (:data:`PAID_ELSEWHERE_RECEIPT_KEY`), so a run re-entered before its reserve
+    went back does not charge it. :func:`owes_nothing` reads both keys, and is
+    what the settlement asks.
 
 Not repeated:
     * a type whose adapter answers ``dedup_enabled`` ``False`` — a test, every
@@ -191,7 +202,11 @@ Interface:
     again, or ``None``.
     :func:`repeat_unchanged_review` — what the body calls: the lookup, the
     copy and the receipt; returns the number repeated, or ``None``.
-    :data:`DEDUP_RECEIPT_KEY` — the receipt's key.
+    :func:`note_paid_elsewhere` — for a review a continuation finished itself:
+    was the same work already reviewed for pay; written to the receipt.
+    :func:`owes_nothing` — whether a submission's end charges nothing.
+    :data:`DEDUP_RECEIPT_KEY`, :data:`PAID_ELSEWHERE_RECEIPT_KEY` — the
+    receipt's keys.
 """
 
 from __future__ import annotations
@@ -245,8 +260,11 @@ if TYPE_CHECKING:
 
 __all__ = [
     "DEDUP_RECEIPT_KEY",
+    "PAID_ELSEWHERE_RECEIPT_KEY",
     "UnchangedAttempt",
     "find_unchanged_attempt",
+    "note_paid_elsewhere",
+    "owes_nothing",
     "repeat_unchanged_review",
     "same_work_reaches_the_new_path",
 ]
@@ -255,6 +273,12 @@ logger = structlog.get_logger(__name__)
 
 DEDUP_RECEIPT_KEY: Final = "dedup_of"
 """The receipt's key for the number of the attempt whose review was repeated."""
+
+PAID_ELSEWHERE_RECEIPT_KEY: Final = "paid_elsewhere"
+"""The receipt's key for the submission under which the same work was paid for.
+
+On a review a continuation finished itself: not a copy, so never beside
+:data:`DEDUP_RECEIPT_KEY`, whose readers look for a source of the verdicts."""
 
 _REMARK_SECTIONS: Final = ("fixed", "new_remarks", "open", "broken")
 """The sections of a review that hold remarks, and so course links
@@ -419,6 +443,39 @@ async def find_unchanged_attempt(
     read as no match (:func:`_in_a_savepoint`).
     """
     return await _in_a_savepoint(session, submission_id, partial(_find, config=config))
+
+
+async def note_paid_elsewhere(
+    session: AsyncSession,
+    submission_id: uuid.UUID,
+    *,
+    config: PathConfig,
+) -> None:
+    """Write to the receipt that the same work was reviewed for pay meanwhile.
+
+    For a continuation whose stages are behind it, called before its status
+    becomes an attempt's: from then on this review is itself the source of
+    later copies. Nothing found, nothing written — the review is charged as
+    usual; so it is when the lookup fails (:func:`find_unchanged_attempt`).
+    Flushed for the caller to commit.
+    """
+    source = await find_unchanged_attempt(session, submission_id, config=config)
+    if source is None:
+        return
+    await HomeworkRepository(session).store_paid_elsewhere(
+        submission_id, source_id=source.submission_id
+    )
+    logger.info(
+        "attempt_paid_elsewhere",
+        submission_id=str(submission_id),
+        source_submission_id=str(source.submission_id),
+    )
+
+
+async def owes_nothing(session: AsyncSession, submission_id: uuid.UUID) -> bool:
+    """Does this submission's end charge nothing: a copy, or work already paid for?"""
+    receipt = await _receipt_of(session, submission_id) or {}
+    return DEDUP_RECEIPT_KEY in receipt or PAID_ELSEWHERE_RECEIPT_KEY in receipt
 
 
 async def _in_a_savepoint[T](

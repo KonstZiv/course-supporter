@@ -9,7 +9,7 @@ keywords:
   - assignments
   - project
   - test
-last_updated: 2026-12-30
+last_updated: 2026-12-31
 ---
 
 # The course in the portal
@@ -22,9 +22,12 @@ The course page shows the lessons in the order in which the author laid them out
 
 A lesson is made of steps: videos, texts, presentations, tests and assignments. Above each step you see its number and kind, for example "Step 3 of 14. Presentation". The "Next" button leads to the next step, "Back" to the previous one. On a computer all the steps of the lesson are listed on the left. On a phone the "All 14 lesson steps" button below the name of the step opens them.
 
-If you reload the page, you stay at the same step and in the same place. What you have begun does not disappear either: the comment to your work and the ticks in a test will wait for you while the tab is open. Only the files, please, choose again, and a video will start from the beginning.
+The portal shows what you have already done. A material you have opened says "opened", a test or an assignment says "passed", and the number of the step turns green. At the top of the lesson you see how many steps are done. Optional tasks are not counted, and if a lesson has several projects, one is enough.
+
+If you reload the page, you stay at the same step and in the same place. What you have begun does not disappear either: the comment to your work and the ticks in a test will wait for you while the tab is open. A video goes on from where you stopped: press "Play video". Only the files, please, choose again.
 
 - Texts are read right in the portal. Slides are turned with the arrows below the slide.
+- The "Full screen" button leaves only the material on the screen: it is easier to look at slides and read notes that way. The "Exit full screen" button takes you back to the lesson.
 - A YouTube video starts only after you press "Play video": only then does your browser contact YouTube's (Google's) servers.
 - If the portal cannot show a format, press "Download" — the file will open on your device.
 

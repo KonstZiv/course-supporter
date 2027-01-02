@@ -64,7 +64,9 @@ The dearest single attempt across the ladder, from the model registry
 
 Rounded up to $0.08. It is a ceiling for ONE attempt, the same meaning the path
 stages' ``money_usd`` carries (``config/submission_paths.yaml``), not a budget
-for the whole ladder: the port is asked once, before the first paid call.
+for the whole ladder: the port is asked once, before the first paid call. It
+caps the reserve, so the author is shown, and needs to start, no more than it
+(``billing.charging.key_explanation_price``).
 
 Not calibrated (no spike). The first live run is the data that will correct it;
 the rates are the registry's and move with it.

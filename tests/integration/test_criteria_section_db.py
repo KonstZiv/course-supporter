@@ -860,8 +860,8 @@ class TestThePriceShown:
         queue: MagicMock,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """Pressed off-peak with exactly the sum on the account; the queue gets to
-        the tasks in the peak, and each costs more than its price."""
+        """Pressed with exactly the sum on the account; the models' prices rise
+        before the queue gets to the tasks, and each costs more than its price."""
         monkeypatch.setattr(work, "FACT", "0.20")  # 180 units
         node_id, tasks = await _section(session_factory, world, tasks=3)
         # The prices differ: the second task is in a section with a guide.
@@ -870,7 +870,7 @@ class TestThePriceShown:
         )
         await _guide(session_factory, world, nested, text="а" * 20_000)
         tasks = [*tasks, guided]
-        work._at(monkeypatch, work._OFF_PEAK)
+        work._the_models_are(monkeypatch, work._CHEAP)
         shown = await _get(client, node_id)
         prices = [row["compose_price_units"] for row in shown["tasks"]]
         account = await routes._author_account(session_factory, world)
@@ -883,7 +883,7 @@ class TestThePriceShown:
             shown_price_units=shown["missing"]["price_units"],
         )
         assert pressed.status_code == 202, pressed.text
-        work._at(monkeypatch, work._PEAK)
+        work._the_models_are(monkeypatch, work._DEAR)
         dearer = await _get(client, node_id)
         for task_id in tasks:
             composer: Any = work._PaidComposer(session_factory)

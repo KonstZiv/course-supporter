@@ -1,9 +1,9 @@
 """Load and check ``config/cost_estimate.yaml`` — the shadow estimate's settings.
 
-The file holds the operator's parameters (margin, units per dollar, the peak
-guard) and the typical sizes the estimate assumes for every step it prices.
-Every size carries ``calibrated: false`` until a calibration report has
-measured it; an estimate that used one says so (``uncalibrated``).
+The file holds the operator's parameters (margin, units per dollar) and the
+typical sizes the estimate assumes for every step it prices. Every size carries
+``calibrated: false`` until a calibration report has measured it; an estimate
+that used one says so (``uncalibrated``).
 
 The shape is checked when the file is read, as for the other config files. A
 setting that is missing for a step the estimate meets fails the ESTIMATE, not
@@ -112,7 +112,6 @@ class EstimateSettings(_Frozen):
 
     margin: Decimal = Field(ge=0)
     units_per_usd: Decimal | None = Field(default=None, gt=0)
-    guard_minutes: int = Field(ge=0, le=24 * 60)
     typical_submission: TypicalSubmissionSettings
     review: dict[str, StepSettings]
     task_preparation: dict[str, StepSettings]

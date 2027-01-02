@@ -9,7 +9,7 @@ keywords:
   - subsection
   - section menu
   - order of sections
-last_updated: 2026-12-15
+last_updated: 2027-01-01
 ---
 
 # Course structure
@@ -63,7 +63,7 @@ flowchart LR
 
 To keep it readable, materials are shown only in lecture 1, practical session 1 and the project; in the other sections they are the same.
 
-The course is taken in this order: lecture 1 (video, presentation, test, assignment), lecture 2, lecture 3, practical session 1, lecture 4, …, practical session 3, project. This order is set by two rules: sections of the same level go in the order you created them, and the materials of a section go in the order they were uploaded, and they come before its subsections.
+The course is taken in this order: lecture 1 (video, presentation, test, assignment), lecture 2, lecture 3, practical session 1, lecture 4, …, practical session 3, project. This order is set by two rules: sections of the same level go in the order you created them, and the materials of a section go in the order you see in the section panel, and they come before its subsections.
 
 This determines where to put things. A practical session or a project is a section that is itself a learning block of one lesson and carries its own assignment. You can create it either as a subsection of the topic after the lectures, or as a section on the same level as the topics: the order of taking the course will be the same, because it is set by the place in the tree. It is different with an assignment kept as a material in a section that also has subsections. If the practical session were kept as a material in the "Topic 1" section, it would come before the lectures of that topic, and a project put as a material into the course would come before all the topics. So make whatever has to come after the lectures a separate section, and create it after the lectures. Create all sections in the order they are to be taken (see [Order of sections](#order)).
 

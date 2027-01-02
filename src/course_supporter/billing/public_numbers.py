@@ -18,15 +18,17 @@ Purpose:
       days that are ``completed`` or ``delivered``:
 
       - ``actual`` — the fact F of each review in units
-        (:func:`.charging.review_facts_usd` in one query,
+        (:func:`.charging.review_facts_usd` in one query — at the platform's
+        tariff, as it is charged, not what the providers billed;
         :func:`.charging.fact_of`), facts of 0 (a copy, nothing called) left
         out: the smallest, the median rounded as a charged fact (a half up,
         :func:`~course_supporter.cost_estimate.core.round_half_up`), the
         largest;
       - ``start_threshold`` — the price before P of the estimate of each
         review with a fact,
-        today's :func:`.charging.price_of` of its ``e_usd`` (not the stored
-        ``p_units``, written at the rate of its day), 0 left out: the median
+        today's :func:`.charging.price_of` of its ``e_usd`` at the platform's
+        tariff (``cost_estimate.platform_tariff.platform_estimate``; not the
+        stored ``p_units``, written at the rate of its day), 0 left out: the median
         rounded up (a threshold is never understated) and the largest;
       - ``smallest_package_reviews`` — :func:`.outlook.reviews_left` of the
         smallest package's units: ``typical`` with the group's typical P and
@@ -93,6 +95,8 @@ from course_supporter.cost_estimate.core import (
     round_half_up,
     round_up,
 )
+from course_supporter.cost_estimate.platform_tariff import platform_estimate
+from course_supporter.cost_estimate.shadow import load_catalog
 from course_supporter.homework.path_config import (
     PathConfig,
     ServedBy,
@@ -309,15 +313,21 @@ async def _group(
         return _empty_group("insufficient_data", window_days, reviews=len(facts))
 
     estimates = await session.execute(
-        select(ActionCostEstimate.submission_id, ActionCostEstimate.e_usd).where(
+        select(
+            ActionCostEstimate.submission_id,
+            ActionCostEstimate.e_usd,
+            ActionCostEstimate.breakdown,
+        ).where(
             ActionCostEstimate.action_kind == ActionKind.REVIEW.value,
             ActionCostEstimate.submission_id.in_(list(facts)),
         )
     )
+    models = load_catalog().models
     prices = {
         sid: p
-        for sid, e in estimates.tuples()
-        if sid is not None and (p := charging.price_of(e)) > 0
+        for sid, e, steps in estimates.tuples()
+        if sid is not None
+        and (p := charging.price_of(platform_estimate(e, steps, models))) > 0
     }
 
     typical_f = _typical_fact(list(facts.values()))

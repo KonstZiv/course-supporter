@@ -7,8 +7,8 @@ double, and it writes the register row a paid call would have written, under
 the job the seam put in context — so what is charged is a real sum over a real
 row.
 
-* The charge is ``task_preparation`` on the tenant's account, by the very key
-  a submission's composition uses.
+* The charge is ``task_preparation`` on the tenant's account, by the key of the
+  task's version and kind.
 * Funds that cannot pay (a ceiling) are not an error of the work: the list row
   says so and the job ends ``complete``.
 * A defect in composing fails the job and records the list's failure.
@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import AsyncGenerator, Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -39,8 +40,9 @@ from structlog.testing import capture_logs
 from course_supporter.billing import admin, charging, estimates, funds, ledger
 from course_supporter.billing.accounts import get_or_create_author_account
 from course_supporter.billing.kinds import ActionKind, MovementKind
+from course_supporter.cost_estimate import shadow
 from course_supporter.cost_estimate.shadow import preparation_key
-from course_supporter.cost_kinds import CostKind
+from course_supporter.cost_kinds import CostKind, TariffWindow
 from course_supporter.criteria_list_state import CriteriaListState
 from course_supporter.enqueue import enqueue_criteria_composition
 from course_supporter.homework.criteria_edit_service import (
@@ -63,6 +65,7 @@ from course_supporter.storage.document_summary_repository import (
     DocumentSummaryRepository,
 )
 from course_supporter.storage.orm import (
+    ActionCostEstimate,
     AuthoredDocument,
     BillingMovement,
     CourseNode,
@@ -91,6 +94,9 @@ FACT_UNITS = 36
 # Tuesday afternoon and Wednesday night, UTC: the models' night is the peak.
 _OFF_PEAK = datetime(2026, 12, 29, 14, 0, tzinfo=UTC)
 _PEAK = datetime(2026, 12, 30, 3, 0, tzinfo=UTC)
+# The peak price of the models in the catalog, in times of their base price: as
+# it is today, and a cheaper one the composition costs half by.
+_DEAR, _CHEAP = 2, 1
 
 
 @pytest.fixture(autouse=True)
@@ -179,6 +185,8 @@ async def world(
 class _PaidComposer:
     """Answers one criterion — and leaves the register row a paid call leaves."""
 
+    window = TariffWindow.FLAT
+
     def __init__(
         self,
         session_factory: async_sessionmaker[AsyncSession],
@@ -202,14 +210,15 @@ class _PaidComposer:
                 ExternalServiceCall(
                     job_id=job_id,
                     action="criteria_decomposition",
-                    provider="gemini",
-                    model_id="gemini-2.5-flash",
+                    provider="deepseek_thinking",
+                    model_id="deepseek-v4-pro",
                     success=True,
                     unit_type="tokens",
                     unit_in=10,
                     unit_out=10,
                     cost_usd=Decimal(self._cost),
                     cost_kind=CostKind.ESTIMATED.value,
+                    tariff_window=self.window.value,
                     call_started_at=datetime.now(UTC),
                     created_at=datetime.now(UTC),
                 )
@@ -365,6 +374,30 @@ class TestTheWork:
         assert reading.in_force is not None
         assert [c.text for c in reading.in_force.criteria] == ["Has a base case"]
 
+    @pytest.mark.parametrize(
+        ("window", "units"),
+        [(TariffWindow.OFF_PEAK, 2 * FACT_UNITS), (TariffWindow.PEAK, FACT_UNITS)],
+    )
+    async def test_the_charge_is_at_the_models_highest_price(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        world: dict[str, Any],
+        window: TariffWindow,
+        units: int,
+    ) -> None:
+        """A list composed at night costs what one composed in the peak does; the
+        price agreed to, 90, is above both."""
+        await _buy(session_factory, world)
+        job = await _ask(session_factory, world, price_units=TWO_E)
+
+        composer = _PaidComposer(session_factory)
+        composer.window = window
+
+        await _run(session_factory, job, world, composer)
+
+        moved = await _moved(session_factory, world)
+        assert moved[MovementKind.DEBIT.value] == units
+
     async def test_the_call_is_in_the_register_under_this_job(
         self,
         session_factory: async_sessionmaker[AsyncSession],
@@ -490,7 +523,7 @@ class TestTheWork:
 class TestNoThresholdOnTheWork:
     """The threshold is the route's, the author's own action; the work has none."""
 
-    async def test_a_composition_a_submission_starts_goes_on_at_zero(
+    async def test_a_composition_without_a_price_goes_on_at_zero(
         self,
         session_factory: async_sessionmaker[AsyncSession],
         world: dict[str, Any],
@@ -498,8 +531,7 @@ class TestNoThresholdOnTheWork:
         """As before DD-SP-DR: the platform covers what the author's units cannot."""
         composer = _PaidComposer(session_factory)
         service = CriteriaListService(session_factory, composer, shadow_estimate=True)
-        # The seam sets the job in context for the work; a submission's job is
-        # the evaluation stage's, and a job row stands in for it here.
+        # The seam sets the job in context for the work; here, the test does.
         job = await _ask(session_factory, world)
         with job_scope(job.id):
             outcome = await service.get_or_compose(world["task"])
@@ -558,7 +590,22 @@ class TestThePriceShownIsTheMostCharged:
         assert covered == FACT_UNITS - debited
         assert await _available(session_factory, world) == before - debited
 
-    async def test_a_price_taken_off_peak_holds_for_a_start_in_the_peak(
+    async def test_the_price_is_the_same_at_any_hour(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        world: dict[str, Any],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The platform's tariff: shown off-peak, it is P of a start in the peak."""
+        shown = []
+        for moment in (_OFF_PEAK, _PEAK):
+            _at(monkeypatch, moment)
+            reading = await _reading(session_factory, world)
+            shown.append(reading.compose_price_units)
+
+        assert shown[0] == shown[1] > 0
+
+    async def test_a_price_taken_before_the_models_rose_holds_for_a_later_start(
         self,
         session_factory: async_sessionmaker[AsyncSession],
         world: dict[str, Any],
@@ -566,11 +613,11 @@ class TestThePriceShownIsTheMostCharged:
     ) -> None:
         monkeypatch.setattr(funds, "preparation_e_usd", estimates.preparation_e_usd)
         await _buy(session_factory, world)
-        _at(monkeypatch, _OFF_PEAK)
+        _the_models_are(monkeypatch, _CHEAP)
         shown = (await _reading(session_factory, world)).compose_price_units
         job = await _ask(session_factory, world, price_units=shown)
 
-        _at(monkeypatch, _PEAK)
+        _the_models_are(monkeypatch, _DEAR)
         dearer = (await _reading(session_factory, world)).compose_price_units
         await _run(session_factory, job, world, _PaidComposer(session_factory))
 
@@ -601,24 +648,48 @@ class TestThePriceShownIsTheMostCharged:
         assert MovementKind.PLATFORM_COVERED.value not in moved
         assert await _available(session_factory, world) == 500 - FACT_UNITS
 
-    async def test_a_submission_was_shown_no_price_and_reserves_as_before(
+    async def test_a_work_without_a_price_reserves_as_before(
         self,
         session_factory: async_sessionmaker[AsyncSession],
         world: dict[str, Any],
     ) -> None:
+        """Queued before the price was kept with it, or one not priced then."""
         await _buy(session_factory, world)
-        service = CriteriaListService(
-            session_factory, _PaidComposer(session_factory), shadow_estimate=True
-        )
-        # A job row stands in for the evaluation stage's, a price and all.
-        job = await _ask(session_factory, world, price_units=20)
-        with job_scope(job.id):
-            outcome = await service.get_or_compose(world["task"])
+        job = await _ask(session_factory, world)
 
-        assert isinstance(outcome, CriteriaInForce)
+        done = await _run(session_factory, job, world, _PaidComposer(session_factory))
+
+        assert (done.result_data or {})["state"] == "ready"
         moved = await _moved(session_factory, world)
         assert moved["reserve"] == TWO_E
         assert moved[MovementKind.DEBIT.value] == FACT_UNITS
+
+    async def test_a_work_without_a_price_costs_no_more_than_its_estimate(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        world: dict[str, Any],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """No price came with it: the cap is the one the start recorded."""
+        monkeypatch.setattr(funds, "preparation_e_usd", estimates.preparation_e_usd)
+        await _buy(session_factory, world)
+        composer = _PaidComposer(session_factory, cost="0.20")  # 180 units
+        job = await _ask(session_factory, world)
+
+        await _run(session_factory, job, world, composer)
+
+        async with session_factory() as session:
+            price = await session.scalar(
+                select(ActionCostEstimate.p_units).where(
+                    ActionCostEstimate.authored_document_id == world["task"]
+                )
+            )
+        assert price is not None and 0 < price < 180
+        moved = await _moved(session_factory, world)
+        assert moved["reserve"] > price
+        assert moved[MovementKind.DEBIT.value] == price
+        assert moved[MovementKind.PLATFORM_COVERED.value] == 180 - price
+        assert await _available(session_factory, world) == 500 - price
 
 
 class TestTheReserveOfALostWork:
@@ -645,8 +716,8 @@ class TestTheReserveOfALostWork:
         *,
         lost: bool = False,
     ) -> int:
-        """The author asks at the price of the hour; the worker does the work, or
-        is gone in the middle of it and the queue has no job left."""
+        """The author asks at the present price; the worker does the work, or is
+        gone in the middle of it and the queue has no job left."""
         view = await _reading(session_factory, world)
         price: int | None = view.compose_price_units
         assert price is not None
@@ -678,9 +749,9 @@ class TestTheReserveOfALostWork:
     @pytest.mark.parametrize(
         ("lost_at", "pressed_at", "most"),
         [
-            pytest.param(_PEAK, _OFF_PEAK, 34, id="lost_in_the_peak"),
-            pytest.param(_OFF_PEAK, _PEAK, 34, id="lost_off_peak"),
-            pytest.param(_PEAK, _PEAK, 54, id="both_in_the_peak"),
+            pytest.param(_DEAR, _CHEAP, 34, id="lost_at_a_higher_price"),
+            pytest.param(_CHEAP, _DEAR, 34, id="lost_at_a_lower_price"),
+            pytest.param(_DEAR, _DEAR, 54, id="one_price"),
         ],
     )
     async def test_the_charge_is_no_more_than_the_price_of_the_second_press(
@@ -688,13 +759,13 @@ class TestTheReserveOfALostWork:
         session_factory: async_sessionmaker[AsyncSession],
         world: dict[str, Any],
         monkeypatch: pytest.MonkeyPatch,
-        lost_at: datetime,
-        pressed_at: datetime,
+        lost_at: int,
+        pressed_at: int,
         most: int,
     ) -> None:
-        _at(monkeypatch, lost_at)
+        _the_models_are(monkeypatch, lost_at)
         reserved = await self._press(session_factory, world, lost=True)
-        _at(monkeypatch, pressed_at)
+        _the_models_are(monkeypatch, pressed_at)
         price = await self._press(session_factory, world)
 
         moved = await _moved(session_factory, world)
@@ -718,9 +789,9 @@ class TestTheReserveOfALostWork:
                 session, world["tenant"], actor="test-admin", credit_allowed=True
             )
             await session.commit()
-        _at(monkeypatch, _PEAK)
+        _the_models_are(monkeypatch, _DEAR)
         await self._press(session_factory, world, lost=True)
-        _at(monkeypatch, _OFF_PEAK)
+        _the_models_are(monkeypatch, _CHEAP)
         price = await self._press(session_factory, world)
 
         assert price < self.COST_UNITS
@@ -728,22 +799,23 @@ class TestTheReserveOfALostWork:
         assert MovementKind.PLATFORM_COVERED.value not in moved
         assert await _available(session_factory, world) == 500 - self.COST_UNITS
 
-    async def test_the_reserve_of_a_submissions_lost_composition_is_no_more(
+    async def test_the_reserve_of_a_lost_work_without_a_price_is_no_more(
         self,
         session_factory: async_sessionmaker[AsyncSession],
         world: dict[str, Any],
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """A submission was shown no price and reserved 2E; the author, who
-        pressed after it was gone, was."""
-        _at(monkeypatch, _OFF_PEAK)
+        """No price came with the lost work and it reserved 2E; the press after
+        it was shown one."""
+        _the_models_are(monkeypatch, _CHEAP)
         job = await _ask(session_factory, world)
-        with job_scope(job.id), pytest.raises(asyncio.CancelledError):
-            await CriteriaListService(
+        with pytest.raises(asyncio.CancelledError):
+            await _run(
                 session_factory,
+                job,
+                world,
                 _PaidComposer(session_factory, error=asyncio.CancelledError()),
-                shadow_estimate=True,
-            ).get_or_compose(world["task"])
+            )
         async with session_factory() as session:
             await session.execute(
                 update(Job).where(Job.id == job.id).values(status="failed")
@@ -774,6 +846,26 @@ async def _age_the_claim(
 def _at(monkeypatch: pytest.MonkeyPatch, moment: datetime) -> None:
     """The clock of every estimate made from now on."""
     monkeypatch.setattr(estimates, "_now", lambda at: at or moment)
+
+
+def _the_models_are(monkeypatch: pytest.MonkeyPatch, peak_times: int) -> None:
+    """The catalog of every estimate made from now on: a model that has a peak
+    price has it at ``peak_times`` the base one."""
+    catalog = shadow.load_catalog()
+    models = {
+        name: model
+        if model.tariff is None
+        else model.model_copy(
+            update={
+                "tariff": model.tariff.model_copy(
+                    update={"peak_multiplier": Decimal(peak_times)}
+                )
+            }
+        )
+        for name, model in catalog.models.items()
+    }
+    priced = replace(catalog, models=models)
+    monkeypatch.setattr(estimates, "load_catalog", lambda: priced)
 
 
 async def _available(

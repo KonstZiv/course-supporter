@@ -472,15 +472,12 @@ async def _require_units(
 
     sent = FileForQuote(None)
     if file is not None:
-        data = await file.read()
-        await file.seek(0)
         try:
             sent = await file_for_quote(
                 session,
                 task_doc,
                 student.student_id,
-                filename=file.filename or "work",
-                data=data,
+                file,
                 base_id=base_id,
                 response_language=response_language,
             )

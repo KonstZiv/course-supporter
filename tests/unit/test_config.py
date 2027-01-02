@@ -229,6 +229,38 @@ class TestWorkerSettings:
         assert s.worker_job_timeout == 21600
         assert s.worker_max_tries == 3
 
+    def test_homework_worker_has_its_own_numbers(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("WORKER_MAX_JOBS", "1")
+        monkeypatch.setenv("WORKER_JOB_TIMEOUT", "21600")
+        s = Settings(_env_file=None)
+        assert s.homework_worker_max_jobs == 8
+        assert s.homework_worker_job_timeout == 3600
+        assert s.homework_review_term_s == 3480
+
+        monkeypatch.setenv("HOMEWORK_WORKER_MAX_JOBS", "10")
+        monkeypatch.setenv("HOMEWORK_WORKER_JOB_TIMEOUT", "121")
+        s = Settings(_env_file=None)
+        assert (s.homework_worker_max_jobs, s.homework_review_term_s) == (10, 1)
+        assert (s.worker_max_jobs, s.worker_job_timeout) == (1, 21600)
+
+    @pytest.mark.parametrize(
+        ("name", "value"),
+        [
+            ("HOMEWORK_WORKER_MAX_JOBS", "0"),
+            ("HOMEWORK_WORKER_MAX_JOBS", "11"),
+            ("HOMEWORK_WORKER_JOB_TIMEOUT", "119"),
+            ("HOMEWORK_WORKER_JOB_TIMEOUT", "120"),
+        ],
+    )
+    def test_homework_worker_number_out_of_bounds_stops_the_start(
+        self, monkeypatch: pytest.MonkeyPatch, name: str, value: str
+    ) -> None:
+        monkeypatch.setenv(name, value)
+        with pytest.raises(ValidationError, match=name.lower()):
+            Settings(_env_file=None)
+
     def test_worker_window_defaults(self) -> None:
         s = Settings(_env_file=None)
         assert s.worker_heavy_window_start == time(2, 0)

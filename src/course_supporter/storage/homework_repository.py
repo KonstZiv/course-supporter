@@ -16,6 +16,7 @@ from sqlalchemy.orm import defer
 
 from course_supporter.security.stage1 import archive_kind_for_filename
 from course_supporter.storage.orm import (
+    AuthoredDocument,
     HomeworkStatus,
     HomeworkSubmission,
     Job,
@@ -518,6 +519,35 @@ class HomeworkRepository:
         await self._session.execute(stmt)
         await self._session.flush()
 
+    async def store_paid_elsewhere(
+        self, submission_id: uuid.UUID, *, source_id: uuid.UUID
+    ) -> None:
+        """Name in the receipt the submission under which this work was paid for.
+
+        The review stands and is charged nothing
+        (``homework.attempt_dedup.PAID_ELSEWHERE_RECEIPT_KEY``). A revision with
+        no receipt has no fingerprint to find such a submission by. No status
+        transition.
+        """
+        stmt = (
+            update(HomeworkSubmission)
+            .where(
+                HomeworkSubmission.id == submission_id,
+                HomeworkSubmission.attempt_receipt.is_not(None),
+            )
+            .values(
+                attempt_receipt=HomeworkSubmission.attempt_receipt.op("||")(
+                    bindparam(
+                        "paid_elsewhere_entry",
+                        {"paid_elsewhere": str(source_id)},
+                        type_=JSONB,
+                    )
+                )
+            )
+        )
+        await self._session.execute(stmt)
+        await self._session.flush()
+
     async def store_attempt_memory(
         self, submission_id: uuid.UUID, *, memory: dict[str, Any]
     ) -> None:
@@ -583,6 +613,31 @@ class HomeworkRepository:
     async def get_by_id(self, submission_id: uuid.UUID) -> HomeworkSubmission | None:
         """Get a submission by primary key."""
         return await self._session.get(HomeworkSubmission, submission_id)
+
+    async def turn_of(
+        self, submission_id: uuid.UUID
+    ) -> tuple[uuid.UUID, uuid.UUID, str | None] | None:
+        """The student, the task and the task's type, or ``None`` when gone.
+
+        What the order of a submission's job depends on: whose turn it takes
+        (``homework.student_turn``) and where in the queue it stands
+        (``enqueue.dispatch_homework``).
+        """
+        row = (
+            await self._session.execute(
+                select(
+                    HomeworkSubmission.student_id,
+                    HomeworkSubmission.authored_document_id,
+                    AuthoredDocument.task_type,
+                )
+                .join(
+                    AuthoredDocument,
+                    AuthoredDocument.id == HomeworkSubmission.authored_document_id,
+                )
+                .where(HomeworkSubmission.id == submission_id)
+            )
+        ).one_or_none()
+        return None if row is None else (row[0], row[1], row[2])
 
     async def get_by_id_for_tenant(
         self,

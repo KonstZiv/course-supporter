@@ -29,6 +29,14 @@ class Environment(StrEnum):
     TESTING = "testing"
 
 
+HOMEWORK_FAILURE_MARGIN_S = 120
+"""What a submission's run leaves of its ARQ job's term, in seconds.
+
+Time to write the failure down: the status, the ``failed`` webhook with its
+retries, the reserve given back. ARQ cancels the job when its own term ends,
+and nothing of this would run then.
+"""
+
 _LLM_PROVIDER_KEYS = (
     "gemini",
     "gemini_decisions",
@@ -146,7 +154,8 @@ class Settings(BaseSettings):
     )
     # Billing upkeep (BIL-B part 2), read by the periodic tasks below.
     # An active reserve older than this is released as hanging: it must exceed
-    # the longest an action may run (worker_job_timeout x worker_max_tries).
+    # the longest an action may run (worker_job_timeout x worker_max_tries;
+    # a submission, by homework_worker_job_timeout, is far below it).
     billing_stale_reserve_hours: int = Field(default=24, ge=1)
     # The records of an account are destroyed this many years after its
     # owner's anonymization (operator's rule: five).
@@ -285,8 +294,22 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
 
     # --- Worker ---
+    # The materials' worker (``worker.WorkerSettings``): one heavy job at a time.
     worker_max_jobs: int = 1
     worker_job_timeout: int = 21600
+    # The homework worker (``worker.HomeworkWorkerSettings``): how many
+    # submissions are processed at once. A review mostly waits for a model, so
+    # eight cost little more than one. At most 10: a review keeps a database
+    # connection of the worker's pool (5 + 10 overflow, ``worker.startup``) for
+    # as long as it runs and takes a second one for moments — at 16 the pool
+    # runs out and submissions fail. A number outside stops the start.
+    homework_worker_max_jobs: int = Field(default=8, ge=1, le=10)
+    # ARQ's term of one submission, in seconds: also how long a submission
+    # whose worker was killed waits to be run again. The review's own term
+    # (``homework_review_term_s``) ends HOMEWORK_FAILURE_MARGIN_S before it, so
+    # there must be something left of it.
+    homework_worker_job_timeout: int = Field(default=3600, gt=HOMEWORK_FAILURE_MARGIN_S)
+    # Shared by both workers.
     worker_max_tries: int = 3
     # How many times the rebuilt Mentor's path re-queues a submission whose
     # stage ran out of rungs for reasons that may pass (mentor-rebuild task 03).
@@ -357,6 +380,16 @@ class Settings(BaseSettings):
     # the video worker (converted to ms at the use site), and the intake
     # route's duration gate.
     max_media_duration_sec: int = 150 * 60
+
+    @property
+    def homework_review_term_s(self) -> int:
+        """How long a submission's run may last before it is failed, in seconds.
+
+        Counted from the start of its ARQ job, the wait for the student's turn
+        included; the margin left of ``homework_worker_job_timeout`` is for
+        writing the failure down before ARQ cancels the job.
+        """
+        return self.homework_worker_job_timeout - HOMEWORK_FAILURE_MARGIN_S
 
     @computed_field  # type: ignore[prop-decorator]
     @property

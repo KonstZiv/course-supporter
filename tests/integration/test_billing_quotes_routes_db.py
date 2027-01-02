@@ -18,7 +18,7 @@ from collections.abc import AsyncGenerator, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, BinaryIO
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -46,6 +46,7 @@ from course_supporter.billing.accounts import (
 )
 from course_supporter.billing.journal import add_months
 from course_supporter.billing.kinds import ActionKind, PayerSource, RuleScope
+from course_supporter.billing.quotes import SentArchive
 from course_supporter.cost_estimate.settings import get_estimate_settings
 from course_supporter.criteria_kinds import CriteriaLayer
 from course_supporter.homework import path_runner
@@ -97,6 +98,7 @@ pytestmark = pytest.mark.requires_db
 
 ACTOR = "test-admin"
 WORK = b"def add(a, b):\n    return a + b\n" * 40
+PROJECT_READ = "a project, by pieces"
 CHANGED_WORK = WORK.replace(b"add", b"sub")  # another work, the same size
 
 
@@ -566,6 +568,15 @@ class TestTheFileOfAnEstimate:
                 return content
 
             monkeypatch.setattr(owner, "read", read)
+
+        hash_of = SentArchive.hash_of
+
+        def hashed(file: BinaryIO) -> str:
+            """A project's content is read here, by pieces."""
+            seen.append(PROJECT_READ)
+            return hash_of(file)
+
+        monkeypatch.setattr(SentArchive, "hash_of", staticmethod(hashed))
         return seen
 
     async def _post(self, world: World, route: str, name: str, data: bytes) -> Response:
@@ -639,7 +650,7 @@ class TestTheFileOfAnEstimate:
 
         assert priced.status_code == 200, priced.text
         assert priced.json()["price_units"] > 0
-        assert reads == ["project.zip"]
+        assert reads == [PROJECT_READ], "never whole"
 
     async def test_a_forbidden_extension_is_refused_as_by_the_submission(
         self, world: World, reads: list[str | None]

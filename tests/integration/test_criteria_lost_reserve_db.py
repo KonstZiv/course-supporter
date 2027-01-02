@@ -86,8 +86,8 @@ Client = tuple[AsyncClient, Callable[[TenantContext], None]]
 Factory = async_sessionmaker[AsyncSession]
 World = dict[str, uuid.UUID]
 
-_PRICE = 34  # P of the world's task off the models' peak hours; twice that in them
-_PEAK_PRICE = 68
+_PRICE = 34  # P of the world's task while the models are cheap; twice that once dear
+_DEAR_PRICE = 68
 _FACT = work.FACT_UNITS  # what every composition here really costs: 36
 
 _FIRST_AND_AGAIN = pytest.mark.parametrize("again", [False, True], ids=["first", "new"])
@@ -100,10 +100,10 @@ async def account(
     session_factory: Factory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncGenerator[uuid.UUID]:
-    """The author's account, empty and charged; the hour is off the peak."""
+    """The author's account, empty and charged; the models are cheap."""
     monkeypatch.setattr(charging, "charging_enabled", lambda settings=None: True)
     monkeypatch.setattr(funds, "in_test_mode", lambda *a, **k: False)
-    work._at(monkeypatch, work._OFF_PEAK)
+    work._the_models_are(monkeypatch, work._CHEAP)
 
     yield await routes._author_account(session_factory, world)
 
@@ -282,7 +282,7 @@ class TestTheAuthorAsksOnceMore:
         )
         assert await _money(session_factory, account) == (0, _PRICE, 0)
 
-    async def test_a_dearer_hour_refuses_with_the_same_number_it_shows(
+    async def test_a_dearer_model_refuses_with_the_same_number_it_shows(
         self,
         client: Client,
         world: World,
@@ -296,16 +296,16 @@ class TestTheAuthorAsksOnceMore:
         await _ready_to_ask(session_factory, task_id, again=False)
         await _ask(client, task_id, again=False)
         job = await _lose(session_factory, queue, task_id)
-        work._at(monkeypatch, work._PEAK)
+        work._the_models_are(monkeypatch, work._DEAR)
 
         read = await section._get(client, world["node"])
-        asked = await _ask(client, task_id, again=False, shown=_PEAK_PRICE)
+        asked = await _ask(client, task_id, again=False, shown=_DEAR_PRICE)
 
         assert asked.status_code == 402, asked.text
         assert asked.json()["detail"]["details"] == {
-            "price_units": _PEAK_PRICE,
+            "price_units": _DEAR_PRICE,
             "available_units": _PRICE,
-            "missing_units": _PEAK_PRICE - _PRICE,
+            "missing_units": _DEAR_PRICE - _PRICE,
         }
         assert read["available_units"] == _PRICE
         # Refused, the request has touched neither the job nor its reserve.
@@ -958,8 +958,8 @@ class TestALostOneThatCameBack:
         task_id = world["text_task"]
         await routes._units(session_factory, account, 500)
         await _ready_to_ask(session_factory, task_id, again=again)
-        work._at(monkeypatch, work._PEAK)
-        await _ask(client, task_id, again=again, shown=_PEAK_PRICE)
+        work._the_models_are(monkeypatch, work._DEAR)
+        await _ask(client, task_id, again=again, shown=_DEAR_PRICE)
         claim = TaskCriteriaListRepository.claim
 
         async def claimed_long_ago(
@@ -976,7 +976,7 @@ class TestALostOneThatCameBack:
         async def asked_once_more() -> None:
             monkeypatch.setattr(TaskCriteriaListRepository, "claim", claim)
             await _time_passes(session_factory, task_id, of_claim=False)
-            work._at(monkeypatch, work._OFF_PEAK)
+            work._the_models_are(monkeypatch, work._CHEAP)
             assert (await _ask(client, task_id, again=again)).status_code == 202
 
         stuck = _Model(
@@ -1060,8 +1060,8 @@ class TestALostOneThatCameBack:
         task_id = world["text_task"]
         await routes._units(session_factory, account, 500)
         await _ready_to_ask(session_factory, task_id, again=again)
-        work._at(monkeypatch, work._PEAK)
-        await _ask(client, task_id, again=again, shown=_PEAK_PRICE)
+        work._the_models_are(monkeypatch, work._DEAR)
+        await _ask(client, task_id, again=again, shown=_DEAR_PRICE)
         read = CriteriaListService._read
 
         async def then_asked_once_more(
@@ -1071,7 +1071,7 @@ class TestALostOneThatCameBack:
             monkeypatch.setattr(CriteriaListService, "_read", read)
             # By its own deadline, counted already, it would still call the model.
             await _time_passes(session_factory, task_id)
-            work._at(monkeypatch, work._OFF_PEAK)
+            work._the_models_are(monkeypatch, work._CHEAP)
             assert (await _ask(client, task_id, again=again)).status_code == 202
             return snapshot
 
@@ -1102,8 +1102,8 @@ class TestALostOneThatCameBack:
         task_id = world["text_task"]
         await routes._units(session_factory, account, 500)
         await _ready_to_ask(session_factory, task_id, again=False)
-        work._at(monkeypatch, work._PEAK)
-        await _ask(client, task_id, again=False, shown=_PEAK_PRICE)
+        work._the_models_are(monkeypatch, work._DEAR)
+        await _ask(client, task_id, again=False, shown=_DEAR_PRICE)
         killed = _Model(session_factory, error=asyncio.CancelledError())
         with pytest.raises(asyncio.CancelledError):
             await routes._run_the_work(session_factory, queue, task_id, killed)
@@ -1124,7 +1124,7 @@ class TestALostOneThatCameBack:
         )
         await asyncio.wait_for(polls.wait(), 20)
         await _time_passes(session_factory, task_id)
-        work._at(monkeypatch, work._OFF_PEAK)
+        work._the_models_are(monkeypatch, work._CHEAP)
         assert (await _ask(client, task_id, again=False)).status_code == 202
 
         wake.set()

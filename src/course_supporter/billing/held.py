@@ -42,6 +42,8 @@ from sqlalchemy import select
 from course_supporter.billing import charging, ledger
 from course_supporter.billing.estimates import review_e_usd
 from course_supporter.billing.kinds import ActionKind
+from course_supporter.cost_estimate.platform_tariff import platform_estimate
+from course_supporter.cost_estimate.shadow import load_catalog
 from course_supporter.homework.author_guide import load_author_guide
 from course_supporter.homework.path_config import get_path_config, model_stages
 from course_supporter.models.source import AssignmentType
@@ -111,6 +113,9 @@ async def _price_today(
     Without a row, or when E cannot be made, the threshold of a review priced
     at its ceiling (:func:`.quotes.ceiling_threshold`, whoever pays): the
     task's typical price, else ``available > 0``. A test: 0, it needs no units.
+
+    A row priced by the hour, before the platform's tariff (2026-12-31), is
+    priced again at that tariff, as the next run will: more than its ``p_units``.
     """
     from course_supporter.billing.quotes import ceiling_threshold
 
@@ -118,7 +123,12 @@ async def _price_today(
         return 0
     row = (
         await session.execute(
-            select(ActionCostEstimate.p_units, ActionCostEstimate.inputs).where(
+            select(
+                ActionCostEstimate.p_units,
+                ActionCostEstimate.inputs,
+                ActionCostEstimate.e_usd,
+                ActionCostEstimate.breakdown,
+            ).where(
                 ActionCostEstimate.action_kind == ActionKind.REVIEW.value,
                 ActionCostEstimate.action_key == str(submission.id),
             )
@@ -129,7 +139,12 @@ async def _price_today(
             session, task.id, tenant_id=submission.tenant_id
         )
         if guide.chars == row.inputs.get("author_guide_chars", 0):
-            return int(row.p_units)
+            # A row priced by the hour (before 2026-12-31) is brought to the
+            # platform's tariff, the one the next run counts at.
+            e_today = platform_estimate(row.e_usd, row.breakdown, load_catalog().models)
+            if e_today == row.e_usd:
+                return int(row.p_units)
+            return charging.price_of(e_today)
         e_usd = review_e_usd(
             stage_names=row.inputs["stages"],
             path_stages=model_stages(get_path_config()),

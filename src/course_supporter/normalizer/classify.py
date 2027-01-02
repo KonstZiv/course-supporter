@@ -13,8 +13,9 @@ Two pure, archive-I/O-free concerns:
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from fnmatch import fnmatchcase
+import re
+from collections.abc import Mapping, Sequence
+from fnmatch import translate
 from pathlib import PurePosixPath
 from typing import Final
 
@@ -168,12 +169,16 @@ _DENYLIST_GLOBS: Final[tuple[str, ...]] = (
 )
 
 
+# The globs as one pattern: an archive of tens of thousands of entries asks for
+# every segment of every path. Case-sensitive on every platform.
+_DENYLIST_PATTERN: Final[re.Pattern[str]] = re.compile(
+    "|".join(translate(glob) for glob in _DENYLIST_GLOBS)
+)
+
+
 def _is_denied_segment(segment: str) -> bool:
-    # fnmatchcase (not fnmatch) so matching is platform-deterministic;
-    # the glob is applied to the SEGMENT, never the whole path.
-    return segment in _DENYLIST_EXACT or any(
-        fnmatchcase(segment, glob) for glob in _DENYLIST_GLOBS
-    )
+    # Applied to the SEGMENT, never the whole path.
+    return segment in _DENYLIST_EXACT or _DENYLIST_PATTERN.match(segment) is not None
 
 
 def denylist_prefix(path: str) -> str | None:
@@ -218,6 +223,11 @@ def collapse_denylist(
         if prefix is None:
             continue
         groups.setdefault(prefix, []).append(size)
+    return denylist_rows(groups)
+
+
+def denylist_rows(groups: Mapping[str, Sequence[int]]) -> tuple[ExcludedEntry, ...]:
+    """One row per prefix of :func:`denylist_prefix`, from the sizes under it."""
     return tuple(
         ExcludedEntry(
             path=prefix,

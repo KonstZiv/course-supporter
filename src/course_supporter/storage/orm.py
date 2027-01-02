@@ -1993,7 +1993,8 @@ class HomeworkSubmission(SoftDeleteMixin, Base):
     # submission the doors refused. No review stage reads them; the new path's
     # dedup (homework/attempt_dedup.py, K3) matches on fingerprint and
     # task_version before the first stage, and adds ``dedup_of`` to the
-    # receipt of a submission whose review it repeated.
+    # receipt of a submission whose review it repeated (``paid_elsewhere`` — to
+    # that of a continued one whose work was paid for under another).
     attempt_no: Mapped[int | None] = mapped_column(
         Integer,
         comment="Attempt number (task 13): the student's earlier attempts at "
@@ -4776,9 +4777,10 @@ NodeSummaryFinalPreviousSnapshot.__scrub_callable__ = (
 class ActionCostEstimate(Base):
     """The expected cost of one action, written beside it before it runs (BIL-D).
 
-    The row sets nothing of the price or the reserve; the end of a review reads
-    its ``p_units`` as one of the caps of the charge of a payer without credit
-    (all of them: ``billing/charging.py``, Б-5). The calibration report
+    The row sets nothing of the price or the reserve; the end of the action reads
+    its ``p_units`` as a cap of the charge of a payer without credit, unless the
+    caller names the price (``billing.charging._charge_cap``, Б-5). The
+    calibration report
     (``scripts/cost_estimate_report.py``) compares it with the action's actual
     cost in ``external_service_calls``.
 

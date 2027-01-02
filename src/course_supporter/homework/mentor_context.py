@@ -45,7 +45,7 @@ import re
 from collections.abc import Callable, Mapping
 from typing import Final, Literal
 
-from course_supporter.normalizer import Delta, Manifest, ManifestEntry
+from course_supporter.normalizer import Delta, EntryClass, Manifest, ManifestEntry
 
 # ── Tuning constants (calibration candidates) ──────────────────────────────
 # A CHANGED file at or below this raw (submission-side) size is rendered whole
@@ -54,6 +54,10 @@ from course_supporter.normalizer import Delta, Manifest, ManifestEntry
 # it with: the reserved ``kept_single_max_bytes`` knob that once invited the
 # confusion was removed in step E, unused.
 H_C_WHOLE_MAX_BYTES: Final[int] = 64 * 1024
+# The most a docx or a pdf counts for in the size of a project told without a
+# text (:func:`context_chars`): about ten pages. Its megabytes are pictures,
+# which no review reads; the text of a longer one is the platform's to pay.
+DOCUMENT_MOST_CHARS: Final[int] = 20_000
 
 
 Side = Literal["base", "sub"]
@@ -123,6 +127,47 @@ def build_mentor_context(
     blocks = [block for _kind, _entry, block in units]
     parts = [f"{_SENTINEL} BEGIN", trusted, *blocks, f"{_SENTINEL} END"]
     return "\n".join(parts)
+
+
+def context_chars(
+    *,
+    base_manifest: Manifest,
+    sub_manifest: Manifest,
+    delta: Delta,
+    base_version: int | None,
+) -> int:
+    """How long :func:`build_mentor_context` comes out, told without a text.
+
+    The frame is the builder's own, made with every body unread; in the place
+    of each body -- a new or a changed file that is not binary -- stands its
+    size in bytes. A byte is counted as a character: in none of the encodings
+    the screen reads is a text longer in characters than in bytes, so a file
+    shown whole is never understated, and Cyrillic in UTF-8 counts about twice.
+
+    What the sizes cannot tell: the unchanged files a changed one names
+    (NEIGHBOR) are left out; a changed file shown as a diff counts by its own
+    size, though the diff also holds the lines taken out; a docx or a pdf
+    counts by its size up to :data:`DOCUMENT_MOST_CHARS`.
+    """
+    frame = build_mentor_context(
+        base_manifest=base_manifest,
+        sub_manifest=sub_manifest,
+        delta=delta,
+        read_text=lambda _side, _entry: None,
+        base_version=base_version,
+        latest_version=base_version,
+    )
+    shown = {*delta.changed, *delta.new}
+    return len(frame) + sum(
+        (
+            min(entry.size, DOCUMENT_MOST_CHARS)
+            if entry.cls is EntryClass.DOCUMENT
+            else entry.size
+        )
+        - len(_BODY_UNAVAILABLE)
+        for entry in sub_manifest.included
+        if entry.path in shown and entry.cls is not EntryClass.BINARY
+    )
 
 
 # ── Ordering / unit construction (priority: changed -> new -> neighbours) ──

@@ -4777,9 +4777,10 @@ NodeSummaryFinalPreviousSnapshot.__scrub_callable__ = (
 class ActionCostEstimate(Base):
     """The expected cost of one action, written beside it before it runs (BIL-D).
 
-    The row sets nothing of the price or the reserve; the end of a review reads
-    its ``p_units`` as one of the caps of the charge of a payer without credit
-    (all of them: ``billing/charging.py``, Б-5). The calibration report
+    The row sets nothing of the price or the reserve; the end of the action reads
+    its ``p_units`` as a cap of the charge of a payer without credit, unless the
+    caller names the price (``billing.charging._charge_cap``, Б-5). The
+    calibration report
     (``scripts/cost_estimate_report.py``) compares it with the action's actual
     cost in ``external_service_calls``.
 

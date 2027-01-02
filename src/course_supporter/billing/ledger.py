@@ -146,7 +146,7 @@ class Settlement:
     """Covered by the author's benefit (no units taken)."""
     platform_units: int
     """Covered by the platform (re-processing, or the excess over the reserve
-    of a payer without credit, or over the cap of a review; no units taken)."""
+    of a payer without credit, or over the price shown to one; no units taken)."""
     charged_from_reserve: int
     charged_from_available: int
     released_units: int

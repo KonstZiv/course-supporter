@@ -40,9 +40,12 @@ from course_supporter.billing import admin, charging, estimates, funds, ledger
 from course_supporter.billing.accounts import get_or_create_author_account
 from course_supporter.billing.kinds import ActionKind, MovementKind, ReservationState
 from course_supporter.call_outcome import CallOutcome, RequestKind
+from course_supporter.cost_estimate import hooks
 from course_supporter.cost_estimate.actions import MaterialFactors, NodeSummaryFactors
+from course_supporter.cost_estimate.core import ActionEstimate
+from course_supporter.cost_estimate.core import ActionKind as EstimateKind
 from course_supporter.cost_estimate.node_summary import read_node_summary_factors
-from course_supporter.cost_kinds import CostKind
+from course_supporter.cost_kinds import CostKind, TariffWindow
 from course_supporter.jobs.job_type import JOB_SUBJECT_TYPE, JobType
 from course_supporter.security.exceptions import ErrorCategory
 from course_supporter.storage.database import get_session
@@ -240,6 +243,8 @@ class _Methodist:
 
     session_factory: async_sessionmaker[AsyncSession]
     fail: bool = False
+    window: TariffWindow | None = None
+    usd: str = "0.04"
     runs: int = 0
     seen_reserve: list[int | None] = field(default_factory=list)
 
@@ -259,16 +264,21 @@ class _Methodist:
             else:
                 self.seen_reserve.append(held.units)
             for kind, usd in (
-                (RequestKind.FIRST, "0.04"),  # the payer's
+                (RequestKind.FIRST, self.usd),  # the payer's
                 (RequestKind.STRUCTURAL_RETRY, "0.02"),  # the platform's
             ):
-                session.add(_call(job_id, kind, usd))
+                session.add(_call(job_id, kind, usd, self.window))
             await session.commit()
         if self.fail:
             raise RuntimeError("the model broke on purpose")
 
 
-def _call(job_id: uuid.UUID, kind: RequestKind, usd: str) -> ExternalServiceCall:
+def _call(
+    job_id: uuid.UUID,
+    kind: RequestKind,
+    usd: str,
+    window: TariffWindow | None = None,
+) -> ExternalServiceCall:
     return ExternalServiceCall(
         job_id=job_id,
         action="methodist_bottomup",
@@ -282,6 +292,7 @@ def _call(job_id: uuid.UUID, kind: RequestKind, usd: str) -> ExternalServiceCall
         unit_out=10,
         cost_usd=Decimal(usd),
         cost_kind=CostKind.ESTIMATED.value,
+        tariff_window=None if window is None else window.value,
         call_started_at=datetime.now(UTC),
         created_at=datetime.now(UTC),
     )
@@ -451,6 +462,64 @@ class TestReserveAndFact:
             MovementKind.RESERVE_RELEASE.value: TWO_E - F,
         }
         assert await available(session_factory, w.author) == 500 - F
+
+    @pytest.mark.parametrize(
+        ("window", "fact"), [(TariffWindow.OFF_PEAK, 2 * F), (TariffWindow.PEAK, F)]
+    )
+    async def test_the_fact_is_at_the_models_highest_price(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        methodist: _Methodist,
+        window: TariffWindow,
+        fact: int,
+    ) -> None:
+        """The Methodist runs on DeepSeek: a night's run is charged as a morning's."""
+        w = await make_world(session_factory)
+        await buy(session_factory, w.author, 500)
+        job_id = await new_job(session_factory, w)
+        methodist.window = window
+
+        await run_job(session_factory, job_id, w.section_id)
+
+        moved = await sums(session_factory, job_id)
+        assert moved[MovementKind.DEBIT.value] == fact
+
+    @pytest.mark.parametrize("credit", [False, True], ids=["no_credit", "credit"])
+    async def test_a_run_dearer_than_its_price_costs_the_price(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        methodist: _Methodist,
+        monkeypatch: pytest.MonkeyPatch,
+        credit: bool,
+    ) -> None:
+        """F = 80 > P = 54: the author's price is the row's, the rest is the
+        platform's; an author with credit pays the whole fact."""
+        monkeypatch.setattr(
+            hooks,
+            "estimate_node_summary_regeneration",
+            lambda **_: ActionEstimate(
+                kind=EstimateKind.PROCESSING, e_usd=E, steps=(), catalog_version=None
+            ),
+        )
+        w = await make_world(session_factory)
+        await buy(session_factory, w.author, 500)
+        if credit:
+            await set_credit(session_factory, w)
+        job_id = await new_job(session_factory, w)
+        methodist.usd = "0.088889"
+
+        await run_job(session_factory, job_id, w.section_id)
+
+        charged = 80 if credit else P
+        async with session_factory() as session:
+            shown = await charging.shown_price_units(
+                session, ActionKind.PROCESSING, str(job_id)
+            )
+        assert shown == P
+        moved = await sums(session_factory, job_id)
+        assert moved[MovementKind.DEBIT.value] == charged
+        assert moved.get(MovementKind.PLATFORM_COVERED.value, 0) == 80 - charged
+        assert await available(session_factory, w.author) == 500 - charged
 
     async def test_a_failed_run_releases_the_reserve_and_charges_nothing(
         self, session_factory: async_sessionmaker[AsyncSession], methodist: _Methodist

@@ -23,8 +23,8 @@ Input and output:
     * :meth:`FundsPort.check_and_reserve` — before the submission's first paid
       call, with the path's ceiling estimate. Returns a :class:`FundsAnswer`:
       allowed, or refused with a :class:`FundsRefusalReason`.
-    * :meth:`FundsPort.account_stage_cost` — after a stage completes, with the
-      stage's actual price from the call register. Returns nothing.
+    * :meth:`FundsPort.account_stage_cost` — after a stage completes, with what
+      its providers billed, from the call register. Returns nothing.
     * :meth:`FundsPort.release_remainder` — at the end, with the
       :class:`SubmissionOutcome`: completed or failed. Returns nothing.
 
@@ -245,7 +245,10 @@ class FundsPort(Protocol):
     async def account_stage_cost(
         self, context: SubmissionContext, stage_cost_usd: float
     ) -> None:
-        """After a stage completes: the stage's actual price, in dollars."""
+        """After a stage completes: what its providers billed, in dollars.
+
+        Not the payer's fact: that one is at the platform's tariff.
+        """
         ...
 
     async def release_remainder(
@@ -271,12 +274,16 @@ class FundsPort(Protocol):
         actual_usd: float,
         outcome: SubmissionOutcome = SubmissionOutcome.COMPLETED,
     ) -> None:
-        """After the work finishes: its actual price, how it ended, the end of it.
+        """After the work finishes: the payer's fact, how it ended, the end of it.
+
+        ``actual_usd`` is the payer's fact (``billing.charging.job_fact_usd``):
+        the calls the payer pays for, at the platform's tariff — not what the
+        providers billed, which stays in the register.
 
         This operation is FINAL for the work, and an implementation that placed
         a hold settles or releases it here. There is deliberately no third
         operation: a work-once-per-version has one result, not two (ratified
-        2026-09-19). A work that failed reports what it spent before failing
+        2026-09-19). A work that failed reports the fact it had by then
         with ``outcome=FAILED``: a failure is released whole and charged
         nothing (KD19; operator 2026-11-15, S4) — the spend stays in the
         register as the platform's.

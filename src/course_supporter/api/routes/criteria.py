@@ -252,9 +252,10 @@ async def compose_criteria(
       submission starts has no threshold, as before.
     * P is also the most an author without credit is charged: the job keeps the
       price of this request and both the reserve and the charge stop at it,
-      though the work may start later, at a higher one. It depends on the hour,
-      so a surface may send the price it showed (``shown_price_units``): when P
-      is higher now — **409** ``{"code": "price_changed", "details":
+      though the work may start later, at a higher one. It changes with what
+      the composition reads and with the models' prices, not with the hour, so
+      a surface may send the price it showed (``shown_price_units``): when P is
+      higher now — **409** ``{"code": "price_changed", "details":
       {"price_units", "shown_price_units", "available_units"}}``, and nothing
       is queued. The same when P cannot be told now, with ``price_units:
       null``: the charge would have nothing to stop at. Checked after the 402,

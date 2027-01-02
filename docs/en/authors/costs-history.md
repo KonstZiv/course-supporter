@@ -9,7 +9,7 @@ keywords:
   - units
   - paying for processing
   - materials history
-last_updated: 2026-12-30
+last_updated: 2027-01-01
 ---
 
 # Costs and history
@@ -62,7 +62,7 @@ All amounts on these pages are shown in units, the way you pay. "Covered (Пок
 
 Before an action that costs units starts, the app shows its estimated cost — "about …" — and how many units you have available. This is the upload window (for each file separately), confirming the file roles of a material with code, checking a test with the model and publishing a test. For repeated processing from a material's card or from the section menu the app shows no number.
 
-While an action runs, the platform reserves part of your available units — on the "Units (Юніти)" page it is shown as the line "Reserved for actions in progress (Зарезервовано для дій, які виконуються зараз)". When the action finishes, its actual cost is charged and the rest of the reserve returns to the package. If the action fails, the whole reserve returns and nothing is charged.
+While an action runs, the platform reserves part of your available units — on the "Units (Юніти)" page it is shown as the line "Reserved for actions in progress (Зарезервовано для дій, які виконуються зараз)". When the action finishes, its actual cost is charged, but never more than the price calculated when it started; the rest of the reserve returns to the package. If the action fails, the whole reserve returns and nothing is charged.
 
 If your available units are not enough, the action does not start. In the windows that show the cost, instead of the start you see "This action costs about …, and you have …. You are … short." (Ця дія коштує приблизно …, у вас …. Не вистачає …) and the link "Buy units (Купити юніти)"; after buying, go back to that tab and start the action again. If the units ran out only when processing of a material was starting, the material is kept, but it shows "Error (Помилка)" and the message "Processing has not started: there were not enough units for it (Обробку не почато: на неї не вистачило юнітів…)". Buy a package in the "Units (Юніти)" section and press "Retry processing (Повторити обробку)".
 

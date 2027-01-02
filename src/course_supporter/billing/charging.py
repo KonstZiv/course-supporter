@@ -13,14 +13,15 @@ The rules (operator 2026-10-30, 2026-11-04, 2026-11-11, 2026-11-15):
 
     * Before: the price P = ``ceil(E x (1 + margin) x K)`` (:func:`price_of`,
       THE function of the threshold — the estimate routes and the start of an
-      action call the same one). An action may start only while its payer has
-      ``available >= P`` — where the threshold applies
-      (:func:`threshold_applies`): a student paying for their own review; an
-      author without credit paying for their own action or for a student's
-      review under a payment rule (operator 2026-11-15, 5a, item 2: the platform
-      does not work on credit — the review waits for the author's units). A
-      task preparation a student's submission started never waits for the
-      author's units; an author with credit is never stopped.
+      action call the same one); for the explanations of a test's key, no more
+      than their ceiling (:func:`key_explanation_price`, the same for both). An
+      action may start only while its payer has ``available >= P`` — where the
+      threshold applies (:func:`threshold_applies`): a student paying for their
+      own review; an author without credit paying for their own action or for a
+      student's review under a payment rule (operator 2026-11-15, 5a, item 2:
+      the platform does not work on credit — the review waits for the author's
+      units). A task preparation a student's submission started never waits for
+      the author's units; an author with credit is never stopped.
     * Before, when the estimate failed: the price shown is the ceiling N
       (:func:`ceiling_units`) — the most the reserve can hold, so "no more
       than N" is true; the threshold is the task's typical price, else
@@ -30,7 +31,7 @@ The rules (operator 2026-10-30, 2026-11-04, 2026-11-11, 2026-11-15):
       (``quotes.accepted_price``, kept in
       ``homework_submissions.price_cap_units``) bounds everything after it —
       the student is charged no more than the price shown, whatever the price
-      became since: a longer guide, a peak hour, another margin, days of
+      became since: a longer guide, dearer models, another margin, days of
       waiting for units. The threshold of the start, its reserve
       (``funds.LedgerFundsPort``), the price a held review goes on at
       (:func:`.held.price_of_held`) and the charge are each the smaller of
@@ -51,21 +52,19 @@ The rules (operator 2026-10-30, 2026-11-04, 2026-11-11, 2026-11-15):
       (:func:`reserve_for`; the ledger caps it by what is available, so it
       may be 0).
     * End: the fact F — the cost of the action's calls in the register that
-      the payer pays (:data:`PAID_BY_PAYER`, operator 2026-11-17), in units
+      the payer pays (:data:`PAID_BY_PAYER`, operator 2026-11-17) at the
+      platform's tariff, each model's highest price whatever the hour of the
+      call (:func:`_facts_usd`, the owner 2026-12-31), in units
       (:func:`fact_of`) — is settled (:func:`finish`). A payer without
       credit (every student, an author without credit) is charged at most the
-      reserve R; the excess is ``platform_covered``. A review is also never
-      charged more than its price: P, the estimate of its run
-      (:func:`shown_price_units`, operator 2026-12-19, variant A), and C. The
-      charge is ``min(F, P, C, R)``, the excess over it is
-      ``platform_covered``, the reserve it leaves is released, and the
-      reservation keeps the real F. A review with no estimate row (or a row
-      without P) is bounded by C; without C either, by the price recovered
-      from its reserve, ``floor(R x (1 + margin) / 2)``
-      (:func:`price_from_reserve`), and a WARNING. A task preparation the
-      author asked for at a price (M-67) is bounded by that price too; every
-      other action by R alone. An author with credit keeps the ledger's
-      difference.
+      price P of the action and its reserve R: ``min(F, P, R)``, whatever the
+      action (a review — operator 2026-12-19, variant A; every other one — the
+      owner 2027-01-01). A review its student pays for is bounded by C too:
+      ``min(F, P, C, R)``. The excess is ``platform_covered``, the reserve the
+      charge leaves is released, and the reservation keeps the real F. Where P
+      is read from, and what stands for it when it is lost:
+      :func:`_charge_cap`. An author with credit is charged the
+      whole F and keeps the ledger's difference.
       The author's benefit applies first, inside the ledger.
     * Failure: the reserve is released whole, nothing is charged
       (:func:`fail`).
@@ -98,11 +97,12 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
 
 import structlog
 from sqlalchemy import ColumnElement, and_, func, not_, or_, select
 
+from course_supporter.agents.key_explainer import KEY_EXPLANATION_CEILING_USD
 from course_supporter.billing import ledger
 from course_supporter.billing.errors import (
     ActionAlreadySettledError,
@@ -126,7 +126,9 @@ from course_supporter.billing.payer import (
 )
 from course_supporter.call_outcome import CallOutcome, RequestKind
 from course_supporter.cost_estimate.core import fact_units, price_units, reserve_units
+from course_supporter.cost_estimate.platform_tariff import platform_costs
 from course_supporter.cost_estimate.settings import get_estimate_settings
+from course_supporter.cost_estimate.shadow import load_catalog
 from course_supporter.homework.path_config import (
     REPLY_SAFETY_ACTION,
     REPLY_TOPIC_ACTION,
@@ -147,6 +149,7 @@ if TYPE_CHECKING:
     from collections.abc import Collection
 
     from sqlalchemy.ext.asyncio import AsyncSession
+    from sqlalchemy.orm import InstrumentedAttribute
 
     from course_supporter.config import Settings
 
@@ -247,6 +250,21 @@ def ceiling_units(ceiling_usd: Decimal) -> int:
     if k is None:
         return 0
     return int((ceiling_usd * k).to_integral_value(rounding=ROUND_CEILING))
+
+
+def key_explanation_price(e_usd: Decimal | None) -> int:
+    """P of the explanations of a test's key: ``min(price_of(E), N)``.
+
+    N — the ceiling of the work (``KEY_EXPLANATION_CEILING_USD``), the cap of
+    its reserve; the price itself when there is no E. E counts the model's
+    longest answer, far above a usual one: without the cap P would ask an
+    author without credit to have units that can never be charged (the owner,
+    2026-12-31). The one price for whoever shows it, checks the threshold by it
+    or bounds the charge by it; E, the reserve and the estimate row (its
+    ``p_units`` too) stay the run's own.
+    """
+    ceiling = ceiling_units(Decimal(str(KEY_EXPLANATION_CEILING_USD)))
+    return ceiling if e_usd is None else min(price_of(e_usd), ceiling)
 
 
 def reserve_request(e_usd: Decimal, ceiling_usd: Decimal | None) -> int:
@@ -545,11 +563,15 @@ async def shown_price_units(
 ) -> int | None:
     """The price P of the action's own estimate: its row's ``p_units``.
 
+    The action's first start writes the row and a later one leaves it
+    (``cost_estimate/shadow.py``), so this is the price of that start. Not of a
+    key's explanations: their row keeps the estimate of the run, and the price
+    shown is capped (:func:`key_explanation_price`).
+
     ``None`` when there is no row or it has no P (no rate was set). A review
     whose estimate fell to the ceiling normally has no row: the failure that
     made its E ``None`` stops the shadow estimate too, which writes nothing and
-    logs ``cost_estimate_failed``. The cap of such a review is C, else derived
-    from its reserve (:func:`_charge_cap`).
+    logs ``cost_estimate_failed``.
     """
     p_units = await session.scalar(
         select(ActionCostEstimate.p_units).where(
@@ -566,7 +588,7 @@ def price_from_reserve(reserved_units: int) -> int:
     The reserve is ``ceil(2E x K)`` and the price ``ceil(E x (1 + margin) x K)``;
     rounding down makes this never more than the price the payer was shown, so
     the cap stays a ceiling of what they were told (operator 2026-12-19). It is
-    the cap of a review that has no estimate row and no C.
+    the cap of an action that has no estimate row, and no C if it is a review.
     """
     margin = get_estimate_settings().margin
     return int(
@@ -584,30 +606,29 @@ async def _charge_cap(
     credit: bool,
     agreed: int | None,
 ) -> int | None:
-    """The cap on the charge of a payer without credit, besides the reserve.
+    """The most a payer without credit is charged: the price P of the action.
 
-    A review is bounded by P and, for a student, also by C. P is the estimate
-    row's ``p_units`` (:func:`shown_price_units`) — the row the first start of
-    the review wrote, whichever reserve a later start held; C is the price the
-    doors took the work at (:func:`price_cap_units`). Without a row, C;
-    without either, :func:`price_from_reserve` of the reservation, with a
-    WARNING ``billing_review_cap_from_reserve``.
+    P is ``agreed`` (``agreed_price_units`` of :func:`finish`) where the caller
+    knows the price; else the estimate row's ``p_units``
+    (:func:`shown_price_units`), whichever reserve a later start held. A review
+    its student pays for is bounded by C too, the price the doors took the work
+    at (:func:`price_cap_units`); without a row, by C alone. Without either,
+    :func:`price_from_reserve` of the reservation, with a WARNING
+    ``billing_cap_from_reserve``.
 
-    Another action has a cap only if its payer agreed to a price for it:
-    ``agreed`` (``agreed_price_units`` of :func:`finish`).
-
-    ``None`` — no cap beyond the reserve: another action without an agreed
-    price, an author with credit, and an action already settled (a repeated
-    end moves nothing, so there is nothing to bound and no WARNING to repeat).
+    ``None`` — no cap: an author with credit, and an action already settled (a
+    repeated end moves nothing, so there is nothing to bound and no WARNING to
+    repeat).
     """
     if credit or reservation.state == ReservationState.SETTLED.value:
         return None
-    if reservation.action_kind != ActionKind.REVIEW.value:
+    if agreed is not None:
         return agreed
-    shown = await shown_price_units(session, ActionKind.REVIEW, reservation.action_key)
+    kind = ActionKind(reservation.action_kind)
+    shown = await shown_price_units(session, kind, reservation.action_key)
     cap = (
         await price_cap_units(session, uuid.UUID(reservation.action_key))
-        if account.kind == AccountKind.STUDENT.value
+        if kind is ActionKind.REVIEW and account.kind == AccountKind.STUDENT.value
         else None
     )
     if shown is not None:
@@ -615,7 +636,8 @@ async def _charge_cap(
     if cap:
         return cap
     logger.warning(
-        "billing_review_cap_from_reserve",
+        "billing_cap_from_reserve",
+        action_kind=kind.value,
         action_key=reservation.action_key,
         reserved_units=reservation.units,
     )
@@ -675,17 +697,18 @@ async def finish(
 ) -> ledger.Settlement | None:
     """Settle the action's fact; ``None`` when there is nothing to settle.
 
-    The payer is charged ``min(F, R)``; for a review of a payer without credit
-    also not more than its price (:func:`_charge_cap`): ``min(F, P, C, R)``.
-    What F holds over the charge
-    is ``platform_covered``, the reserve left is released, and the reservation
-    records the real F. A repeated end with the same F finds the action
-    settled and moves nothing — the cap is read, never applied twice.
+    A payer without credit is charged ``min(F, P, R)``, P the price of the
+    action, and for a review its student pays for ``min(F, P, C, R)``
+    (:func:`_charge_cap`); an author with credit, F. What F holds over the
+    charge is ``platform_covered``, the reserve left is released, and the
+    reservation records the real F. A repeated end with the same F finds the
+    action settled and moves nothing — the cap is read, never applied twice.
 
-    ``agreed_price_units`` — the price a payer without credit agreed to for
-    this very work (M-67): the charge is at most that, ``min(F, it, R)``. The
-    reserve alone does not say it: R may be an earlier start's of the same
-    key, made at a higher price.
+    ``agreed_price_units`` — P where the estimate row does not say it: the
+    price the author pressed the button at (M-67), the capped price of a key's
+    explanations (:func:`key_explanation_price`). The reserve alone does not
+    say it: R may be an earlier start's of the same key, made at a higher
+    price.
 
     Nothing is settled for an action whose start reserved nothing (charging
     was off then, or it is free) and for one whose reserve was released
@@ -851,32 +874,44 @@ report (``scripts/cost_estimate_report.py``) read this one condition.
 """  # noqa: RUF001 - the operator's words, quoted as said
 
 
+async def _facts_usd(
+    session: AsyncSession, key: InstrumentedAttribute[Any], *rows: ColumnElement[bool]
+) -> dict[Any, Decimal]:
+    """The payer's fact in dollars, by ``key`` — THE one way to ask for it.
+
+    The register rows the payer pays for (:data:`PAID_BY_PAYER`) at the
+    platform's tariff: a row priced in a cheaper window counts at its model's
+    highest price (:mod:`course_supporter.cost_estimate.platform_tariff`, the
+    owner 2026-12-31). The rows keep what the provider billed. A key without
+    such rows is not in the answer.
+    """
+    call = ExternalServiceCall
+    costs = await session.execute(
+        select(key, call.model_id, call.tariff_window, func.sum(call.cost_usd))
+        .join(Job, Job.id == call.job_id)
+        .where(_PRICED_CALL, PAID_BY_PAYER, call.cost_usd.is_not(None), *rows)
+        .group_by(key, call.model_id, call.tariff_window)
+    )
+    return platform_costs(costs.tuples(), load_catalog().models)
+
+
 async def review_facts_usd(
     session: AsyncSession, submission_ids: Collection[uuid.UUID]
 ) -> dict[uuid.UUID, Decimal]:
-    """What each review's calls cost the payer (:data:`PAID_BY_PAYER`): every
+    """What each review's calls cost the payer (:func:`_facts_usd`): every
     job of the submission, without the task's preparation run inside them (as
     the cost report, ``billing.costs``). One query, grouped by submission; a
     submission without such calls is 0."""
     if not submission_ids:
         return {}
-    rows = await session.execute(
-        select(Job.subject_id, func.sum(ExternalServiceCall.cost_usd))
-        .join(Job, Job.id == ExternalServiceCall.job_id)
-        .where(
-            Job.subject_type == JOB_SUBJECT_TYPE[JobType.HOMEWORK_PROCESSING],
-            Job.subject_id.in_(submission_ids),
-            _PRICED_CALL,
-            PAID_BY_PAYER,
-            ExternalServiceCall.action.not_in(PREPARATION_STAGES),
-        )
-        .group_by(Job.subject_id)
+    facts = await _facts_usd(
+        session,
+        Job.subject_id,
+        Job.subject_type == JOB_SUBJECT_TYPE[JobType.HOMEWORK_PROCESSING],
+        Job.subject_id.in_(submission_ids),
+        ExternalServiceCall.action.not_in(PREPARATION_STAGES),
     )
-    facts = dict.fromkeys(submission_ids, Decimal(0))
-    for submission_id, total in rows.tuples():
-        if submission_id is not None:  # matched the IN; the column is nullable
-            facts[submission_id] = Decimal(total or 0)
-    return facts
+    return dict.fromkeys(submission_ids, Decimal(0)) | facts
 
 
 async def review_fact_usd(session: AsyncSession, submission_id: uuid.UUID) -> Decimal:
@@ -887,11 +922,9 @@ async def review_fact_usd(session: AsyncSession, submission_id: uuid.UUID) -> De
 async def job_fact_usd(
     session: AsyncSession, job_id: uuid.UUID, *, action: str | None = None
 ) -> Decimal:
-    """What one job's calls cost the payer (:data:`PAID_BY_PAYER`) — all of
+    """What one job's calls cost the payer (:func:`_facts_usd`) — all of
     them, or those of one ``action``."""
-    stmt = select(func.coalesce(func.sum(ExternalServiceCall.cost_usd), 0)).where(
-        ExternalServiceCall.job_id == job_id, _PRICED_CALL, PAID_BY_PAYER
-    )
+    rows = [ExternalServiceCall.job_id == job_id]
     if action is not None:
-        stmt = stmt.where(ExternalServiceCall.action == action)
-    return Decimal(await session.scalar(stmt) or 0)
+        rows.append(ExternalServiceCall.action == action)
+    return (await _facts_usd(session, Job.id, *rows)).get(job_id, Decimal(0))

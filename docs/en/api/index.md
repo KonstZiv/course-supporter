@@ -9,7 +9,7 @@ keywords:
   - test
   - webhook
   - replies
-last_updated: 2026-12-30
+last_updated: 2027-01-02
 ---
 
 # API
@@ -282,7 +282,7 @@ package.
 #### `price_changed` {#price_changed}
 
 **409.** The price has grown since it was shown to the student: for example, the author added to the
-guide of the section, or the model's peak hour came. `details` has `price_units` (the price now),
+guide of the section, or the model's price rose. `details` has `price_units` (the price now),
 `shown_price_units` (the one sent) and `available_units` (available). Show the new price; if the
 student agrees, send the same work again with the new number in `shown_price_units`.
 
